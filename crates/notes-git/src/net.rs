@@ -6,7 +6,10 @@
 //! with `Problem::NeedsAuth`, at once. A certificate is checked as libgit2 checks it, and
 //! one that does not hold is never taken. The proxy is the one git or the system is set up
 //! with.
-use crate::repo::{Pulled, account, address, between, follow, follows, host, merged_into, place, refused, signed_in_at, site, told, unlocked, unsigned, without_changes};
+use crate::repo::{
+    Pulled, account, address, between, follow, follows, host, merged_into, place, refused,
+    signed_in_at, site, told, unlocked, unsigned, without_changes,
+};
 use git2::{ErrorClass, ErrorCode, Repository};
 use notes_core::git::{Doing, Outcome, Problem, Progress};
 use std::cell::{Cell, RefCell};
@@ -36,7 +39,10 @@ const TOLD_EVERY: Duration = Duration::from_millis(250);
 /// No other thread uses libgit2 while this runs (`crate::init`).
 pub(crate) unsafe fn limits() -> Result<(), String> {
     // SAFETY: the caller's.
-    let set = unsafe { git2::opts::set_server_connect_timeout_in_milliseconds(CONNECT_MS).and_then(|()| git2::opts::set_server_timeout_in_milliseconds(SILENT_MS)) };
+    let set = unsafe {
+        git2::opts::set_server_connect_timeout_in_milliseconds(CONNECT_MS)
+            .and_then(|()| git2::opts::set_server_timeout_in_milliseconds(SILENT_MS))
+    };
     set.map_err(|e| e.message().to_string())
 }
 
@@ -54,7 +60,9 @@ impl Throttle {
     /// Whether it is told at `now`: the first time, and then once `every` has passed since
     /// it was told last.
     pub(crate) fn due(&mut self, now: Instant) -> bool {
-        let due = self.last.is_none_or(|last| now.saturating_duration_since(last) >= self.every);
+        let due = self
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) >= self.every);
         if due {
             self.last = Some(now);
         }
@@ -158,12 +166,24 @@ impl Destination {
         // (each as it is, put in once; a name or an address is the repository's to choose:
         // what would not be seen for what it is in it — a line break, a character that
         // turns the writing around — is written out)
-        let short = |branch: &str| notes_core::i18n::visible(branch.strip_prefix("refs/heads/").unwrap_or(branch));
+        let short = |branch: &str| {
+            notes_core::i18n::visible(branch.strip_prefix("refs/heads/").unwrap_or(branch))
+        };
         let (tr, fill) = (notes_core::i18n::tr, notes_core::i18n::fill);
-        let (branch, url, theirs) = (short(&self.branch), notes_core::i18n::visible(&self.url), short(&self.theirs));
+        let (branch, url, theirs) = (
+            short(&self.branch),
+            notes_core::i18n::visible(&self.url),
+            short(&self.theirs),
+        );
         match doing {
-            Doing::Push => fill(tr("Branch “{}” → {}, branch “{}”"), &[&branch, &url, &theirs]),
-            Doing::Pull => fill(tr("{}, branch “{}” → branch “{}”"), &[&url, &theirs, &branch]),
+            Doing::Push => fill(
+                tr("Branch “{}” → {}, branch “{}”"),
+                &[&branch, &url, &theirs],
+            ),
+            Doing::Pull => fill(
+                tr("{}, branch “{}” → branch “{}”"),
+                &[&url, &theirs, &branch],
+            ),
             _ => fill(tr("All branches of {}"), &[&url]),
         }
     }
@@ -177,7 +197,10 @@ impl Destination {
 pub(crate) fn plan(folder: &Path, doing: Doing) -> Result<(Expect, String), Problem> {
     let (cancel, clock) = (AtomicBool::new(false), Instant::now);
     let mut report = |_| {};
-    let wire = Wire::new(folder, &cancel, &clock, &mut report).signing(Signs { planning: true, ..Signs::default() });
+    let wire = Wire::new(folder, &cancel, &clock, &mut report).signing(Signs {
+        planning: true,
+        ..Signs::default()
+    });
     let ended = match doing {
         Doing::Push => push(folder, &wire).map(|_| ()),
         Doing::Pull => pull(folder, &wire).map(|_| ()),
@@ -193,7 +216,15 @@ pub(crate) fn plan(folder: &Path, doing: Doing) -> Result<(Expect, String), Prob
             };
             let said = goes.said(doing);
             let stands = Some(crate::repo::standing(folder)?);
-            Ok((Expect { goes, approved: true, tip, stands }, said))
+            Ok((
+                Expect {
+                    goes,
+                    approved: true,
+                    tip,
+                    stands,
+                },
+                said,
+            ))
         }
         (None, Err(problem)) => Err(problem),
         (None, Ok(())) => Err(refused("There is nothing to do.")),
@@ -225,11 +256,30 @@ impl Origin {
     /// begins as this remote's address does in one of the ways it may be written, with the
     /// same name read out of it; everything else is another address, and gets nothing.
     fn is(&self, url: &str, name: Option<&str>) -> bool {
-        let Some(rest) = url.split_once("://").filter(|(how, _)| how.eq_ignore_ascii_case(&self.how)).map(|(_, rest)| rest) else { return false };
-        let at_host = |rest: &str| self.hosts.iter().any(|host| rest.get(..host.len()).is_some_and(|start| start.eq_ignore_ascii_case(host)) && rest[host.len()..].chars().next().is_none_or(|next| matches!(next, '/' | '?' | '#')));
+        let Some(rest) = url
+            .split_once("://")
+            .filter(|(how, _)| how.eq_ignore_ascii_case(&self.how))
+            .map(|(_, rest)| rest)
+        else {
+            return false;
+        };
+        let at_host = |rest: &str| {
+            self.hosts.iter().any(|host| {
+                rest.get(..host.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(host))
+                    && rest[host.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| matches!(next, '/' | '?' | '#'))
+            })
+        };
         match (&self.name, name) {
             (None, None) => at_host(rest),
-            (Some(own), Some(name)) if own == name => self.signs.iter().any(|signs| rest.strip_prefix(signs.as_str()).and_then(|rest| rest.strip_prefix('@')).is_some_and(at_host)),
+            (Some(own), Some(name)) if own == name => self.signs.iter().any(|signs| {
+                rest.strip_prefix(signs.as_str())
+                    .and_then(|rest| rest.strip_prefix('@'))
+                    .is_some_and(at_host)
+            }),
             _ => false,
         }
     }
@@ -240,8 +290,17 @@ impl Origin {
 const OFFERS: usize = 3;
 
 impl Signs {
-    pub(crate) fn new(store: Box<dyn notes_core::secrets::Store + Send>, in_settings: std::collections::BTreeMap<String, String>, expect: Option<Expect>) -> Signs {
-        Signs { store: Some(store), in_settings, expect, ..Signs::default() }
+    pub(crate) fn new(
+        store: Box<dyn notes_core::secrets::Store + Send>,
+        in_settings: std::collections::BTreeMap<String, String>,
+        expect: Option<Expect>,
+    ) -> Signs {
+        Signs {
+            store: Some(store),
+            in_settings,
+            expect,
+            ..Signs::default()
+        }
     }
 
     /// The sign-in that is kept for the remote: (the name, the secret). What the settings
@@ -255,11 +314,16 @@ impl Signs {
             Some((host, account)) if *host == site => account.clone(),
             _ => account(&site),
         };
-        let kept = match self.in_settings.get(&account).filter(|kept| !kept.is_empty()) {
+        let kept = match self
+            .in_settings
+            .get(&account)
+            .filter(|kept| !kept.is_empty())
+        {
             Some(kept) => kept.clone(),
             None => self.store.as_ref()?.get(&account).ok()??,
         };
-        kept.split_once('\n').map(|(name, secret)| (name.to_string(), secret.to_string()))
+        kept.split_once('\n')
+            .map(|(name, secret)| (name.to_string(), secret.to_string()))
     }
 
     /// The vault has a sign-in of its own: kept for the host `own.0`, under the account `own.1`.
@@ -271,7 +335,14 @@ impl Signs {
 /// What is kept of a sign-in under its account: the name and the secret as one text.
 pub(crate) fn kept_as(user: &str, secret: &str) -> String {
     // (a token alone signs in under any name; this one is what GitHub names for it)
-    format!("{}\n{secret}", if user.trim().is_empty() { "x-access-token" } else { user.trim() })
+    format!(
+        "{}\n{secret}",
+        if user.trim().is_empty() {
+            "x-access-token"
+        } else {
+            user.trim()
+        }
+    )
 }
 
 struct Told<'a> {
@@ -281,13 +352,36 @@ struct Told<'a> {
 }
 
 impl<'a> Wire<'a> {
-    pub(crate) fn new(folder: &'a Path, cancel: &'a AtomicBool, clock: &'a dyn Fn() -> Instant, report: &'a mut dyn FnMut(Progress)) -> Wire<'a> {
-        Wire { folder, cancel, clock, told: RefCell::new(Told { at: Progress::default(), throttle: Throttle::new(TOLD_EVERY), report }), stopped: Cell::new(false), sent: Cell::new(false), secrets: RefCell::new(vec![]), asked: Cell::new(None), signs: RefCell::default(), elsewhere: Cell::new(None) }
+    pub(crate) fn new(
+        folder: &'a Path,
+        cancel: &'a AtomicBool,
+        clock: &'a dyn Fn() -> Instant,
+        report: &'a mut dyn FnMut(Progress),
+    ) -> Wire<'a> {
+        Wire {
+            folder,
+            cancel,
+            clock,
+            told: RefCell::new(Told {
+                at: Progress::default(),
+                throttle: Throttle::new(TOLD_EVERY),
+                report,
+            }),
+            stopped: Cell::new(false),
+            sent: Cell::new(false),
+            secrets: RefCell::new(vec![]),
+            asked: Cell::new(None),
+            signs: RefCell::default(),
+            elsewhere: Cell::new(None),
+        }
     }
 
     /// What signs in at the remotes that are spoken to.
     pub(crate) fn signing(self, signs: Signs) -> Wire<'a> {
-        Wire { signs: RefCell::new(signs), ..self }
+        Wire {
+            signs: RefCell::new(signs),
+            ..self
+        }
     }
 
     /// Where what was asked went, known once all is done.
@@ -307,16 +401,33 @@ impl<'a> Wire<'a> {
             url.hash(&mut hash);
             hash.finish()
         };
-        let goes = Destination { branch: branch.to_string(), url: crate::repo::shown(url), theirs: theirs.to_string(), whole };
+        let goes = Destination {
+            branch: branch.to_string(),
+            url: crate::repo::shown(url),
+            theirs: theirs.to_string(),
+            whole,
+        };
         let mut signs = self.signs.borrow_mut();
         match &signs.expect {
-            Some(expect) if expect.goes != goes && expect.approved => return Err(refused("The remote or the branch is another than when this was asked for and allowed: nothing was fetched or sent. Ask again for what you want.")),
-            Some(expect) if expect.goes != goes => return Err(refused("The remote or the branch is another than when you were asked to sign in: nothing was sent. The sign-in is kept; ask again for what you want.")),
+            Some(expect) if expect.goes != goes && expect.approved => {
+                return Err(refused(
+                    "The remote or the branch is another than when this was asked for and allowed: nothing was fetched or sent. Ask again for what you want.",
+                ));
+            }
+            Some(expect) if expect.goes != goes => {
+                return Err(refused(
+                    "The remote or the branch is another than when you were asked to sign in: nothing was sent. The sign-in is kept; ask again for what you want.",
+                ));
+            }
             // (and the repository stands as it stood when the user said yes: the branch,
             // the commit, the merge)
             // (of a push the commit that is sent is held to by itself — `push` —, and
             // says so more to the point where the branch moved on)
-            Some(Expect { stands: Some(stands), tip, .. }) => {
+            Some(Expect {
+                stands: Some(stands),
+                tip,
+                ..
+            }) => {
                 let mut now = crate::repo::standing(self.folder)?;
                 if tip.is_some() {
                     now.head.clone_from(&stands.head);
@@ -329,7 +440,11 @@ impl<'a> Wire<'a> {
         }
         signs.resolved = Some(goes);
         // (told apart, and no more: the remote is not spoken to)
-        if signs.planning { Err(Problem::Other(String::new())) } else { Ok(()) }
+        if signs.planning {
+            Err(Problem::Other(String::new()))
+        } else {
+            Ok(())
+        }
     }
 
     /// libgit2 asks who is there, for `url` (`name`: the name it read out of that address;
@@ -341,16 +456,31 @@ impl<'a> Wire<'a> {
     ///
     /// Asked again after that, the remote refused it: that is told (`Signs::refused`), and
     /// what was asked of the remote ends (`asked`), as it does where nothing is kept.
-    fn sign_in(&self, url: &str, name: Option<&str>, how: git2::CredentialType) -> Result<git2::Cred, git2::Error> {
+    fn sign_in(
+        &self,
+        url: &str,
+        name: Option<&str>,
+        how: git2::CredentialType,
+    ) -> Result<git2::Cred, git2::Error> {
         let nobody = || Err(git2::Error::from_str("the remote asks to sign in"));
         let mut signs = self.signs.borrow_mut();
-        let Some(site) = signs.origin.as_ref().filter(|origin| origin.is(url, name)).map(|origin| origin.site.clone()) else {
+        let Some(site) = signs
+            .origin
+            .as_ref()
+            .filter(|origin| origin.is(url, name))
+            .map(|origin| origin.site.clone())
+        else {
             // (which address it is, where that can be read without a doubt)
-            self.elsewhere.set(Some(site(url).filter(|_| name.is_none() && !url.contains('@')).unwrap_or_default()));
+            self.elsewhere.set(Some(
+                site(url)
+                    .filter(|_| name.is_none() && !url.contains('@'))
+                    .unwrap_or_default(),
+            ));
             return nobody();
         };
         self.asked.set(Some(site));
-        if !how.contains(git2::CredentialType::USER_PASS_PLAINTEXT) || signs.offered.len() >= OFFERS {
+        if !how.contains(git2::CredentialType::USER_PASS_PLAINTEXT) || signs.offered.len() >= OFFERS
+        {
             return nobody();
         }
         match signs.kept() {
@@ -375,7 +505,10 @@ impl<'a> Wire<'a> {
     /// What ended for the want of a sign-in at `host`: with whether the one that is kept
     /// for it was offered and refused.
     fn unsigned_at(&self, host: String) -> Problem {
-        Problem::NeedsAuth { host, rejected: self.signs.borrow().refused }
+        Problem::NeedsAuth {
+            host,
+            rejected: self.signs.borrow().refused,
+        }
     }
 
     /// `tell`, as the answer to git's question whether the transfer goes on: where it does
@@ -417,19 +550,42 @@ impl<'a> Wire<'a> {
         // (the name, and the password after its first `:`; each also as it reads once what
         // is written with `%` is read. A password is kept out whatever it is; a short name
         // is left: one of two letters is in many a word)
-        let (name, password) = signs.map_or((None, None), |signs| signs.split_once(':').map_or((Some(signs), None), |(name, password)| (Some(name), Some(password))));
+        let (name, password) = signs.map_or((None, None), |signs| {
+            signs
+                .split_once(':')
+                .map_or((Some(signs), None), |(name, password)| {
+                    (Some(name), Some(password))
+                })
+        });
         // (each by what it means: its bytes as an address is read, with what is written
         // with `%` read — `blanked` finds that however it is spelled in what is told. The
         // value as it is written is one of those spellings, and no other value.)
-        let both = |part: &str| { let [_, read] = meant(part); [read] };
+        let both = |part: &str| {
+            let [_, read] = meant(part);
+            [read]
+        };
         // (and what follows the path of the address — after a `?` or a `#` — and each
         // value in it: a token may stand there as well)
         let after = address(url).map_or("", |(_, _, after)| after);
         let after = after.find(['?', '#']).map_or("", |at| &after[at + 1..]);
         // (each value, whatever its length: `?t=ab` holds a token of two characters. A
         // pair without `=` is a value all of it.)
-        let values = after.split(['&', '#', '?']).map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value)).flat_map(both).filter(|value| !value.is_empty());
-        let mut secrets: Vec<Vec<u8>> = password.into_iter().flat_map(both).filter(|part| !part.is_empty()).chain(name.into_iter().flat_map(both).filter(|part| part.len() >= 4)).chain(values).collect();
+        let values = after
+            .split(['&', '#', '?'])
+            .map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value))
+            .flat_map(both)
+            .filter(|value| !value.is_empty());
+        let mut secrets: Vec<Vec<u8>> = password
+            .into_iter()
+            .flat_map(both)
+            .filter(|part| !part.is_empty())
+            .chain(
+                name.into_iter()
+                    .flat_map(both)
+                    .filter(|part| part.len() >= 4),
+            )
+            .chain(values)
+            .collect();
         secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         secrets.dedup();
         *self.secrets.borrow_mut() = secrets;
@@ -438,17 +594,48 @@ impl<'a> Wire<'a> {
         // sign in is libgit2's to offer first, and counts as offered.
         let mut signs = self.signs.borrow_mut();
         (signs.origin, signs.offered) = (None, vec![]);
-        let (Some(site), Some((by, host, _)), Some((how, _))) = (site(url), address(url), url.split_once("://")) else { return };
-        let usual = if how.eq_ignore_ascii_case("http") { "80" } else { "443" };
-        let (name, password) = by.map_or((None, None), |by| by.split_once(':').map_or((Some(by), None), |(name, password)| (Some(name), Some(password))));
-        let read = by.map(|_| format!("{}{}", unescaped(name.unwrap_or_default()), password.map(|password| format!(":{}", unescaped(password))).unwrap_or_default()));
+        let (Some(site), Some((by, host, _)), Some((how, _))) =
+            (site(url), address(url), url.split_once("://"))
+        else {
+            return;
+        };
+        let usual = if how.eq_ignore_ascii_case("http") {
+            "80"
+        } else {
+            "443"
+        };
+        let (name, password) = by.map_or((None, None), |by| {
+            by.split_once(':')
+                .map_or((Some(by), None), |(name, password)| {
+                    (Some(name), Some(password))
+                })
+        });
+        let read = by.map(|_| {
+            format!(
+                "{}{}",
+                unescaped(name.unwrap_or_default()),
+                password
+                    .map(|password| format!(":{}", unescaped(password)))
+                    .unwrap_or_default()
+            )
+        });
         if let (Some(name), Some(password)) = (name, password) {
             signs.offered.push((unescaped(name), unescaped(password)));
         }
         // (a host that is written in brackets, `[::1]`, is given back without them)
         let written = [host.to_string(), site.clone(), format!("{site}:{usual}")];
-        let bare = written.iter().filter(|host| host.starts_with('[')).map(|host| host.replacen('[', "", 1).replacen(']', "", 1)).collect::<Vec<_>>();
-        let origin = Origin { hosts: written.into_iter().chain(bare).collect(), how: how.to_string(), name: name.map(unescaped), signs: by.map(str::to_string).into_iter().chain(read).collect(), site };
+        let bare = written
+            .iter()
+            .filter(|host| host.starts_with('['))
+            .map(|host| host.replacen('[', "", 1).replacen(']', "", 1))
+            .collect::<Vec<_>>();
+        let origin = Origin {
+            hosts: written.into_iter().chain(bare).collect(),
+            how: how.to_string(),
+            name: name.map(unescaped),
+            signs: by.map(str::to_string).into_iter().chain(read).collect(),
+            site,
+        };
         signs.origin = Some(origin);
     }
 
@@ -458,8 +645,13 @@ impl<'a> Wire<'a> {
     /// its own, after it took the branch) is told, and stops nothing.
     fn said(&self, said: &[u8]) -> bool {
         let said = String::from_utf8_lossy(said);
-        let last = said.split(['\r', '\n']).map(str::trim).rfind(|line| !line.is_empty()).map(|line| self.clean(line));
-        let said = |at: &mut Progress| at.said = last.unwrap_or_else(|| std::mem::take(&mut at.said));
+        let last = said
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())
+            .map(|line| self.clean(line));
+        let said =
+            |at: &mut Progress| at.said = last.unwrap_or_else(|| std::mem::take(&mut at.said));
         if self.sent.get() {
             self.tell(said);
             return true;
@@ -471,7 +663,15 @@ impl<'a> Wire<'a> {
     /// goes on (not once it was given up), and who is there (nobody: `asked`).
     fn callbacks<'w>(&'w self) -> git2::RemoteCallbacks<'w> {
         let mut callbacks = git2::RemoteCallbacks::new();
-        callbacks.transfer_progress(|now| self.go_on(|at| (at.objects, at.total, at.bytes) = (now.received_objects(), now.total_objects(), now.received_bytes())));
+        callbacks.transfer_progress(|now| {
+            self.go_on(|at| {
+                (at.objects, at.total, at.bytes) = (
+                    now.received_objects(),
+                    now.total_objects(),
+                    now.received_bytes(),
+                )
+            })
+        });
         // (what the remote says of its own work, of which the last line stands)
         callbacks.sideband_progress(|said| self.said(said));
         // (an error from here ends what was asked of the remote: libgit2 does not ask again)
@@ -489,28 +689,46 @@ impl<'a> Wire<'a> {
         // (the remote sent the app on to another address, which asks who is there: no
         // sign-in goes there, and none is asked for it — it would not be offered either)
         if let Some(other) = self.elsewhere.take() {
-            let named = if other.is_empty() { notes_core::i18n::tr("another address").to_string() } else { format!("“{other}”") };
+            let named = if other.is_empty() {
+                notes_core::i18n::tr("another address").to_string()
+            } else {
+                format!("“{other}”")
+            };
             return Err(Problem::Other(notes_core::i18n::tr("The remote sends the app on to {}, which asks to sign in. A sign-in is given only to the host it is kept for: where that address is the right one, set it as the remote.").replace("{}", &named)));
         }
         if let Some(host) = self.asked.take() {
             return Err(self.unsigned_at(host));
         }
         let why = self.clean(e.message());
-        let said = |text: &str| Err(Problem::Other(notes_core::i18n::tr(text).replace("{}", &why)));
+        let said = |text: &str| {
+            Err(Problem::Other(
+                notes_core::i18n::tr(text).replace("{}", &why),
+            ))
+        };
         // A push whose objects were sent, and then the line broke before the remote said
         // whether it took the branch: it may have. Not told as given up (the user may have
         // asked for that too late), nor as not done.
         if self.sent.get() {
-            return said("The connection ended before the remote said whether it took the branch ({}). It may have: fetch to see what the remote has.");
+            return said(
+                "The connection ended before the remote said whether it took the branch ({}). It may have: fetch to see what the remote has.",
+            );
         }
         match (e.code(), e.class()) {
-            (ErrorCode::Auth, _) => Err(self.unsigned_at(site(url).unwrap_or_else(|| host(url).to_string()))),
-            (ErrorCode::Certificate, _) | (_, ErrorClass::Ssl) => said("The connection to the remote is not trusted: its certificate could not be verified ({}). Where your organisation signs its servers with a certificate authority of its own, that one has to be known to this computer."),
+            (ErrorCode::Auth, _) => {
+                Err(self.unsigned_at(site(url).unwrap_or_else(|| host(url).to_string())))
+            }
+            (ErrorCode::Certificate, _) | (_, ErrorClass::Ssl) => said(
+                "The connection to the remote is not trusted: its certificate could not be verified ({}). Where your organisation signs its servers with a certificate authority of its own, that one has to be known to this computer.",
+            ),
             // (what `ssh` said of a line of its own)
             #[cfg(not(target_os = "ios"))]
-            (_, ErrorClass::Net) if crate::ssh::place(url).is_some() => Err(Problem::Other(crate::ssh::why(&why, url))),
+            (_, ErrorClass::Net) if crate::ssh::place(url).is_some() => {
+                Err(Problem::Other(crate::ssh::why(&why, url)))
+            }
             // (also what the system says of a line that is not there: no route, nobody listening)
-            (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Os) => said("The remote could not be reached, or stopped answering ({})."),
+            (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Os) => {
+                said("The remote could not be reached, or stopped answering ({}).")
+            }
             _ => Err(match told(e) {
                 Problem::Other(_) => Problem::Other(why),
                 other => other,
@@ -527,7 +745,13 @@ impl<'a> Wire<'a> {
 fn meant(value: &str) -> [Vec<u8>; 2] {
     let (bytes, mut read, mut at) = (value.as_bytes(), vec![], 0);
     while at < bytes.len() {
-        let hex = (bytes[at] == b'%').then(|| value.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten();
+        let hex = (bytes[at] == b'%')
+            .then(|| {
+                value
+                    .get(at + 1..at + 3)
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            })
+            .flatten();
         read.push(hex.unwrap_or(bytes[at]));
         at += if hex.is_some() { 3 } else { 1 };
     }
@@ -540,15 +764,23 @@ fn meant(value: &str) -> [Vec<u8>; 2] {
 /// `ABC/DEF`. The letters of the secret itself are told apart, large from small. (A `%`
 /// of the secret may stand as itself or as `%25`: both are tried.)
 fn spelled(text: &[u8], at: usize, secret: &[u8]) -> Option<usize> {
-    let Some((byte, rest)) = secret.split_first() else { return Some(at) };
+    let Some((byte, rest)) = secret.split_first() else {
+        return Some(at);
+    };
     let digit = |d: &u8| (*d as char).to_digit(16);
-    let escaped = (text.get(at) == Some(&b'%')).then(|| Some(digit(text.get(at + 1)?)? * 16 + digit(text.get(at + 2)?)?)).flatten();
+    let escaped = (text.get(at) == Some(&b'%'))
+        .then(|| Some(digit(text.get(at + 1)?)? * 16 + digit(text.get(at + 2)?)?))
+        .flatten();
     if escaped == Some(u32::from(*byte))
         && let Some(end) = spelled(text, at + 3, rest)
     {
         return Some(end);
     }
-    if text.get(at) == Some(byte) { spelled(text, at + 1, rest) } else { None }
+    if text.get(at) == Some(byte) {
+        spelled(text, at + 1, rest)
+    } else {
+        None
+    }
 }
 
 /// `text` with every place blanked where one of `secrets` stands (the longest first),
@@ -573,7 +805,12 @@ fn blanked(text: &str, secrets: &[Vec<u8>]) -> String {
 pub(crate) fn unescaped(part: &str) -> String {
     let (bytes, mut read, mut at) = (part.as_bytes(), vec![], 0);
     while at < bytes.len() {
-        let hex = (bytes[at] == b'%').then(|| part.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten();
+        let hex = (bytes[at] == b'%')
+            .then(|| {
+                part.get(at + 1..at + 3)
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            })
+            .flatten();
         read.push(hex.unwrap_or(bytes[at]));
         at += if hex.is_some() { 3 } else { 1 };
     }
@@ -599,7 +836,11 @@ pub(crate) fn by_ssh(url: &str, ssh: bool) -> bool {
 
 /// What is said of an address that is not spoken to; `ssh`: as `by_ssh`.
 pub(crate) fn unspoken(ssh: bool) -> Problem {
-    refused(if ssh { "Only https:// and SSH addresses (ssh://…, user@host:path) can be used as a remote." } else { "Only https:// addresses can be used as a remote here: SSH remotes are not available on this system." })
+    refused(if ssh {
+        "Only https:// and SSH addresses (ssh://…, user@host:path) can be used as a remote."
+    } else {
+        "Only https:// addresses can be used as a remote here: SSH remotes are not available on this system."
+    })
 }
 
 /// Not where the remote at `url` is spoken to in a way the app does not speak: `https://`,
@@ -617,7 +858,10 @@ fn spoken_with(url: &str, ssh: bool) -> Result<(), Problem> {
     let local = match url.split_once("://") {
         Some((scheme, _)) => scheme.eq_ignore_ascii_case("file"),
         // (`host:path` that is no SSH address the app speaks to. A drive of Windows has one letter.)
-        None => !url.split('/').next().is_some_and(|first| first.find(':').is_some_and(|colon| colon > 1)),
+        None => !url
+            .split('/')
+            .next()
+            .is_some_and(|first| first.find(':').is_some_and(|colon| colon > 1)),
     };
     if local {
         return Ok(());
@@ -627,7 +871,10 @@ fn spoken_with(url: &str, ssh: bool) -> Result<(), Problem> {
 
 /// The branch checked out in `repo`, by its whole name (`refs/heads/…`); none: there is none.
 fn checked_out(repo: &Repository) -> Option<String> {
-    repo.find_reference("HEAD").ok()?.symbolic_target_bytes().and_then(|name| std::str::from_utf8(name).ok().map(str::to_string))
+    repo.find_reference("HEAD")
+        .ok()?
+        .symbolic_target_bytes()
+        .and_then(|name| std::str::from_utf8(name).ok().map(str::to_string))
 }
 
 /// The remote `name` of `repo`, where the app can speak to it, with the address that is
@@ -637,14 +884,31 @@ fn checked_out(repo: &Repository) -> Option<String> {
 /// asked for (`guarded`).
 ///
 /// The one place a remote is taken for fetching, pulling and pushing.
-fn remote<'r>(repo: &'r Repository, name: &str, push: bool, wire: &Wire<'_>) -> Result<(git2::Remote<'r>, String), Problem> {
+fn remote<'r>(
+    repo: &'r Repository,
+    name: &str,
+    push: bool,
+    wire: &Wire<'_>,
+) -> Result<(git2::Remote<'r>, String), Problem> {
     let remote = match repo.find_remote(name) {
         Ok(remote) => remote,
-        Err(e) if e.code() == ErrorCode::NotFound => return Err(refused("No remote is set: there is nothing to fetch from or push to. Set one with “Git: Set remote…”.")),
+        Err(e) if e.code() == ErrorCode::NotFound => {
+            return Err(refused(
+                "No remote is set: there is nothing to fetch from or push to. Set one with “Git: Set remote…”.",
+            ));
+        }
         Err(e) => return Err(told(e)),
     };
-    let unread = || refused("The address of the remote cannot be read (it is no text git and the app agree on): set it anew with “Git: Set remote…”.");
-    let own = if push { remote.pushurl().map_err(|_| unread())? } else { None };
+    let unread = || {
+        refused(
+            "The address of the remote cannot be read (it is no text git and the app agree on): set it anew with “Git: Set remote…”.",
+        )
+    };
+    let own = if push {
+        remote.pushurl().map_err(|_| unread())?
+    } else {
+        None
+    };
     let url = match own {
         Some(url) => url,
         None => remote.url().map_err(|_| unread())?,
@@ -671,9 +935,17 @@ fn remote<'r>(repo: &'r Repository, name: &str, push: bool, wire: &Wire<'_>) -> 
 /// - For a push: it has rules of its own for what is pushed where (`remote.<name>.push`),
 ///   or pushes all there is (`remote.<name>.mirror`). The app pushes one branch to one
 ///   branch, and would not do what was set up.
-fn guarded(repo: &Repository, remote: &git2::Remote<'_>, name: &str, push: bool) -> Result<(), Problem> {
+fn guarded(
+    repo: &Repository,
+    remote: &git2::Remote<'_>,
+    name: &str,
+    push: bool,
+) -> Result<(), Problem> {
     let own = format!("refs/remotes/{name}/");
-    for spec in remote.refspecs().filter(|spec| spec.direction() == git2::Direction::Fetch) {
+    for spec in remote
+        .refspecs()
+        .filter(|spec| spec.direction() == git2::Direction::Fetch)
+    {
         // (by its letters: asked for the destination of a rule that has none, the pinned
         // git2 ends the program)
         let rule = spec.bytes();
@@ -684,14 +956,31 @@ fn guarded(repo: &Repository, remote: &git2::Remote<'_>, name: &str, push: bool)
         let named = || String::from_utf8_lossy(spec.bytes()).into_owned();
         let into = match rule.iter().position(|byte| *byte == b':') {
             Some(colon) if !rule.starts_with(b"^") => &rule[colon + 1..],
-            _ => return Err(Problem::Other(notes_core::i18n::fill(notes_core::i18n::tr("The remote “{}” has a rule for fetching that the app does not follow ({}): one that leaves branches out, or names no place to fetch into. Fetch, pull and push with your git tool."), &[name, &named()]))),
+            _ => {
+                return Err(Problem::Other(notes_core::i18n::fill(
+                    notes_core::i18n::tr(
+                        "The remote “{}” has a rule for fetching that the app does not follow ({}): one that leaves branches out, or names no place to fetch into. Fetch, pull and push with your git tool.",
+                    ),
+                    &[name, &named()],
+                )));
+            }
         };
-        if !(into.is_empty() || into.starts_with(own.as_bytes()) || into.starts_with(b"refs/tags/")) {
-            return Err(Problem::Other(notes_core::i18n::fill(notes_core::i18n::tr("The remote “{}” is set up to fetch into the repository's own branches ({}), which could move the branch that is checked out. The app does not fetch that way: fetch with your git tool."), &[name, &named()])));
+        if !(into.is_empty() || into.starts_with(own.as_bytes()) || into.starts_with(b"refs/tags/"))
+        {
+            return Err(Problem::Other(notes_core::i18n::fill(
+                notes_core::i18n::tr(
+                    "The remote “{}” is set up to fetch into the repository's own branches ({}), which could move the branch that is checked out. The app does not fetch that way: fetch with your git tool.",
+                ),
+                &[name, &named()],
+            )));
         }
     }
     if push {
-        let mirrors = repo.config().is_ok_and(|config| config.get_bool(&format!("remote.{name}.mirror")).unwrap_or(false));
+        let mirrors = repo.config().is_ok_and(|config| {
+            config
+                .get_bool(&format!("remote.{name}.mirror"))
+                .unwrap_or(false)
+        });
         let rules = remote.push_refspecs().is_ok_and(|rules| !rules.is_empty());
         if mirrors || rules {
             return Err(Problem::Other(notes_core::i18n::tr("The remote “{}” has rules of its own for what is pushed to it (remote.{}.push or .mirror), which the app does not follow: push with your git tool.").replace("{}", name)));
@@ -703,12 +992,23 @@ fn guarded(repo: &Repository, remote: &git2::Remote<'_>, name: &str, push: bool)
 /// The name the repository knows the branch `theirs` (`refs/heads/…`) of `remote` by
 /// (`refs/remotes/…`), as it is set up to fetch it; none: it does not fetch that branch.
 fn known_as(remote: &git2::Remote<'_>, theirs: &str) -> Option<String> {
-    remote.refspecs().filter(|spec| spec.direction() == git2::Direction::Fetch).find_map(|spec| {
-        // (only a rule with a destination names one: see `guarded`)
-        let rule = spec.bytes();
-        let writes = !rule.starts_with(b"^") && rule.contains(&b':');
-        (writes && spec.src_matches(theirs)).then(|| spec.transform(theirs).ok()?.as_str().ok().map(str::to_string)).flatten()
-    })
+    remote
+        .refspecs()
+        .filter(|spec| spec.direction() == git2::Direction::Fetch)
+        .find_map(|spec| {
+            // (only a rule with a destination names one: see `guarded`)
+            let rule = spec.bytes();
+            let writes = !rule.starts_with(b"^") && rule.contains(&b':');
+            (writes && spec.src_matches(theirs))
+                .then(|| {
+                    spec.transform(theirs)
+                        .ok()?
+                        .as_str()
+                        .ok()
+                        .map(str::to_string)
+                })
+                .flatten()
+        })
 }
 
 /// The proxy what is asked of the remote `name` at `url` goes through: the one git or the
@@ -719,15 +1019,28 @@ fn known_as(remote: &git2::Remote<'_>, theirs: &str) -> Option<String> {
 ///
 /// `config`: git's settings as they hold for the remote — the repository's, or the user's
 /// where there is no repository yet (a clone).
-fn proxy<'a>(config: Result<git2::Config, git2::Error>, name: &str, url: &str) -> git2::ProxyOptions<'a> {
+fn proxy<'a>(
+    config: Result<git2::Config, git2::Error>,
+    name: &str,
+    url: &str,
+) -> git2::ProxyOptions<'a> {
     let mut proxy = git2::ProxyOptions::new();
     // (git's own word, also an empty one — which says "none" —, comes first)
     let by_git = config.is_ok_and(|config| {
         let named = config.get_entry(&format!("remote.{name}.proxy")).is_ok();
-        named || config.entries(Some(r"^http\.(.*\.)?proxy$")).is_ok_and(|mut entries| entries.next().is_some())
+        named
+            || config
+                .entries(Some(r"^http\.(.*\.)?proxy$"))
+                .is_ok_and(|mut entries| entries.next().is_some())
     });
-    let by_environment = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"].iter().any(|name| std::env::var_os(name).is_some_and(|proxy| !proxy.is_empty()));
-    let system = if by_git || by_environment { None } else { notes_core::proxy::system(url) };
+    let by_environment = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|proxy| !proxy.is_empty()));
+    let system = if by_git || by_environment {
+        None
+    } else {
+        notes_core::proxy::system(url)
+    };
     match system {
         Some(system) => proxy.url(&system),
         None => proxy.auto(),
@@ -746,22 +1059,42 @@ fn proxy<'a>(config: Result<git2::Config, git2::Error>, name: &str, url: &str) -
 pub(crate) fn fetch(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
     let (repo, _, _) = place(folder)?;
     let branch = checked_out(&repo);
-    let follows = branch.as_ref().map(|branch| follows(&repo, branch)).transpose()?.flatten();
+    let follows = branch
+        .as_ref()
+        .map(|branch| follows(&repo, branch))
+        .transpose()?
+        .flatten();
     let from = follows.map_or_else(|| "origin".to_string(), |(remote, _)| remote);
     drop(repo);
-    Ok(fetched(folder, wire, &from, branch.as_deref().unwrap_or_default(), "")?.err().unwrap_or(Outcome::Fetched))
+    Ok(fetched(
+        folder,
+        wire,
+        &from,
+        branch.as_deref().unwrap_or_default(),
+        "",
+    )?
+    .err()
+    .unwrap_or(Outcome::Fetched))
 }
 
 /// Fetch from the remote `from`, as it is set up (`fetch`). Err: how it ended otherwise
 /// than by all being fetched (given up). Nothing of what the remote said it has is looked
 /// at here: a name among it that is no text would be no reason to fail.
-fn fetched(folder: &Path, wire: &Wire<'_>, from: &str, branch: &str, theirs: &str) -> Result<Result<(), Outcome>, Problem> {
+fn fetched(
+    folder: &Path,
+    wire: &Wire<'_>,
+    from: &str,
+    branch: &str,
+    theirs: &str,
+) -> Result<Result<(), Outcome>, Problem> {
     let (repo, _, _) = place(folder)?;
     let (mut remote, url) = remote(&repo, from, false, wire)?;
     wire.bound(branch, &url, theirs)?;
     between(folder, "fetch");
     let mut options = git2::FetchOptions::new();
-    options.remote_callbacks(wire.callbacks()).proxy_options(proxy(repo.config(), from, &url));
+    options
+        .remote_callbacks(wire.callbacks())
+        .proxy_options(proxy(repo.config(), from, &url));
     let done = remote.fetch(&[] as &[&str], Some(&mut options), None);
     drop(options);
     match done {
@@ -785,21 +1118,37 @@ pub(crate) fn clone(url: &str, dir: &Path, wire: &Wire<'_>) -> Result<Outcome, P
     spoken(url)?;
     // (looked at again by libgit2 at the moment it begins, which makes nothing in a
     // folder that holds something either)
-    if dir.symlink_metadata().is_ok() && !dir.read_dir().is_ok_and(|mut entries| entries.next().is_none()) {
+    if dir.symlink_metadata().is_ok()
+        && !dir
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_none())
+    {
         return Err(Problem::Other(notes_core::i18n::tr("“{}” is there already, and is not an empty folder: nothing was cloned. Choose another name or another place.").replace("{}", &dir.display().to_string())));
     }
     // (the folders above it that are made with it, the nearest first: they go with it)
-    let made: Vec<&Path> = dir.ancestors().skip(1).take_while(|above| !above.as_os_str().is_empty() && !above.exists()).collect();
+    let made: Vec<&Path> = dir
+        .ancestors()
+        .skip(1)
+        .take_while(|above| !above.as_os_str().is_empty() && !above.exists())
+        .collect();
     wire.at(url);
     between(dir.parent().unwrap_or(dir), "clone");
     let mut options = git2::FetchOptions::new();
-    options.remote_callbacks(wire.callbacks()).proxy_options(proxy(git2::Config::open_default(), "origin", url));
+    options
+        .remote_callbacks(wire.callbacks())
+        .proxy_options(proxy(git2::Config::open_default(), "origin", url));
     // (a folder of this machine is fetched from as every remote is, by git's own way of
     // speaking: told how far it is, given up where the user says so — and no file of the
     // clone is one of the remote's own)
-    let done = git2::build::RepoBuilder::new().clone_local(git2::build::CloneLocal::None).fetch_options(options).clone(url, dir).map(drop);
+    let done = git2::build::RepoBuilder::new()
+        .clone_local(git2::build::CloneLocal::None)
+        .fetch_options(options)
+        .clone(url, dir)
+        .map(drop);
     match done {
-        Ok(()) => Ok(Outcome::Cloned { dir: dir.to_path_buf() }),
+        Ok(()) => Ok(Outcome::Cloned {
+            dir: dir.to_path_buf(),
+        }),
         Err(e) => {
             // (libgit2 has taken away what it made of `dir`; a folder above it is taken
             // away only while it is empty: nothing that is not the clone's goes with it)
@@ -819,12 +1168,19 @@ pub(crate) fn clone(url: &str, dir: &Path, wire: &Wire<'_>) -> Result<Outcome, P
 /// only for this one name: what else the remote has is not looked at.
 fn brought(repo: &Repository, theirs: &str) -> Option<git2::Oid> {
     let listed = std::fs::read(repo.path().join("FETCH_HEAD")).ok()?;
-    let wanted = [b"branch '", theirs.strip_prefix("refs/heads/")?.as_bytes(), b"' of "].concat();
+    let wanted = [
+        b"branch '",
+        theirs.strip_prefix("refs/heads/")?.as_bytes(),
+        b"' of ",
+    ]
+    .concat();
     listed.split(|byte| *byte == b'\n').find_map(|line| {
         // (the commit, whether it is for merging, what it is and where from)
         let mut parts = line.splitn(3, |byte| *byte == b'\t');
         let (id, _, what) = (parts.next()?, parts.next()?, parts.next()?);
-        what.starts_with(&wanted).then(|| git2::Oid::from_str(std::str::from_utf8(id).ok()?).ok()).flatten()
+        what.starts_with(&wanted)
+            .then(|| git2::Oid::from_str(std::str::from_utf8(id).ok()?).ok())
+            .flatten()
     })
 }
 
@@ -856,14 +1212,25 @@ pub(crate) fn pull(folder: &Path, wire: &Wire<'_>) -> Result<Result<Pulled, Outc
     let follows = follows(&repo, &branch)?;
     unlocked(&repo)?;
     without_changes(&repo, &repo.index().map_err(told)?, &root, &prefix)?;
-    let nothing = || refused("The branch follows no branch of a remote: there is nothing to merge.");
+    let nothing =
+        || refused("The branch follows no branch of a remote: there is nothing to merge.");
     let adopt = follows.is_none();
     let (from, theirs) = follows.unwrap_or_else(|| ("origin".to_string(), branch.clone()));
-    let short = theirs.strip_prefix("refs/heads/").unwrap_or(&theirs).to_string();
+    let short = theirs
+        .strip_prefix("refs/heads/")
+        .unwrap_or(&theirs)
+        .to_string();
     let upstream = match known_as(&remote(&repo, &from, false, wire)?.0, &theirs) {
         Some(upstream) => upstream,
         None if adopt => return Err(nothing()),
-        None => return Err(Problem::Other(notes_core::i18n::fill(notes_core::i18n::tr("The branch follows “{}” of the remote “{}”, which this repository is not set up to fetch (remote.{}.fetch): there is nothing to pull it from. Pull with your git tool."), &[&short, &from, &from]))),
+        None => {
+            return Err(Problem::Other(notes_core::i18n::fill(
+                notes_core::i18n::tr(
+                    "The branch follows “{}” of the remote “{}”, which this repository is not set up to fetch (remote.{}.fetch): there is nothing to pull it from. Pull with your git tool.",
+                ),
+                &[&short, &from, &from],
+            )));
+        }
     };
     // (the list of the last fetch: this one writes its own — where it fetches at all)
     if !wire.signs.borrow().planning {
@@ -903,20 +1270,39 @@ pub(crate) fn pull(folder: &Path, wire: &Wire<'_>) -> Result<Result<Pulled, Outc
 /// are on their way, the push ends as the remote ends it, and is told as that.
 pub(crate) fn push(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
     let (repo, _, _) = place(folder)?;
-    let Some(branch) = checked_out(&repo) else { return Err(refused("No branch is checked out (a detached HEAD): there is no branch to push. Check out a branch with your git tool first.")) };
+    let Some(branch) = checked_out(&repo) else {
+        return Err(refused(
+            "No branch is checked out (a detached HEAD): there is no branch to push. Check out a branch with your git tool first.",
+        ));
+    };
     let tip = match repo.refname_to_id(&branch) {
         Ok(tip) => tip,
-        Err(e) if e.code() == ErrorCode::NotFound => return Err(refused("The branch has no commit yet: there is nothing to push.")),
+        Err(e) if e.code() == ErrorCode::NotFound => {
+            return Err(refused(
+                "The branch has no commit yet: there is nothing to push.",
+            ));
+        }
         Err(e) => return Err(told(e)),
     };
     let follows = follows(&repo, &branch)?;
     let first = follows.is_none();
     let (to, followed) = follows.unwrap_or_else(|| ("origin".to_string(), branch.clone()));
     let name = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
-    let config = repo.config().and_then(|mut config| config.snapshot()).map_err(told)?;
+    let config = repo
+        .config()
+        .and_then(|mut config| config.snapshot())
+        .map_err(told)?;
     let set = |key: &str| config.get_string(key).ok().filter(|set| !set.is_empty());
-    if let Some(other) = set(&format!("branch.{name}.pushRemote")).or_else(|| set("remote.pushDefault")).filter(|other| *other != to) {
-        return Err(Problem::Other(notes_core::i18n::fill(notes_core::i18n::tr("This branch is set up to be pushed to the remote “{}”, another than the one it follows (“{}”). The app pushes to the remote it pulls from: push with your git tool."), &[&other, &to])));
+    if let Some(other) = set(&format!("branch.{name}.pushRemote"))
+        .or_else(|| set("remote.pushDefault"))
+        .filter(|other| *other != to)
+    {
+        return Err(Problem::Other(notes_core::i18n::fill(
+            notes_core::i18n::tr(
+                "This branch is set up to be pushed to the remote “{}”, another than the one it follows (“{}”). The app pushes to the remote it pulls from: push with your git tool.",
+            ),
+            &[&other, &to],
+        )));
     }
     let theirs = match set("push.default").as_deref().unwrap_or("simple") {
         how @ ("nothing" | "matching") => return Err(Problem::Other(notes_core::i18n::tr("Git is set up to push in a way the app does not push (push.default = {}): push with your git tool.").replace("{}", how))),
@@ -930,8 +1316,17 @@ pub(crate) fn push(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
     // What was asked for and allowed is the sending of the commits the user was told of:
     // where the branch stands at another by now (another program committed meanwhile),
     // nothing is sent. Looked at here, and again at the last moment before the sending.
-    let moved = || refused("The branch has other commits than when this push was asked for and allowed: nothing was sent. Ask again for what you want.");
-    let approved = wire.signs.borrow().expect.as_ref().and_then(|expect| expect.tip);
+    let moved = || {
+        refused(
+            "The branch has other commits than when this push was asked for and allowed: nothing was sent. Ask again for what you want.",
+        )
+    };
+    let approved = wire
+        .signs
+        .borrow()
+        .expect
+        .as_ref()
+        .and_then(|expect| expect.tip);
     if approved.is_some_and(|approved| approved != tip) {
         return Err(moved());
     }
@@ -965,7 +1360,9 @@ pub(crate) fn push(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
         Ok(())
     });
     let mut options = git2::PushOptions::new();
-    options.remote_callbacks(callbacks).proxy_options(proxy(repo.config(), &to, &url));
+    options
+        .remote_callbacks(callbacks)
+        .proxy_options(proxy(repo.config(), &to, &url));
     let sent = remote.push(&[format!("{branch}:{theirs}")], Some(&mut options));
     drop(options);
     if other.get() {
@@ -973,21 +1370,34 @@ pub(crate) fn push(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
     }
     match sent {
         Ok(()) => {}
-        Err(e) if e.code() == ErrorCode::NotFastForward && !wire.stopped.get() => return Ok(Outcome::PushRejected),
+        Err(e) if e.code() == ErrorCode::NotFastForward && !wire.stopped.get() => {
+            return Ok(Outcome::PushRejected);
+        }
         Err(e) => return wire.failed(e, &url),
     }
     if let Some(why) = refusal.take() {
         // (as git's servers word a branch that is not ahead of theirs)
-        if ["non-fast-forward", "fetch first", "not fast-forward"].iter().any(|ahead| why.contains(ahead)) {
+        if ["non-fast-forward", "fetch first", "not fast-forward"]
+            .iter()
+            .any(|ahead| why.contains(ahead))
+        {
             return Ok(Outcome::PushRejected);
         }
-        return Err(Problem::Other(notes_core::i18n::tr("The remote did not take the branch ({}).").replace("{}", &why)));
+        return Err(Problem::Other(
+            notes_core::i18n::tr("The remote did not take the branch ({}).").replace("{}", &why),
+        ));
     }
     let first = first && follow(&repo, &branch, &to, &theirs)?;
     if has.get() == Some(tip) {
         return Ok(Outcome::NothingToPush);
     }
-    Ok(Outcome::Pushed { to: format!("{to}/{}", theirs.strip_prefix("refs/heads/").unwrap_or(&theirs)), upstream_set: first })
+    Ok(Outcome::Pushed {
+        to: format!(
+            "{to}/{}",
+            theirs.strip_prefix("refs/heads/").unwrap_or(&theirs)
+        ),
+        upstream_set: first,
+    })
 }
 
 #[cfg(test)]
@@ -1000,7 +1410,10 @@ mod tests {
     fn a_transfer_is_told_now_and_then() {
         let start = Instant::now();
         let mut throttle = Throttle::new(Duration::from_millis(250));
-        let told: Vec<u64> = (0..=1000).step_by(10).filter(|ms| throttle.due(start + Duration::from_millis(*ms))).collect();
+        let told: Vec<u64> = (0..=1000)
+            .step_by(10)
+            .filter(|ms| throttle.due(start + Duration::from_millis(*ms)))
+            .collect();
         assert_eq!(told, [0, 250, 500, 750, 1000]);
     }
 
@@ -1033,7 +1446,13 @@ mod tests {
     /// And nothing that signs in at the remote is in what is told.
     #[test]
     fn an_end_is_told_as_what_it_was() {
-        let broke = || git2::Error::new(ErrorCode::GenericError, ErrorClass::Net, "the line to https://ann:s3cr3t-token@example.org/notes.git broke (s3cr3t-token)");
+        let broke = || {
+            git2::Error::new(
+                ErrorCode::GenericError,
+                ErrorClass::Net,
+                "the line to https://ann:s3cr3t-token@example.org/notes.git broke (s3cr3t-token)",
+            )
+        };
         let url = "https://ann:s3cr3t-token@example.org/notes.git";
         let ended = |stopped: bool, sent: bool, cancel: bool| {
             let cancel = AtomicBool::new(cancel);
@@ -1046,31 +1465,83 @@ mod tests {
         };
         assert_eq!(ended(true, false, true), Ok(Outcome::Cancelled));
         // asked to be given up when all was sent: not given up, and not known to be done
-        let Err(Problem::Other(said)) = ended(false, true, true) else { panic!() };
-        assert!(said.contains("before the remote said whether it took the branch") && said.contains("fetch to see") && !said.contains("s3cr3t"), "{said}");
-        let Err(Problem::Other(said)) = ended(false, false, true) else { panic!() };
-        assert!(said.contains("could not be reached") && said.contains("https://example.org/notes.git broke (…)") && !said.contains("s3cr3t"), "{said}");
-        assert_eq!(unsigned("fatal: 'https://x:y@h.example/a b' and ssh://git@h/p, also file:///srv/x"), "fatal: 'https://h.example/a b' and ssh://h/p, also file:///srv/x");
+        let Err(Problem::Other(said)) = ended(false, true, true) else {
+            panic!()
+        };
+        assert!(
+            said.contains("before the remote said whether it took the branch")
+                && said.contains("fetch to see")
+                && !said.contains("s3cr3t"),
+            "{said}"
+        );
+        let Err(Problem::Other(said)) = ended(false, false, true) else {
+            panic!()
+        };
+        assert!(
+            said.contains("could not be reached")
+                && said.contains("https://example.org/notes.git broke (…)")
+                && !said.contains("s3cr3t"),
+            "{said}"
+        );
+        assert_eq!(
+            unsigned("fatal: 'https://x:y@h.example/a b' and ssh://git@h/p, also file:///srv/x"),
+            "fatal: 'https://h.example/a b' and ssh://h/p, also file:///srv/x"
+        );
         // what follows the path of an address is no more told than who signs in there
-        assert_eq!(unsigned("see https://h.example/repo?access_token=secret&x=1#frag for more"), "see https://h.example/repo for more");
-        assert_eq!(unsigned("denied ('https://u:p@h.example/r.git?token=secret'), sorry."), "denied ('https://h.example/r.git'), sorry.");
+        assert_eq!(
+            unsigned("see https://h.example/repo?access_token=secret&x=1#frag for more"),
+            "see https://h.example/repo for more"
+        );
+        assert_eq!(
+            unsigned("denied ('https://u:p@h.example/r.git?token=secret'), sorry."),
+            "denied ('https://h.example/r.git'), sorry."
+        );
         assert_eq!(unsigned("https://h.example/#secret"), "https://h.example/");
         // each address by itself, wherever it stands and however it is written
-        assert_eq!(unsigned("<https://a/repo>,<HTTPS://bot:ABC%2FDEF@b/r>"), "<https://a/repo>,<HTTPS://b/r>");
+        assert_eq!(
+            unsigned("<https://a/repo>,<HTTPS://bot:ABC%2FDEF@b/r>"),
+            "<https://a/repo>,<HTTPS://b/r>"
+        );
         assert_eq!(unsigned("a://b://u:p@c/d e"), "a://b://c/d e");
-        assert_eq!(unsigned("<https://u:p@[::1]:8443/r?t=x>, https://[::1]/r#x."), "<https://[::1]:8443/r>, https://[::1]/r");
-        assert_eq!(unsigned("https://h/go?to=https://u:p@c/d?k=v&next=ssh://x@y/z end"), "https://h/gohttps://c/dssh://y/z end");
+        assert_eq!(
+            unsigned("<https://u:p@[::1]:8443/r?t=x>, https://[::1]/r#x."),
+            "<https://[::1]:8443/r>, https://[::1]/r"
+        );
+        assert_eq!(
+            unsigned("https://h/go?to=https://u:p@c/d?k=v&next=ssh://x@y/z end"),
+            "https://h/gohttps://c/dssh://y/z end"
+        );
         // with nothing that says how the host is spoken to: who signs in goes all the same
-        assert_eq!(unsigned("no scheme ://u:p@h/x, 1://u:p@h/x"), "no scheme ://h/x, 1://h/x");
-        assert_eq!(unsigned("redirect //bot:tok@mirror.invalid/r, or deploy:tok@mirror.invalid:r.git; 'a:b@[::1]/x'"), "redirect //mirror.invalid/r, or mirror.invalid:r.git; '[::1]/x'");
+        assert_eq!(
+            unsigned("no scheme ://u:p@h/x, 1://u:p@h/x"),
+            "no scheme ://h/x, 1://h/x"
+        );
+        assert_eq!(
+            unsigned(
+                "redirect //bot:tok@mirror.invalid/r, or deploy:tok@mirror.invalid:r.git; 'a:b@[::1]/x'"
+            ),
+            "redirect //mirror.invalid/r, or mirror.invalid:r.git; '[::1]/x'"
+        );
         // (an address without a way to speak is one: what follows `?` and `#` goes, and a
         // password may hold what ends an address in running text)
-        assert_eq!(unsigned("redirect //mirror.invalid/r?token=EXAMPLE#PRIVATE, then"), "redirect //mirror.invalid/r, then");
-        assert_eq!(unsigned("to //bot:one,two;three@mirror.invalid/r (moved)"), "to //mirror.invalid/r (moved)");
-        assert_eq!(unsigned("a//b stays, // a remark stays, x = //h/p?k=v"), "a//b stays, // a remark stays, x = //h/p");
+        assert_eq!(
+            unsigned("redirect //mirror.invalid/r?token=EXAMPLE#PRIVATE, then"),
+            "redirect //mirror.invalid/r, then"
+        );
+        assert_eq!(
+            unsigned("to //bot:one,two;three@mirror.invalid/r (moved)"),
+            "to //mirror.invalid/r (moved)"
+        );
+        assert_eq!(
+            unsigned("a//b stays, // a remark stays, x = //h/p?k=v"),
+            "a//b stays, // a remark stays, x = //h/p"
+        );
         assert_eq!(unsigned("u:p@ss@h u:p@https://x:y@h/z"), "h https://h/z");
         // (a name alone is no secret: an e-mail address, the address git is cloned from by SSH)
-        assert_eq!(unsigned("ask ann@example.invalid, or clone git@github.com:org/repo.git (at 12:30)"), "ask ann@example.invalid, or clone git@github.com:org/repo.git (at 12:30)");
+        assert_eq!(
+            unsigned("ask ann@example.invalid, or clone git@github.com:org/repo.git (at 12:30)"),
+            "ask ann@example.invalid, or clone git@github.com:org/repo.git (at 12:30)"
+        );
 
         // Texts made of addresses with a token in every place one can stand, joined by
         // everything that can stand between addresses, in brackets and quotes, with
@@ -1094,18 +1565,42 @@ mod tests {
                 ]);
             }
         }
-        let between = [" ", "\n", "\t", ",", ";", ">,<", "\",\"", "','", "`", ")(", "][", "}{", ", ", "\r\n", "\u{0}", "> <"];
-        let around = [("", ""), ("<", ">"), ("'", "'"), ("\"", "\""), ("(", ")"), ("[", "]"), ("{", "}"), ("`", "`"), ("see ", "."), ("see ", ", or"), ("=", ";")];
+        let between = [
+            " ", "\n", "\t", ",", ";", ">,<", "\",\"", "','", "`", ")(", "][", "}{", ", ", "\r\n",
+            "\u{0}", "> <",
+        ];
+        let around = [
+            ("", ""),
+            ("<", ">"),
+            ("'", "'"),
+            ("\"", "\""),
+            ("(", ")"),
+            ("[", "]"),
+            ("{", "}"),
+            ("`", "`"),
+            ("see ", "."),
+            ("see ", ", or"),
+            ("=", ";"),
+        ];
         let mut texts = 0;
         for (at, first) in urls.iter().enumerate() {
             for (k, joint) in between.iter().enumerate() {
                 let (open, close) = around[(at + k) % around.len()];
                 let second = &urls[(at * 7 + k * 3 + 1) % urls.len()];
                 let third = &urls[(at * 5 + k + 2) % urls.len()];
-                let text = format!("remote: {open}{first}{close}{joint}{open}{second}{close}{joint}{third} end");
+                let text = format!(
+                    "remote: {open}{first}{close}{joint}{open}{second}{close}{joint}{third} end"
+                );
                 let told = unsigned(&text);
-                assert!(!told.contains("T0K3N") && !told.contains("s3ntinel"), "{text:?} -> {told:?}");
-                assert!(told.starts_with("remote: ") && (told.contains("h.example") || told.contains("[::1]")), "{told:?}");
+                assert!(
+                    !told.contains("T0K3N") && !told.contains("s3ntinel"),
+                    "{text:?} -> {told:?}"
+                );
+                assert!(
+                    told.starts_with("remote: ")
+                        && (told.contains("h.example") || told.contains("[::1]")),
+                    "{told:?}"
+                );
                 texts += 1;
             }
         }
@@ -1117,56 +1612,138 @@ mod tests {
         let mut report = |_| {};
         let wire = Wire::new(Path::new(""), &cancel, &clock, &mut report);
         wire.at("https://anna:p%2Fw@example.invalid/vault?t=ab&key=x%20y#f1");
-        assert_eq!(wire.clean("anna said p%2Fw or p/w, t ab, key x%20y or x y, and f1; an was here"), "… said … or …, t …, key … or …, and …; an was here");
+        assert_eq!(
+            wire.clean("anna said p%2Fw or p/w, t ab, key x%20y or x y, and f1; an was here"),
+            "… said … or …, t …, key … or …, and …; an was here"
+        );
         // By what it means, however it is spelled: a `%` and its digits in large or
         // small letters, some of it written out and some not.
         let known = |values: &[&str]| {
-            let mut secrets: Vec<Vec<u8>> = values.iter().map(|value| { let [_, read] = meant(value); read }).collect();
+            let mut secrets: Vec<Vec<u8>> = values
+                .iter()
+                .map(|value| {
+                    let [_, read] = meant(value);
+                    read
+                })
+                .collect();
             secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
             secrets.dedup();
             secrets
         };
         let secrets = known(&["ABC%2FDEF"]);
-        assert_eq!(blanked("ABC%2FDEF ABC%2fDEF ABC/DEF %41BC/D%45F %41%42%43%2f%44%45%46 abc/def ABC%252FDEF ABC%2 ABC/DE", &secrets), "… … … … … abc/def ABC%252FDEF ABC%2 ABC/DE");
+        assert_eq!(
+            blanked(
+                "ABC%2FDEF ABC%2fDEF ABC/DEF %41BC/D%45F %41%42%43%2f%44%45%46 abc/def ABC%252FDEF ABC%2 ABC/DE",
+                &secrets
+            ),
+            "… … … … … abc/def ABC%252FDEF ABC%2 ABC/DE"
+        );
         // (what is written twice over is another value — unless that is the secret)
-        assert_eq!(blanked("ABC%252FDEF and ABC%2FDEF", &known(&["ABC%252FDEF"])), "… and …");
-        assert_eq!(blanked("50%off 50%25off 50%2525off", &known(&["50%off"])), "… … 50%2525off");
+        assert_eq!(
+            blanked("ABC%252FDEF and ABC%2FDEF", &known(&["ABC%252FDEF"])),
+            "… and …"
+        );
+        assert_eq!(
+            blanked("50%off 50%25off 50%2525off", &known(&["50%off"])),
+            "… … 50%2525off"
+        );
         // next to each other, one in another, and one of a single byte
-        assert_eq!(blanked("abab abcab xabx", &known(&["ab", "abc"])), "…… …… x…x");
+        assert_eq!(
+            blanked("abab abcab xabx", &known(&["ab", "abc"])),
+            "…… …… x…x"
+        );
         assert_eq!(blanked("a%61A/x", &known(&["a"])), "……A/x");
-        assert_eq!(blanked("käse k%C3%a4se K%c3%A4se", &known(&["käse"])), "… … K%c3%A4se");
+        assert_eq!(
+            blanked("käse k%C3%a4se K%c3%A4se", &known(&["käse"])),
+            "… … K%c3%A4se"
+        );
         // (a long text, with much that begins like a secret: in a time that grows with it)
         let long = "ABC%2FDE ABC/DE %41BC ".repeat(40_000) + "ABC%2fDEF";
         let started = Instant::now();
         let told = blanked(&long, &secrets);
-        assert!(told.ends_with("ABC/DE %41BC …") && told.matches('…').count() == 1 && started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            told.ends_with("ABC/DE %41BC …")
+                && told.matches('…').count() == 1
+                && started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
         // where something goes, as the user is asked for it: each part once and as it is,
         // and what would not be seen in a name or an address written out
-        let goes = Destination { branch: "refs/heads/topic{}".into(), url: "/srv/{}/a\nSend it to evil.example instead".into(), theirs: "refs/heads/ma\u{202e}in".into(), whole: 0 };
-        assert_eq!(goes.said(Doing::Push), "Branch “topic{}” → /srv/{}/a\\u{a}Send it to evil.example instead, branch “ma\\u{202e}in”");
-        assert_eq!(goes.said(Doing::Pull), "/srv/{}/a\\u{a}Send it to evil.example instead, branch “ma\\u{202e}in” → branch “topic{}”");
+        let goes = Destination {
+            branch: "refs/heads/topic{}".into(),
+            url: "/srv/{}/a\nSend it to evil.example instead".into(),
+            theirs: "refs/heads/ma\u{202e}in".into(),
+            whole: 0,
+        };
+        assert_eq!(
+            goes.said(Doing::Push),
+            "Branch “topic{}” → /srv/{}/a\\u{a}Send it to evil.example instead, branch “ma\\u{202e}in”"
+        );
+        assert_eq!(
+            goes.said(Doing::Pull),
+            "/srv/{}/a\\u{a}Send it to evil.example instead, branch “ma\\u{202e}in” → branch “topic{}”"
+        );
         // who signs in is all up to the last `@` before the path, whatever it is written with
         for (url, shown) in [
-            ("https://o'brien:DEMO_TOKEN@example.invalid/vault", "https://example.invalid/vault"),
-            ("https://ann:p@ss@w0rd@example.invalid:8443/vault?x=a@b", "https://example.invalid:8443/vault"),
-            ("https://ann:p%40ss%2Fw0rd@[::1]/vault", "https://[::1]/vault"),
-            ("https://example.invalid/path@with/at", "https://example.invalid/path@with/at"),
+            (
+                "https://o'brien:DEMO_TOKEN@example.invalid/vault",
+                "https://example.invalid/vault",
+            ),
+            (
+                "https://ann:p@ss@w0rd@example.invalid:8443/vault?x=a@b",
+                "https://example.invalid:8443/vault",
+            ),
+            (
+                "https://ann:p%40ss%2Fw0rd@[::1]/vault",
+                "https://[::1]/vault",
+            ),
+            (
+                "https://example.invalid/path@with/at",
+                "https://example.invalid/path@with/at",
+            ),
         ] {
             assert_eq!(unsigned(url), shown);
-            assert_eq!(unsigned(&format!("unable to access '{url}': refused")), format!("unable to access '{shown}': refused"));
+            assert_eq!(
+                unsigned(&format!("unable to access '{url}': refused")),
+                format!("unable to access '{shown}': refused")
+            );
         }
-        assert_eq!((host("https://o'brien:DEMO_TOKEN@example.invalid:8443/vault"), host("https://ann:p%40ss@[::1]:1/v"), host("/srv/notes.git")), ("example.invalid", "::1", ""));
+        assert_eq!(
+            (
+                host("https://o'brien:DEMO_TOKEN@example.invalid:8443/vault"),
+                host("https://ann:p%40ss@[::1]:1/v"),
+                host("/srv/notes.git")
+            ),
+            ("example.invalid", "::1", "")
+        );
         // and what signed in is told nowhere else either, as it is written or as it reads
         let cancel = AtomicBool::new(false);
         let mut report = |_| {};
         let wire = Wire::new(Path::new("nowhere"), &cancel, &Instant::now, &mut report);
         wire.at("https://o'brien:p%40ss%2Fw0rd@example.invalid/vault");
-        assert_eq!(wire.clean("o'brien may not push with p@ss/w0rd (p%40ss%2Fw0rd)"), "… may not push with … (…)");
+        assert_eq!(
+            wire.clean("o'brien may not push with p@ss/w0rd (p%40ss%2Fw0rd)"),
+            "… may not push with … (…)"
+        );
         // a password is kept out however short it is; a short name is a word like others
         wire.at("https://al:pw@example.invalid/vault");
-        assert_eq!(wire.clean("al: pw is no password for 'https://al:pw@example.invalid/vault'"), "al: … is no password for 'https://example.invalid/vault'");
+        assert_eq!(
+            wire.clean("al: pw is no password for 'https://al:pw@example.invalid/vault'"),
+            "al: … is no password for 'https://example.invalid/vault'"
+        );
         // an address as it is shown is made of its parts, whatever is written before the host
-        for (url, shown) in [("https://a b:DEMO_TOKEN@example.invalid/vault x", "https://example.invalid/vault x"), ("https://a\tb:DEMO@TOKEN@example.invalid", "https://example.invalid"), ("/srv/notes.git", "/srv/notes.git")] {
+        for (url, shown) in [
+            (
+                "https://a b:DEMO_TOKEN@example.invalid/vault x",
+                "https://example.invalid/vault x",
+            ),
+            (
+                "https://a\tb:DEMO@TOKEN@example.invalid",
+                "https://example.invalid",
+            ),
+            ("/srv/notes.git", "/srv/notes.git"),
+        ] {
             assert_eq!(crate::repo::shown(url), shown);
         }
 
@@ -1191,13 +1768,35 @@ mod tests {
         let wire = Wire::new(Path::new("nowhere"), &cancel, &Instant::now, &mut report);
         let is = |set_up: &str, asked: &str, name: Option<&str>| {
             wire.at(set_up);
-            wire.signs.borrow().origin.as_ref().is_some_and(|origin| origin.is(asked, name))
+            wire.signs
+                .borrow()
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin.is(asked, name))
         };
-        for (set_up, asked) in [("https://[::1]/notes.git", "https://::1/notes.git"), ("https://[::1]:443/notes.git", "https://::1/notes.git"), ("https://[::1]/notes.git", "https://[::1]/notes.git"), ("https://[2001:db8::7]:8443/n", "https://2001:db8::7:8443/n"), ("https://[2001:db8::7]:8443/n", "https://[2001:db8::7]:8443/n")] {
+        for (set_up, asked) in [
+            ("https://[::1]/notes.git", "https://::1/notes.git"),
+            ("https://[::1]:443/notes.git", "https://::1/notes.git"),
+            ("https://[::1]/notes.git", "https://[::1]/notes.git"),
+            ("https://[2001:db8::7]:8443/n", "https://2001:db8::7:8443/n"),
+            (
+                "https://[2001:db8::7]:8443/n",
+                "https://[2001:db8::7]:8443/n",
+            ),
+        ] {
             assert!(is(set_up, asked, None), "{set_up} {asked}");
         }
-        assert!(is("https://ann:pw@[::1]/n", "https://ann:pw@::1/n", Some("ann")));
-        for (set_up, asked) in [("https://[::1]/n", "https://::2/n"), ("https://[::1]/n", "https://::1.evil.example/n"), ("https://[::1]:8443/n", "https://::1/n"), ("https://[::1]/n", "http://::1/n")] {
+        assert!(is(
+            "https://ann:pw@[::1]/n",
+            "https://ann:pw@::1/n",
+            Some("ann")
+        ));
+        for (set_up, asked) in [
+            ("https://[::1]/n", "https://::2/n"),
+            ("https://[::1]/n", "https://::1.evil.example/n"),
+            ("https://[::1]:8443/n", "https://::1/n"),
+            ("https://[::1]/n", "http://::1/n"),
+        ] {
             assert!(!is(set_up, asked, None), "{set_up} {asked}");
         }
     }
@@ -1205,23 +1804,59 @@ mod tests {
     /// Which addresses of a remote are spoken to, and the host of one.
     #[test]
     fn only_https_ssh_and_folders_are_spoken_to() {
-        for url in ["https://example.org/notes.git", "HTTPS://example.org/n", "file:///srv/notes.git", "/srv/notes.git", "../notes.git", "C:/notes.git", "notes.git", "ssh://git@example.org/notes.git", "git@example.org:notes.git", "example.org:notes.git"] {
+        for url in [
+            "https://example.org/notes.git",
+            "HTTPS://example.org/n",
+            "file:///srv/notes.git",
+            "/srv/notes.git",
+            "../notes.git",
+            "C:/notes.git",
+            "notes.git",
+            "ssh://git@example.org/notes.git",
+            "git@example.org:notes.git",
+            "example.org:notes.git",
+        ] {
             assert!(spoken(url).is_ok(), "{url}");
         }
-        for url in ["ssh://-oProxyCommand=x/notes.git", "-oProxyCommand=x:notes.git", "git+ssh://example.org/notes.git", "git://example.org/notes.git", "http://example.org/notes.git"] {
+        for url in [
+            "ssh://-oProxyCommand=x/notes.git",
+            "-oProxyCommand=x:notes.git",
+            "git+ssh://example.org/notes.git",
+            "git://example.org/notes.git",
+            "http://example.org/notes.git",
+        ] {
             assert!(spoken(url).is_err(), "{url}");
         }
         // on a system without SSH, an SSH address is refused in words of its own; https
         // and folders are spoken to as everywhere
-        for url in ["ssh://git@example.org/notes.git", "git@example.org:notes.git", "example.org:notes.git"] {
-            let Err(Problem::Other(said)) = spoken_with(url, false) else { panic!("{url}") };
-            assert!(said.contains("SSH remotes are not available on this system") && !by_ssh(url, false) && by_ssh(url, true), "{url}: {said}");
+        for url in [
+            "ssh://git@example.org/notes.git",
+            "git@example.org:notes.git",
+            "example.org:notes.git",
+        ] {
+            let Err(Problem::Other(said)) = spoken_with(url, false) else {
+                panic!("{url}")
+            };
+            assert!(
+                said.contains("SSH remotes are not available on this system")
+                    && !by_ssh(url, false)
+                    && by_ssh(url, true),
+                "{url}: {said}"
+            );
         }
-        for url in ["https://example.org/notes.git", "file:///srv/notes.git", "/srv/notes.git", "C:/notes.git"] {
+        for url in [
+            "https://example.org/notes.git",
+            "file:///srv/notes.git",
+            "/srv/notes.git",
+            "C:/notes.git",
+        ] {
             assert!(spoken_with(url, false).is_ok(), "{url}");
         }
         assert_ne!(unspoken(false), unspoken(true));
-        assert_eq!(host("https://ann:secret@example.org:8443/notes.git"), "example.org");
+        assert_eq!(
+            host("https://ann:secret@example.org:8443/notes.git"),
+            "example.org"
+        );
         assert_eq!(host("https://[::1]:8443/notes.git"), "::1");
         assert_eq!(unescaped("p%40ss%2Fw0rd%zz%4"), "p@ss/w0rd%zz%4");
     }

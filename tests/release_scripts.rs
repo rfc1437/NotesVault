@@ -24,13 +24,24 @@ use std::{env, fs};
 /// A copy of what a release script reads, in a new folder of its own (never one that was there),
 /// with a `cargo` that "builds" into `$FAKE_TARGET` and reports it the way Cargo does.
 fn fixture(name: &str, cargo: &str) -> PathBuf {
-    let root = (0..).map(|i| env::temp_dir().join(format!("nv release {name} {}-{i}", std::process::id()))).find(|d| fs::create_dir(d).is_ok()).unwrap();
+    let root = (0..)
+        .map(|i| env::temp_dir().join(format!("nv release {name} {}-{i}", std::process::id())))
+        .find(|d| fs::create_dir(d).is_ok())
+        .unwrap();
     fs::create_dir(root.join("bin")).unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     for f in ["Cargo.toml", "LICENSE", "README.md"] {
         fs::copy(repo.join(f), root.join(f)).unwrap();
     }
-    assert!(Command::new("cp").arg("-R").arg(repo.join("packaging")).arg(&root).status().unwrap().success());
+    assert!(
+        Command::new("cp")
+            .arg("-R")
+            .arg(repo.join("packaging"))
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
     // Without the Icon Composer document the macOS script makes the icon with sips and iconutil.
     // actool would leave a helper of Xcode running in this folder, which is removed afterwards,
     // and that helper then fails every later actool call on this machine.
@@ -71,24 +82,46 @@ fn stand_in(root: &Path, name: &str, script: &str) -> PathBuf {
 
 /// The names in `dist`, hidden ones too; none when it was never made.
 fn dist(root: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(root.join("dist")).map(|d| d.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()).unwrap_or_default();
+    let mut names: Vec<String> = fs::read_dir(root.join("dist"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
     names.sort();
     names
 }
 
 /// Run with the stand-in `cargo`, which builds into the folder `target` of the fixture.
 fn run(root: &Path, target: &str, cmd: &mut Command) -> Output {
-    let path = format!("{}:{}", root.join("bin").display(), env::var("PATH").unwrap());
-    cmd.env("PATH", path).env("FAKE_TARGET", root.join(target)).env_remove("CARGO_TARGET_DIR").output().unwrap()
+    let path = format!(
+        "{}:{}",
+        root.join("bin").display(),
+        env::var("PATH").unwrap()
+    );
+    cmd.env("PATH", path)
+        .env("FAKE_TARGET", root.join(target))
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap()
 }
 
 fn said(o: &Output) -> String {
-    format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 fn version() -> String {
-    let toml = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    toml.lines().find_map(|l| l.strip_prefix("version = \"")).unwrap().trim_end_matches('"').to_string()
+    let toml =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    toml.lines()
+        .find_map(|l| l.strip_prefix("version = \""))
+        .unwrap()
+        .trim_end_matches('"')
+        .to_string()
 }
 
 /// What Cargo prints for a build script, another program, the program, the terminal program
@@ -128,7 +161,11 @@ cp "$FAKE_SLICES/$slice" "$script"
 "#;
 
     fn archs(file: &Path) -> String {
-        let o = Command::new("lipo").arg("-archs").arg(file).output().unwrap();
+        let o = Command::new("lipo")
+            .arg("-archs")
+            .arg(file)
+            .output()
+            .unwrap();
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
@@ -137,9 +174,19 @@ cp "$FAKE_SLICES/$slice" "$script"
         let dir = root.join("slices");
         fs::create_dir(&dir).unwrap();
         let all = archs(Path::new("/usr/bin/true"));
-        let arm = all.split(' ').find(|a| a.starts_with("arm64")).expect("an arm64 half");
+        let arm = all
+            .split(' ')
+            .find(|a| a.starts_with("arm64"))
+            .expect("an arm64 half");
         for (arch, name) in [(arm, "arm"), ("x86_64", "x86")] {
-            assert!(Command::new("lipo").args(["/usr/bin/true", "-thin", arch, "-output"]).arg(dir.join(name)).status().unwrap().success());
+            assert!(
+                Command::new("lipo")
+                    .args(["/usr/bin/true", "-thin", arch, "-output"])
+                    .arg(dir.join(name))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
         dir
     }
@@ -153,78 +200,205 @@ cp "$FAKE_SLICES/$slice" "$script"
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
         // what earlier builds left where the script used to look: the wrong architecture
-        for stale in ["target/release", "target/aarch64-apple-darwin/release", "target/x86_64-apple-darwin/release", "target/universal"] {
+        for stale in [
+            "target/release",
+            "target/aarch64-apple-darwin/release",
+            "target/x86_64-apple-darwin/release",
+            "target/universal",
+        ] {
             fs::create_dir_all(root.join(stale)).unwrap();
             for bin in ["notes-vault", "notes-vault-tui", "notes-vault-script"] {
-                fs::copy(slices.join(if universal { "x86" } else { "arm" }), root.join(stale).join(bin)).unwrap();
+                fs::copy(
+                    slices.join(if universal { "x86" } else { "arm" }),
+                    root.join(stale).join(bin),
+                )
+                .unwrap();
             }
         }
-        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("UNIVERSAL", if universal { "1" } else { "0" }).env_remove("SIGN_IDENTITY").env_remove("NOTARY_PROFILE"));
+        let o = run(
+            &root,
+            TARGET,
+            Command::new("bash")
+                .arg(root.join("packaging/release-macos.sh"))
+                .env("FAKE_SLICES", &slices)
+                .env("UNIVERSAL", if universal { "1" } else { "0" })
+                .env_remove("SIGN_IDENTITY")
+                .env_remove("NOTARY_PROFILE"),
+        );
         assert!(o.status.success(), "{}", said(&o));
         let app = root.join("dist/NotesVault.app");
-        assert!(Command::new("codesign").args(["--verify", "--strict"]).arg(&app).status().unwrap().success());
-        assert!(fs::metadata(root.join(format!("dist/NotesVault-{}.dmg", version()))).unwrap().len() > 0);
+        assert!(
+            Command::new("codesign")
+                .args(["--verify", "--strict"])
+                .arg(&app)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            fs::metadata(root.join(format!("dist/NotesVault-{}.dmg", version())))
+                .unwrap()
+                .len()
+                > 0
+        );
         let tui = app.join("Contents/MacOS/notes-vault-tui");
-        assert!(Command::new("codesign").args(["--verify", "--strict"]).arg(&tui).status().unwrap().success(), "the terminal program is signed on its own");
+        assert!(
+            Command::new("codesign")
+                .args(["--verify", "--strict"])
+                .arg(&tui)
+                .status()
+                .unwrap()
+                .success(),
+            "the terminal program is signed on its own"
+        );
         let script = app.join("Contents/MacOS/notes-vault-script");
-        assert!(Command::new("codesign").args(["--verify", "--strict"]).arg(&script).status().unwrap().success(), "the script runner is signed on its own");
-        assert_eq!(archs(&script), archs(&tui), "the script runner is the one cargo built, as the terminal program is");
+        assert!(
+            Command::new("codesign")
+                .args(["--verify", "--strict"])
+                .arg(&script)
+                .status()
+                .unwrap()
+                .success(),
+            "the script runner is signed on its own"
+        );
+        assert_eq!(
+            archs(&script),
+            archs(&tui),
+            "the script runner is the one cargo built, as the terminal program is"
+        );
         let packed = archs(&app.join("Contents/MacOS/notes-vault"));
         (root, packed, archs(&tui))
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
     fn app_holds_the_executable_cargo_built_not_a_stale_one() {
         let (root, packed, tui) = release("mac", false);
-        assert_eq!(packed, "x86_64", "the stale target/release/notes-vault is arm64");
-        assert_eq!(tui, "x86_64", "the stale target/release/notes-vault-tui is arm64");
+        assert_eq!(
+            packed, "x86_64",
+            "the stale target/release/notes-vault is arm64"
+        );
+        assert_eq!(
+            tui, "x86_64",
+            "the stale target/release/notes-vault-tui is arm64"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
     fn universal_app_merges_what_cargo_built_in_a_custom_target_directory() {
         let (root, packed, tui) = release("mac universal", true);
         for packed in [packed, tui] {
             let mut halves: Vec<&str> = packed.split(' ').collect();
             halves.sort();
-            assert!(matches!(halves[..], [arm, "x86_64"] if arm.starts_with("arm64")), "{packed}");
+            assert!(
+                matches!(halves[..], [arm, "x86_64"] if arm.starts_with("arm64")),
+                "{packed}"
+            );
         }
-        assert_eq!(archs(&root.join("target/universal/notes-vault")), "x86_64", "nothing is written under the default target directory");
-        assert_eq!(archs(&root.join("target/universal/notes-vault-tui")), "x86_64", "nothing is written under the default target directory");
+        assert_eq!(
+            archs(&root.join("target/universal/notes-vault")),
+            "x86_64",
+            "nothing is written under the default target directory"
+        );
+        assert_eq!(
+            archs(&root.join("target/universal/notes-vault-tui")),
+            "x86_64",
+            "nothing is written under the default target directory"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
     fn a_build_that_reports_no_terminal_program_packs_nothing() {
         let root = fixture("mac no tui", &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
-        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("FAKE_NO_TUI", "1").env("UNIVERSAL", "0"));
-        assert!(!o.status.success() && said(&o).contains("did not report a usable notes-vault-tui") && !root.join("dist").exists(), "{}", said(&o));
+        let o = run(
+            &root,
+            TARGET,
+            Command::new("bash")
+                .arg(root.join("packaging/release-macos.sh"))
+                .env("FAKE_SLICES", &slices)
+                .env("FAKE_NO_TUI", "1")
+                .env("UNIVERSAL", "0"),
+        );
+        assert!(
+            !o.status.success()
+                && said(&o).contains("did not report a usable notes-vault-tui")
+                && !root.join("dist").exists(),
+            "{}",
+            said(&o)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
     fn a_build_that_reports_no_executable_packs_nothing() {
-        let root = fixture("mac silent", "#!/bin/bash\necho '{\"reason\":\"build-finished\",\"success\":true}'\n");
+        let root = fixture(
+            "mac silent",
+            "#!/bin/bash\necho '{\"reason\":\"build-finished\",\"success\":true}'\n",
+        );
         fs::create_dir_all(root.join("target/release")).unwrap();
         fs::copy("/usr/bin/true", root.join("target/release/notes-vault")).unwrap();
-        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")));
-        assert!(!o.status.success() && said(&o).contains("did not report") && !root.join("dist").exists(), "{}", said(&o));
+        let o = run(
+            &root,
+            TARGET,
+            Command::new("bash").arg(root.join("packaging/release-macos.sh")),
+        );
+        assert!(
+            !o.status.success()
+                && said(&o).contains("did not report")
+                && !root.join("dist").exists(),
+            "{}",
+            said(&o)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
     fn a_build_that_fails_packs_nothing_though_it_reported_an_executable() {
-        let root = fixture("mac failed", &format!("{CARGO}{REPORT}echo 'error: could not compile' >&2\nexit 101\n"));
+        let root = fixture(
+            "mac failed",
+            &format!("{CARGO}{REPORT}echo 'error: could not compile' >&2\nexit 101\n"),
+        );
         let slices = slices(&root);
-        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices));
-        assert!(root.join(TARGET).join("release/notes-vault").is_file(), "the build got as far as an executable");
-        assert!(!o.status.success() && said(&o).contains("could not compile") && !root.join("dist").exists(), "{}", said(&o));
+        let o = run(
+            &root,
+            TARGET,
+            Command::new("bash")
+                .arg(root.join("packaging/release-macos.sh"))
+                .env("FAKE_SLICES", &slices),
+        );
+        assert!(
+            root.join(TARGET).join("release/notes-vault").is_file(),
+            "the build got as far as an executable"
+        );
+        assert!(
+            !o.status.success()
+                && said(&o).contains("could not compile")
+                && !root.join("dist").exists(),
+            "{}",
+            said(&o)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -275,30 +449,83 @@ PATH="${PATH#*:}" exec python3 "$@"
     fn publish(name: &str, prior: bool, fail: &str) -> (PathBuf, Output) {
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
-        for (tool, script) in [("codesign", CODESIGN), ("xcrun", XCRUN), ("hdiutil", &format!("{HDIUTIL}{}", if fail.is_empty() { HDIUTIL_ALONE } else { HDIUTIL_NO_IMAGE })[..]), ("python3", PYTHON3)] {
+        for (tool, script) in [
+            ("codesign", CODESIGN),
+            ("xcrun", XCRUN),
+            (
+                "hdiutil",
+                &format!(
+                    "{HDIUTIL}{}",
+                    if fail.is_empty() {
+                        HDIUTIL_ALONE
+                    } else {
+                        HDIUTIL_NO_IMAGE
+                    }
+                )[..],
+            ),
+            ("python3", PYTHON3),
+        ] {
             stand_in(&root, tool, script);
         }
         if prior {
             fs::create_dir_all(root.join("dist/NotesVault.app")).unwrap();
             fs::write(root.join("dist/NotesVault.app/old"), OLD_APP).unwrap();
-            fs::write(root.join(format!("dist/NotesVault-{}.dmg", version())), OLD_IMAGE).unwrap();
+            fs::write(
+                root.join(format!("dist/NotesVault-{}.dmg", version())),
+                OLD_IMAGE,
+            )
+            .unwrap();
         }
-        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("UNIVERSAL", "0").env("SIGN_IDENTITY", "Test ID").env("NOTARY_PROFILE", "test").env("FAKE_FAIL", fail));
+        let o = run(
+            &root,
+            TARGET,
+            Command::new("bash")
+                .arg(root.join("packaging/release-macos.sh"))
+                .env("FAKE_SLICES", &slices)
+                .env("UNIVERSAL", "0")
+                .env("SIGN_IDENTITY", "Test ID")
+                .env("NOTARY_PROFILE", "test")
+                .env("FAKE_FAIL", fail),
+        );
         (root, o)
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
-    fn a_release_that_fails_at_the_image_or_at_publishing_keeps_what_was_published_and_leaves_nothing_half_made() {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
+    fn a_release_that_fails_at_the_image_or_at_publishing_keeps_what_was_published_and_leaves_nothing_half_made()
+     {
         let dmg = format!("NotesVault-{}.dmg", version());
-        for (fail, says) in [("create", "hdiutil: create failed"), ("verify", "image verification failed"), ("sign", "codesign: cannot sign the image"), ("notarize", "notarytool: rejected"), ("staple", "stapler: no ticket"), ("rename-dmg", "could not publish"), ("rename-app", "could not publish")] {
+        for (fail, says) in [
+            ("create", "hdiutil: create failed"),
+            ("verify", "image verification failed"),
+            ("sign", "codesign: cannot sign the image"),
+            ("notarize", "notarytool: rejected"),
+            ("staple", "stapler: no ticket"),
+            ("rename-dmg", "could not publish"),
+            ("rename-app", "could not publish"),
+        ] {
             for prior in [true, false] {
                 let (root, o) = publish(&format!("mac {fail} {prior}"), prior, fail);
-                assert!(!o.status.success() && said(&o).contains(says), "{fail}: {}", said(&o));
+                assert!(
+                    !o.status.success() && said(&o).contains(says),
+                    "{fail}: {}",
+                    said(&o)
+                );
                 if prior {
                     assert_eq!(dist(&root), [dmg.as_str(), "NotesVault.app"], "{fail}");
-                    assert_eq!(fs::read_to_string(root.join("dist").join(&dmg)).unwrap(), OLD_IMAGE, "{fail}");
-                    assert_eq!(fs::read_to_string(root.join("dist/NotesVault.app/old")).unwrap(), OLD_APP, "{fail}");
+                    assert_eq!(
+                        fs::read_to_string(root.join("dist").join(&dmg)).unwrap(),
+                        OLD_IMAGE,
+                        "{fail}"
+                    );
+                    assert_eq!(
+                        fs::read_to_string(root.join("dist/NotesVault.app/old")).unwrap(),
+                        OLD_APP,
+                        "{fail}"
+                    );
                 } else {
                     assert_eq!(dist(&root), [""; 0], "{fail}");
                 }
@@ -308,26 +535,52 @@ PATH="${PATH#*:}" exec python3 "$@"
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
     fn failed_rollback_keeps_the_previous_app_and_reports_its_folder() {
         let (root, o) = publish("mac rollback", true, "rollback");
         assert!(!o.status.success(), "{}", said(&o));
-        let stage = dist(&root).into_iter().find(|n| n.starts_with(".release.")).unwrap_or_else(|| panic!("no backup folder in dist {:?}: {}", dist(&root), said(&o)));
-        assert!(said(&o).contains(&format!("kept in dist/{stage}/old")), "{}", said(&o));
-        assert_eq!(fs::read_to_string(root.join("dist").join(stage).join("old/app/old")).unwrap(), OLD_APP);
-        assert_eq!(fs::read_to_string(root.join(format!("dist/NotesVault-{}.dmg", version()))).unwrap(), OLD_IMAGE);
+        let stage = dist(&root)
+            .into_iter()
+            .find(|n| n.starts_with(".release."))
+            .unwrap_or_else(|| panic!("no backup folder in dist {:?}: {}", dist(&root), said(&o)));
+        assert!(
+            said(&o).contains(&format!("kept in dist/{stage}/old")),
+            "{}",
+            said(&o)
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("dist").join(stage).join("old/app/old")).unwrap(),
+            OLD_APP
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(format!("dist/NotesVault-{}.dmg", version()))).unwrap(),
+            OLD_IMAGE
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
     fn a_release_does_not_publish_over_something_of_another_kind() {
         let dmg = format!("NotesVault-{}.dmg", version());
         // a folder where the image goes, then a file where the app goes
         for image_is_folder in [true, false] {
-            let root = fixture(&format!("mac kind {image_is_folder}"), &format!("{CARGO}{REPORT}"));
+            let root = fixture(
+                &format!("mac kind {image_is_folder}"),
+                &format!("{CARGO}{REPORT}"),
+            );
             let slices = slices(&root);
-            stand_in(&root, "hdiutil", &format!("#!/bin/bash\n{HDIUTIL_NO_IMAGE}"));
+            stand_in(
+                &root,
+                "hdiutil",
+                &format!("#!/bin/bash\n{HDIUTIL_NO_IMAGE}"),
+            );
             let (kept, says) = if image_is_folder {
                 fs::create_dir_all(root.join("dist").join(&dmg)).unwrap();
                 (root.join("dist").join(&dmg).join("kept"), "is not a file")
@@ -337,26 +590,72 @@ PATH="${PATH#*:}" exec python3 "$@"
             };
             fs::write(&kept, "kept").unwrap();
             let before = dist(&root);
-            let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("UNIVERSAL", "0").env_remove("SIGN_IDENTITY").env_remove("NOTARY_PROFILE"));
-            assert!(!o.status.success() && said(&o).contains(says), "{}", said(&o));
-            assert_eq!(dist(&root), before, "nothing published beside it, nothing half made");
+            let o = run(
+                &root,
+                TARGET,
+                Command::new("bash")
+                    .arg(root.join("packaging/release-macos.sh"))
+                    .env("FAKE_SLICES", &slices)
+                    .env("UNIVERSAL", "0")
+                    .env_remove("SIGN_IDENTITY")
+                    .env_remove("NOTARY_PROFILE"),
+            );
+            assert!(
+                !o.status.success() && said(&o).contains(says),
+                "{}",
+                said(&o)
+            );
+            assert_eq!(
+                dist(&root),
+                before,
+                "nothing published beside it, nothing half made"
+            );
             assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
             fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs macOS: lipo, codesign, hdiutil"
+    )]
     fn a_release_that_gets_through_replaces_what_was_published() {
         let (root, o) = publish("mac replace", true, "");
         assert!(o.status.success(), "{}", said(&o));
         let dmg = format!("NotesVault-{}.dmg", version());
         assert_eq!(dist(&root), [dmg.as_str(), "NotesVault.app"]);
-        let (dmg, app) = (root.join("dist").join(dmg), root.join("dist/NotesVault.app"));
+        let (dmg, app) = (
+            root.join("dist").join(dmg),
+            root.join("dist/NotesVault.app"),
+        );
         assert!(!app.join("old").exists(), "the app is the new one alone");
-        assert!(Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(&app).status().unwrap().success());
-        assert!(Command::new(root.join("bin/hdiutil")).arg("verify").arg("-quiet").arg(&dmg).status().unwrap().success());
-        assert!(Command::new("/usr/bin/codesign").arg("--verify").arg(&dmg).status().unwrap().success(), "the image that was signed is the one published");
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--verify", "--strict"])
+                .arg(&app)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new(root.join("bin/hdiutil"))
+                .arg("verify")
+                .arg("-quiet")
+                .arg(&dmg)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .arg("--verify")
+                .arg(&dmg)
+                .status()
+                .unwrap()
+                .success(),
+            "the image that was signed is the one published"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }
@@ -396,7 +695,9 @@ esac
             return Some(p.into());
         }
         let path = env::var_os("PATH")?;
-        env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+        env::split_paths(&path)
+            .flat_map(|d| names.iter().map(move |n| d.join(n)))
+            .find(|p| p.is_file())
     }
 
     /// The PowerShell and the 7-Zip to run the script with, or which of the two is missing.
@@ -460,7 +761,10 @@ esac
             let _ = writeln!(std::io::stderr().lock(), "release_scripts windows: {line}");
         };
         if let Err(missing) = tools() {
-            say(format!("NOT RUN, {missing}: {} cases of the Windows release script", CASES.len()));
+            say(format!(
+                "NOT RUN, {missing}: {} cases of the Windows release script",
+                CASES.len()
+            ));
             for (name, _) in CASES {
                 say(format!("  not run: {name}"));
             }
@@ -474,7 +778,12 @@ esac
                 failed.push(*name);
             }
         }
-        assert!(failed.is_empty(), "{} of {} cases failed: {failed:?}", failed.len(), CASES.len());
+        assert!(
+            failed.is_empty(),
+            "{} of {} cases failed: {failed:?}",
+            failed.len(),
+            CASES.len()
+        );
     }
 
     /// The 7-Zip of this machine, which fails at the step named in `FAKE_FAIL`; packing that
@@ -500,7 +809,12 @@ exec "$REAL_7Z" "$@"
     /// `file`), a folder of that name (`dir`) or nothing, with a 7-Zip that fails at the step
     /// `fail` (`a`, `t`, `l`, `gone`; none when empty), or a build that reports no terminal
     /// program (`no-tui`). The files of the archive it made, or what it said.
-    fn release_over(name: &str, loader: &str, prior: &str, fail: &str) -> Result<Vec<(String, String)>, String> {
+    fn release_over(
+        name: &str,
+        loader: &str,
+        prior: &str,
+        fail: &str,
+    ) -> Result<Vec<(String, String)>, String> {
         let (pwsh, seven) = tools().unwrap_or_else(|missing| panic!("{missing}"));
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         // what an earlier build left where the script used to look
@@ -523,7 +837,13 @@ exec "$REAL_7Z" "$@"
         }
         let packer = stand_in(&root, "7z-stand-in", SEVEN);
         let mut cmd = Command::new(&pwsh);
-        cmd.args(["-NoProfile", "-NonInteractive", "-File"]).arg(root.join("packaging/release-windows.ps1")).args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"]).arg(&packer).env("FAKE_LOADER", loader).env("REAL_7Z", &seven).env("FAKE_FAIL", fail);
+        cmd.args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(root.join("packaging/release-windows.ps1"))
+            .args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"])
+            .arg(&packer)
+            .env("FAKE_LOADER", loader)
+            .env("REAL_7Z", &seven)
+            .env("FAKE_FAIL", fail);
         if fail == "no-tui" {
             cmd.env("FAKE_NO_TUI", "1");
         }
@@ -532,20 +852,56 @@ exec "$REAL_7Z" "$@"
         }
         let o = run(&root, "custom target dir", &mut cmd);
         let result = if o.status.success() {
-            assert_eq!(dist(&root), [format!("{folder}.7z")], "the archive and nothing half made");
+            assert_eq!(
+                dist(&root),
+                [format!("{folder}.7z")],
+                "the archive and nothing half made"
+            );
             let out = root.join("unpacked");
-            let x = Command::new(&seven).arg("x").arg(format!("-o{}", out.display())).arg(&archive).output().unwrap();
+            let x = Command::new(&seven)
+                .arg("x")
+                .arg(format!("-o{}", out.display()))
+                .arg(&archive)
+                .output()
+                .unwrap();
             assert!(x.status.success(), "{}", said(&x));
-            let mut files: Vec<_> = fs::read_dir(out.join(&folder)).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().into_string().unwrap(), String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned())).collect();
+            let mut files: Vec<_> = fs::read_dir(out.join(&folder))
+                .unwrap()
+                .map(|e| e.unwrap())
+                .map(|e| {
+                    (
+                        e.file_name().into_string().unwrap(),
+                        String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned(),
+                    )
+                })
+                .collect();
             files.sort();
-            assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "one top-level folder");
+            assert_eq!(
+                fs::read_dir(&out).unwrap().count(),
+                1,
+                "one top-level folder"
+            );
             Ok(files)
         } else {
             if !prior.is_empty() {
-                assert_eq!(dist(&root), [format!("{folder}.7z")], "a failed release leaves nothing half made: {}", said(&o));
-                assert_eq!(fs::read_to_string(&kept).unwrap(), OLD_ARCHIVE, "a failed release keeps what was there");
+                assert_eq!(
+                    dist(&root),
+                    [format!("{folder}.7z")],
+                    "a failed release leaves nothing half made: {}",
+                    said(&o)
+                );
+                assert_eq!(
+                    fs::read_to_string(&kept).unwrap(),
+                    OLD_ARCHIVE,
+                    "a failed release keeps what was there"
+                );
             } else {
-                assert_eq!(dist(&root), [""; 0], "a failed release leaves no archive: {}", said(&o));
+                assert_eq!(
+                    dist(&root),
+                    [""; 0],
+                    "a failed release leaves no archive: {}",
+                    said(&o)
+                );
             }
             Err(said(&o))
         };
@@ -554,13 +910,33 @@ exec "$REAL_7Z" "$@"
     }
 
     fn packed(files: &[(String, String)], name: &str) -> String {
-        files.iter().find(|f| f.0 == name).unwrap_or_else(|| panic!("{name} is not in {:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>())).1.clone()
+        files
+            .iter()
+            .find(|f| f.0 == name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name} is not in {:?}",
+                    files.iter().map(|f| &f.0).collect::<Vec<_>>()
+                )
+            })
+            .1
+            .clone()
     }
 
     fn archive_holds_the_executable_and_loader_cargo_built_not_stale_ones() {
         let files = release("win beside", "beside");
         let files = files.unwrap();
-        assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["LICENSE", "README.md", "WebView2Loader.dll", "notes-vault-script.exe", "notes-vault-tui.exe", "notes-vault.exe"]);
+        assert_eq!(
+            files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            [
+                "LICENSE",
+                "README.md",
+                "WebView2Loader.dll",
+                "notes-vault-script.exe",
+                "notes-vault-tui.exe",
+                "notes-vault.exe"
+            ]
+        );
         assert_eq!(packed(&files, "notes-vault.exe"), "built now");
         assert_eq!(packed(&files, "notes-vault-tui.exe"), "terminal built now");
         assert_eq!(packed(&files, "notes-vault-script.exe"), "runner built now");
@@ -570,11 +946,17 @@ exec "$REAL_7Z" "$@"
     fn a_build_that_reports_no_terminal_program_publishes_nothing() {
         let result = release_over("win no tui", "beside", "file", "no-tui");
         let said = result.unwrap_err();
-        assert!(said.contains("cargo reported no notes-vault-tui executable"), "{said}");
+        assert!(
+            said.contains("cargo reported no notes-vault-tui executable"),
+            "{said}"
+        );
         // nor without the program that runs the scripts: the app would find none
         let result = release_over("win no script", "beside", "file", "no-script");
         let said = result.unwrap_err();
-        assert!(said.contains("cargo reported no notes-vault-script executable"), "{said}");
+        assert!(
+            said.contains("cargo reported no notes-vault-script executable"),
+            "{said}"
+        );
     }
 
     fn loader_is_taken_from_the_webview2_build_when_none_lies_beside_the_executable() {
@@ -586,13 +968,20 @@ exec "$REAL_7Z" "$@"
 
     fn loader_of_this_build_goes_before_one_lying_beside_the_executable() {
         let files = release("win both", "both");
-        assert_eq!(packed(&files.unwrap(), "WebView2Loader.dll"), "loader of crate");
+        assert_eq!(
+            packed(&files.unwrap(), "WebView2Loader.dll"),
+            "loader of crate"
+        );
     }
 
     fn gnu_release_without_a_loader_fails_and_says_where_it_looked() {
         let result = release("win none", "none");
         let said = result.unwrap_err();
-        assert!(said.contains("WebView2Loader.dll is missing") && said.contains("x86_64-pc-windows-gnu/release/WebView2Loader.dll"), "{said}");
+        assert!(
+            said.contains("WebView2Loader.dll is missing")
+                && said.contains("x86_64-pc-windows-gnu/release/WebView2Loader.dll"),
+            "{said}"
+        );
     }
 
     fn a_release_that_fails_at_packing_testing_or_listing_keeps_the_archive_that_was_there() {
@@ -600,7 +989,10 @@ exec "$REAL_7Z" "$@"
             for prior in ["file", ""] {
                 let result = release_over(&format!("win {fail} {prior}"), "beside", prior, fail);
                 let said = result.unwrap_err();
-                assert!(said.contains(&format!("7-Zip: cannot {fail}")) && said.contains("exit code 2"), "{said}");
+                assert!(
+                    said.contains(&format!("7-Zip: cannot {fail}")) && said.contains("exit code 2"),
+                    "{said}"
+                );
             }
         }
     }
@@ -609,7 +1001,10 @@ exec "$REAL_7Z" "$@"
         for prior in ["file", ""] {
             let result = release_over(&format!("win gone {prior}"), "beside", prior, "gone");
             let said = result.unwrap_err();
-            assert!(said.contains("notes-vault.exe") && !said.contains("==> Done"), "it failed after the listing: {said}");
+            assert!(
+                said.contains("notes-vault.exe") && !said.contains("==> Done"),
+                "it failed after the listing: {said}"
+            );
         }
     }
 

@@ -53,23 +53,42 @@ impl Graph {
             Some(g) if g.made == made => return g,
             was => was,
         };
-        let stood: HashMap<PathBuf, Vec2> = was.map(|g| g.rels.into_iter().zip(g.pos).collect()).unwrap_or_default();
+        let stood: HashMap<PathBuf, Vec2> = was
+            .map(|g| g.rels.into_iter().zip(g.pos).collect())
+            .unwrap_or_default();
         let notes = vault.notes();
         let n = notes.len().max(1);
         let spiral = |i: usize| {
             let (sin, cos) = (i as f32 / n as f32 * std::f32::consts::TAU).sin_cos();
             mul([cos, sin], 60.0 + 8.0 * i as f32)
         };
-        let pos: Vec<Vec2> = notes.iter().enumerate().map(|(i, note)| stood.get(&note.rel).copied().unwrap_or_else(|| spiral(i))).collect();
+        let pos: Vec<Vec2> = notes
+            .iter()
+            .enumerate()
+            .map(|(i, note)| stood.get(&note.rel).copied().unwrap_or_else(|| spiral(i)))
+            .collect();
         let (mut edges, mut deg) = (vec![], vec![0.0; pos.len()]);
         for (i, note) in notes.iter().enumerate() {
-            for j in vault.targets(note).iter().filter_map(|to| vault.note_at(to)).filter(|j| *j != i) {
+            for j in vault
+                .targets(note)
+                .iter()
+                .filter_map(|to| vault.note_at(to))
+                .filter(|j| *j != i)
+            {
                 edges.push((i as u32, j as u32));
                 deg[i] += 1.0;
                 deg[j] += 1.0;
             }
         }
-        Graph { made, rels: notes.iter().map(|n| n.rel.clone()).collect(), vel: vec![[0.0; 2]; pos.len()], pos, edges, deg, settled: false }
+        Graph {
+            made,
+            rels: notes.iter().map(|n| n.rel.clone()).collect(),
+            vel: vec![[0.0; 2]; pos.len()],
+            pos,
+            edges,
+            deg,
+            settled: false,
+        }
     }
 
     /// The file or folder `from` is at `to` now: the dots stay where they are under their
@@ -152,7 +171,14 @@ fn repulsion(pos: &[Vec2]) -> Vec<Vec2> {
     }
     const NONE: u32 = u32::MAX;
     fn cell(mid: Vec2, half: f32) -> Cell {
-        Cell { mid, half, sum: [0.0; 2], mass: 0.0, kids: [0; 4], dot: NONE }
+        Cell {
+            mid,
+            half,
+            sum: [0.0; 2],
+            mass: 0.0,
+            kids: [0; 4],
+            dot: NONE,
+        }
     }
     /// The quarter of the square `at` that `q` lies in, made if it is not there yet.
     fn quarter(cells: &mut Vec<Cell>, at: usize, q: Vec2) -> usize {
@@ -160,14 +186,33 @@ fn repulsion(pos: &[Vec2]) -> Vec<Vec2> {
         let (right, low) = (q[0] > mid[0], q[1] > mid[1]);
         let k = right as usize + 2 * low as usize;
         if cells[at].kids[k] == 0 {
-            cells.push(cell(add(mid, [if right { half } else { -half }, if low { half } else { -half }]), half));
+            cells.push(cell(
+                add(
+                    mid,
+                    [
+                        if right { half } else { -half },
+                        if low { half } else { -half },
+                    ],
+                ),
+                half,
+            ));
             cells[at].kids[k] = (cells.len() - 1) as u32;
         }
         cells[at].kids[k] as usize
     }
-    let (lo, hi) = pos.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+    let (lo, hi) = pos
+        .iter()
+        .fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        });
     let side = sub(hi, lo);
-    let mut cells = vec![cell(div(add(lo, hi), 2.0), (side[0].max(side[1]) / 2.0).max(1.0))];
+    let mut cells = vec![cell(
+        div(add(lo, hi), 2.0),
+        (side[0].max(side[1]) / 2.0).max(1.0),
+    )];
     for (i, p) in pos.iter().enumerate() {
         let mut at = 0;
         loop {
@@ -224,7 +269,10 @@ mod tests {
     fn same(got: &[Vec2], want: &[Vec2]) {
         assert_eq!(got.len(), want.len());
         for (i, (g, w)) in got.iter().zip(want).enumerate() {
-            assert!((g[0] - w[0]).abs() < 1e-3 && (g[1] - w[1]).abs() < 1e-3, "dot {i}: {g:?}, not {w:?}");
+            assert!(
+                (g[0] - w[0]).abs() < 1e-3 && (g[1] - w[1]).abs() < 1e-3,
+                "dot {i}: {g:?}, not {w:?}"
+            );
         }
     }
 
@@ -236,33 +284,106 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("sub")).unwrap();
         // links both ways, twice, to itself, to no note, into a folder; a note with none
-        for (f, t) in [("Alpha.md", "[[Beta]] and [[Gamma]], [[Alpha]] itself, [[Nowhere]]"), ("Beta.md", "[[Gamma]] [[sub/Delta]]"), ("Gamma.md", "[[Alpha]]"), ("sub/Delta.md", "[[Epsilon]] [[Beta]]"), ("Epsilon.md", "no links"), ("Zeta.md", "[[Epsilon]] [[Epsilon]]"), ("Lonely.md", "alone")] {
+        for (f, t) in [
+            (
+                "Alpha.md",
+                "[[Beta]] and [[Gamma]], [[Alpha]] itself, [[Nowhere]]",
+            ),
+            ("Beta.md", "[[Gamma]] [[sub/Delta]]"),
+            ("Gamma.md", "[[Alpha]]"),
+            ("sub/Delta.md", "[[Epsilon]] [[Beta]]"),
+            ("Epsilon.md", "no links"),
+            ("Zeta.md", "[[Epsilon]] [[Epsilon]]"),
+            ("Lonely.md", "alone"),
+        ] {
             fs::write(dir.join(f), t).unwrap();
         }
         let mut vault = Vault::open(dir.clone());
         let mut g = Graph::of(&vault, None);
-        assert_eq!(g.edges, [(0, 1), (0, 3), (1, 3), (1, 5), (3, 0), (5, 2), (5, 1), (6, 2), (6, 2)]);
+        assert_eq!(
+            g.edges,
+            [
+                (0, 1),
+                (0, 3),
+                (1, 3),
+                (1, 5),
+                (3, 0),
+                (5, 2),
+                (5, 1),
+                (6, 2),
+                (6, 2)
+            ]
+        );
         assert_eq!(g.deg, [3.0, 4.0, 3.0, 3.0, 0.0, 3.0, 2.0]);
         assert_eq!((g.radius(1), g.radius(4)), (7.0, 4.0));
         assert!(g.step());
-        same(&g.pos, &[[58.48437, 0.011270035], [40.98524, 51.356327], [-15.78449, 70.659584], [-73.48074, 36.058796], [-82.78826, -39.896446], [-21.273323, -94.03021], [66.02525, -81.95309]]);
+        same(
+            &g.pos,
+            &[
+                [58.48437, 0.011270035],
+                [40.98524, 51.356327],
+                [-15.78449, 70.659584],
+                [-73.48074, 36.058796],
+                [-82.78826, -39.896446],
+                [-21.273323, -94.03021],
+                [66.02525, -81.95309],
+            ],
+        );
         for _ in 1..40 {
             g = Graph::of(&vault, Some(g)); // nothing changed: the graph as it is
             g.step();
         }
-        same(&g.pos, &[[49.149883, 2.0565047], [28.899612, 58.06582], [-1.1456766, 11.022744], [-43.642406, 42.130093], [-92.18065, -43.90758], [-10.38193, -41.270134], [53.849876, -60.18249]]);
+        same(
+            &g.pos,
+            &[
+                [49.149883, 2.0565047],
+                [28.899612, 58.06582],
+                [-1.1456766, 11.022744],
+                [-43.642406, 42.130093],
+                [-92.18065, -43.90758],
+                [-10.38193, -41.270134],
+                [53.849876, -60.18249],
+            ],
+        );
 
         // a note comes: it is the third of the list; the others stay where they stood
         fs::write(dir.join("Come.md"), "[[Lonely]] [[Zeta]]").unwrap();
         vault.rescan();
         g = Graph::of(&vault, Some(g));
-        assert_eq!(g.edges, [(0, 1), (0, 4), (1, 4), (1, 6), (2, 5), (2, 7), (4, 0), (6, 3), (6, 1), (7, 3), (7, 3)]);
+        assert_eq!(
+            g.edges,
+            [
+                (0, 1),
+                (0, 4),
+                (1, 4),
+                (1, 6),
+                (2, 5),
+                (2, 7),
+                (4, 0),
+                (6, 3),
+                (6, 1),
+                (7, 3),
+                (7, 3)
+            ]
+        );
         assert_eq!(g.deg, [3.0, 4.0, 2.0, 3.0, 3.0, 1.0, 3.0, 3.0]);
         for _ in 0..20 {
             g.step();
         }
         assert!(!g.settled);
-        same(&g.pos, &[[56.14436, 3.1692345], [38.109028, 52.07072], [-13.751977, 64.34124], [-1.9421792, 3.77474], [-46.290928, 33.16815], [-84.06545, -24.471397], [-9.579606, -49.14501], [49.756466, -49.880997]]);
+        same(
+            &g.pos,
+            &[
+                [56.14436, 3.1692345],
+                [38.109028, 52.07072],
+                [-13.751977, 64.34124],
+                [-1.9421792, 3.77474],
+                [-46.290928, 33.16815],
+                [-84.06545, -24.471397],
+                [-9.579606, -49.14501],
+                [49.756466, -49.880997],
+            ],
+        );
 
         // until nothing moves any more
         let mut steps = 60;
@@ -271,7 +392,19 @@ mod tests {
         }
         assert!(g.settled && !g.step());
         assert_eq!(steps + 1, 754);
-        same(&g.pos, &[[48.356125, 97.31928], [-5.5295353, 51.0963], [-77.148605, -32.798073], [53.023075, -80.78571], [76.78658, 28.696495], [-87.819, 43.793503], [15.504571, -17.704477], [-23.173468, -89.61664]]);
+        same(
+            &g.pos,
+            &[
+                [48.356125, 97.31928],
+                [-5.5295353, 51.0963],
+                [-77.148605, -32.798073],
+                [53.023075, -80.78571],
+                [76.78658, 28.696495],
+                [-87.819, 43.793503],
+                [15.504571, -17.704477],
+                [-23.173468, -89.61664],
+            ],
+        );
 
         // a renamed note keeps its dot
         let at = g.pos[5];
@@ -288,16 +421,36 @@ mod tests {
         let mut pos: Vec<Vec2> = (0..1500)
             .map(|i| {
                 let (sin, cos) = (i as f32 * 0.37).sin_cos();
-                add(mul([cos, sin], 20.0 + 3.0 * i as f32), [(i % 7) as f32, (i % 11) as f32])
+                add(
+                    mul([cos, sin], 20.0 + 3.0 * i as f32),
+                    [(i % 7) as f32, (i % 11) as f32],
+                )
             })
             .collect();
         let f = repulsion(&pos);
-        same(&[0, 1, 2, 700, 1499].map(|i| f[i]), &[[-3.9757972, -35.184517], [14.966137, -4.8762994], [14.90172, 7.2360973], [0.021970041, -0.048459828], [-0.7754896, 1.0249904]]);
+        same(
+            &[0, 1, 2, 700, 1499].map(|i| f[i]),
+            &[
+                [-3.9757972, -35.184517],
+                [14.966137, -4.8762994],
+                [14.90172, 7.2360973],
+                [0.021970041, -0.048459828],
+                [-0.7754896, 1.0249904],
+            ],
+        );
         // five dots on one spot among them
         for i in 0..5 {
             pos[100 + i] = pos[100];
         }
         let f = repulsion(&pos);
-        same(&[0, 100, 104, 1499].map(|i| f[i]), &[[-3.9762225, -35.09748], [1.4585361, -1.2558992], [1.4585361, -1.2574251], [-0.7755092, 1.0248827]]);
+        same(
+            &[0, 100, 104, 1499].map(|i| f[i]),
+            &[
+                [-3.9762225, -35.09748],
+                [1.4585361, -1.2558992],
+                [1.4585361, -1.2574251],
+                [-0.7755092, 1.0248827],
+            ],
+        );
     }
 }

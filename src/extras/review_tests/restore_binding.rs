@@ -16,16 +16,35 @@ struct Page {
 
 impl Page {
     fn new() -> Page {
-        Page { ctx: egui::Context::default(), texts: vec![] }
+        Page {
+            ctx: egui::Context::default(),
+            texts: vec![],
+        }
     }
 
     /// One frame with these events: where it painted the label of the Restore button.
     fn frame(&mut self, app: &mut App, events: Vec<egui::Event>) -> Option<Pos2> {
-        let input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), events, ..Default::default() };
-        let mut out = self.ctx.run_ui(input, |ui| app.recovery_ui(ui, &md::pal(false)));
+        let input = egui::RawInput {
+            focused: true,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = self
+            .ctx
+            .run_ui(input, |ui| app.recovery_ui(ui, &md::pal(false)));
         out.textures_delta.clear();
         let restore = i18n::tr("Restore");
-        let texts = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect().center())) } else { None });
+        let texts = out.shapes.iter().filter_map(|s| {
+            if let egui::Shape::Text(t) = &s.shape {
+                Some((
+                    t.galley.text().to_string(),
+                    t.visual_bounding_rect().center(),
+                ))
+            } else {
+                None
+            }
+        });
         let (mut at, mut painted) = (None, vec![]);
         for (text, center) in texts {
             if text == restore {
@@ -40,7 +59,8 @@ impl Page {
     /// The page as it stands, drawn and looked at: where Restore is.
     fn look(&mut self, app: &mut App) -> Pos2 {
         self.frame(app, vec![]);
-        self.frame(app, vec![]).expect("the Restore button is shown")
+        self.frame(app, vec![])
+            .expect("the Restore button is shown")
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -68,7 +88,10 @@ impl Page {
     fn focus_restore(&mut self, app: &mut App) -> bool {
         for _ in 0..40 {
             let pos = self.look(app);
-            let focused = self.ctx.memory(|m| m.focused()).and_then(|id| self.ctx.read_response(id));
+            let focused = self
+                .ctx
+                .memory(|m| m.focused())
+                .and_then(|id| self.ctx.read_response(id));
             if focused.is_some_and(|r| r.rect.contains(pos)) {
                 return true;
             }
@@ -79,11 +102,22 @@ impl Page {
 }
 
 fn button(pos: Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
 }
 
 fn key(key: Key) -> egui::Event {
-    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
 }
 
 /// A vault with `A.md` ("original") and one snapshot of it, "reviewed", selected in the
@@ -105,8 +139,16 @@ fn replace_unseen(snap: &Path, bytes: &[u8]) {
     let m = fs::metadata(snap).unwrap();
     assert_eq!(m.len(), bytes.len() as u64);
     fs::write(snap, bytes).unwrap();
-    fs::File::options().write(true).open(snap).unwrap().set_modified(m.modified().unwrap()).unwrap();
-    assert_eq!(fs::metadata(snap).unwrap().modified().unwrap(), m.modified().unwrap());
+    fs::File::options()
+        .write(true)
+        .open(snap)
+        .unwrap()
+        .set_modified(m.modified().unwrap())
+        .unwrap();
+    assert_eq!(
+        fs::metadata(snap).unwrap().modified().unwrap(),
+        m.modified().unwrap()
+    );
 }
 
 fn note(v: &Vault) -> String {
@@ -114,7 +156,9 @@ fn note(v: &Vault) -> String {
 }
 
 fn told(app: &App, part: &str) -> bool {
-    app.error.as_ref().is_some_and(|(msg, _)| msg.contains(part))
+    app.error
+        .as_ref()
+        .is_some_and(|(msg, _)| msg.contains(part))
 }
 
 /// The snapshot is replaced while the mouse button is down on Restore: the frame the click
@@ -129,13 +173,24 @@ fn a_snapshot_replaced_under_the_mouse_button_is_not_restored() {
     page.press(&mut app, pos);
     fs::write(&snap, "new unseen").unwrap();
     page.release(&mut app, pos);
-    assert_eq!(note(&v), "original", "restored what no frame showed before the click");
+    assert_eq!(
+        note(&v),
+        "original",
+        "restored what no frame showed before the click"
+    );
     assert!(told(&app, "changed since it was shown"), "{:?}", app.error);
-    assert!(app.core.vault.dirty().is_empty() && app.core.vault.note(Path::new("A.md")).unwrap().text == "original");
+    assert!(
+        app.core.vault.dirty().is_empty()
+            && app.core.vault.note(Path::new("A.md")).unwrap().text == "original"
+    );
     // shown as it is now, and restored by a click that begins on that
     app.error = None;
     page.look(&mut app);
-    assert!(page.shows("new unseen") && !page.shows("reviewed"), "{:?}", page.texts);
+    assert!(
+        page.shows("new unseen") && !page.shows("reviewed"),
+        "{:?}",
+        page.texts
+    );
     page.click(&mut app);
     assert_eq!(note(&v), "new unseen", "{:?}", app.error);
     assert!(app.error.is_none());
@@ -167,7 +222,11 @@ fn a_click_restores_only_what_it_began_on() {
 #[test]
 fn a_snapshot_replaced_with_the_same_time_and_length_is_not_restored() {
     for under_the_button in [false, true] {
-        let (v, mut app, snap, _cleanup) = one_snapshot(if under_the_button { "restore-same-stamp-held" } else { "restore-same-stamp" });
+        let (v, mut app, snap, _cleanup) = one_snapshot(if under_the_button {
+            "restore-same-stamp-held"
+        } else {
+            "restore-same-stamp"
+        });
         let mut page = Page::new();
         let pos = page.look(&mut app);
         if under_the_button {
@@ -177,13 +236,25 @@ fn a_snapshot_replaced_with_the_same_time_and_length_is_not_restored() {
             replace_unseen(&snap, b"REVIEWED");
             page.press(&mut app, pos);
         }
-        assert!(page.shows("reviewed"), "the page had no reason to read it again: {:?}", page.texts);
+        assert!(
+            page.shows("reviewed"),
+            "the page had no reason to read it again: {:?}",
+            page.texts
+        );
         page.release(&mut app, pos);
         assert_eq!(note(&v), "original", "{under_the_button}");
-        assert!(told(&app, "changed since it was shown"), "{under_the_button}: {:?}", app.error);
+        assert!(
+            told(&app, "changed since it was shown"),
+            "{under_the_button}: {:?}",
+            app.error
+        );
         app.error = None;
         page.look(&mut app);
-        assert!(page.shows("REVIEWED") && !page.shows("reviewed"), "{under_the_button}: {:?}", page.texts);
+        assert!(
+            page.shows("REVIEWED") && !page.shows("reviewed"),
+            "{under_the_button}: {:?}",
+            page.texts
+        );
         page.click(&mut app);
         assert_eq!(note(&v), "REVIEWED", "{under_the_button}: {:?}", app.error);
     }
@@ -200,7 +271,13 @@ fn a_snapshot_removed_under_the_mouse_button_restores_nothing() {
     fs::remove_file(&snap).unwrap();
     page.release(&mut app, pos);
     assert_eq!(note(&v), "original");
-    assert!(page.texts.iter().any(|t| t.contains("could not be read")) || told(&app, "could not be read"), "{:?}, {:?}", page.texts, app.error);
+    assert!(
+        page.texts.iter().any(|t| t.contains("could not be read"))
+            || told(&app, "could not be read"),
+        "{:?}, {:?}",
+        page.texts,
+        app.error
+    );
     page.frame(&mut app, vec![]);
     assert_eq!(note(&v), "original");
     // back, with another text: shown first, then restored
@@ -215,14 +292,29 @@ fn a_snapshot_removed_under_the_mouse_button_restores_nothing() {
 #[test]
 fn a_key_restores_only_what_the_frame_before_showed() {
     for same_stamp in [false, true] {
-        let (v, mut app, snap, _cleanup) = one_snapshot(if same_stamp { "restore-key-same-stamp" } else { "restore-key" });
+        let (v, mut app, snap, _cleanup) = one_snapshot(if same_stamp {
+            "restore-key-same-stamp"
+        } else {
+            "restore-key"
+        });
         let mut page = Page::new();
-        assert!(page.focus_restore(&mut app), "Restore takes the keyboard focus");
+        assert!(
+            page.focus_restore(&mut app),
+            "Restore takes the keyboard focus"
+        );
         let unseen = if same_stamp { "REVIEWED" } else { "new unseen" };
-        if same_stamp { replace_unseen(&snap, unseen.as_bytes()) } else { fs::write(&snap, unseen).unwrap() }
+        if same_stamp {
+            replace_unseen(&snap, unseen.as_bytes())
+        } else {
+            fs::write(&snap, unseen).unwrap()
+        }
         page.frame(&mut app, vec![key(Key::Enter)]);
         assert_eq!(note(&v), "original", "{same_stamp}");
-        assert!(told(&app, "changed since it was shown"), "{same_stamp}: {:?}", app.error);
+        assert!(
+            told(&app, "changed since it was shown"),
+            "{same_stamp}: {:?}",
+            app.error
+        );
         app.error = None;
         page.look(&mut app);
         assert!(page.shows(unseen), "{same_stamp}: {:?}", page.texts);
@@ -257,7 +349,12 @@ fn a_restore_to_a_chosen_file_is_of_the_destination_and_the_text_that_were_shown
     let snap = old.join("100.md");
     fs::write(&snap, "old text").unwrap();
     let id = "A%2FB.md".to_string();
-    let live = |v: &Vault| (fs::read_to_string(v.0.join(&name)).unwrap(), fs::read_to_string(v.0.join(&nested)).unwrap());
+    let live = |v: &Vault| {
+        (
+            fs::read_to_string(v.0.join(&name)).unwrap(),
+            fs::read_to_string(v.0.join(&nested)).unwrap(),
+        )
+    };
     let untouched = ("name live".to_string(), "nested live".to_string());
     app.recovery_sel = chosen(&app, &id, 100);
     app.recovery_dest = Some((id.clone(), nested.clone()));
@@ -267,7 +364,11 @@ fn a_restore_to_a_chosen_file_is_of_the_destination_and_the_text_that_were_shown
     page.press(&mut app, pos);
     app.recovery_dest = Some((id.clone(), name.clone()));
     page.release(&mut app, pos);
-    assert_eq!(live(&v), untouched, "restored to a file the click did not begin on");
+    assert_eq!(
+        live(&v),
+        untouched,
+        "restored to a file the click did not begin on"
+    );
     assert!(app.error.is_some());
     // the text is another one when the click ends
     app.error = None;
@@ -288,10 +389,18 @@ fn a_restore_to_a_chosen_file_is_of_the_destination_and_the_text_that_were_shown
     // as it stands now, looked at: into the file chosen, and into no other
     app.error = None;
     page.click(&mut app);
-    assert_eq!(live(&v), ("NEW UNSEEN".to_string(), "nested live".to_string()), "{:?}", app.error);
+    assert_eq!(
+        live(&v),
+        ("NEW UNSEEN".to_string(), "nested live".to_string()),
+        "{:?}",
+        app.error
+    );
     // no destination chosen: nothing to click
     app.recovery_dest = None;
     fs::write(&snap, "third").unwrap();
     page.click(&mut app);
-    assert_eq!(live(&v), ("NEW UNSEEN".to_string(), "nested live".to_string()));
+    assert_eq!(
+        live(&v),
+        ("NEW UNSEEN".to_string(), "nested live".to_string())
+    );
 }

@@ -68,8 +68,20 @@ mod tests {
     #[test]
     fn spans_are_told_by_line() {
         let text = "ab\ncd\n\nef";
-        let spans = [(0, 1, Token::Name), (1, 4, Token::String), (7, 9, Token::Number)];
-        assert_eq!(by_line(text, &spans), [vec![(0, 1, Token::Name), (1, 2, Token::String)], vec![(0, 1, Token::String)], vec![], vec![(0, 2, Token::Number)]]);
+        let spans = [
+            (0, 1, Token::Name),
+            (1, 4, Token::String),
+            (7, 9, Token::Number),
+        ];
+        assert_eq!(
+            by_line(text, &spans),
+            [
+                vec![(0, 1, Token::Name), (1, 2, Token::String)],
+                vec![(0, 1, Token::String)],
+                vec![],
+                vec![(0, 2, Token::Number)]
+            ]
+        );
         assert_eq!(by_line("", &[]), [vec![]]);
         assert!(spans_of_plain_are_none());
     }

@@ -62,10 +62,24 @@ fn a_start_left_at_once_saves_nothing_and_keeps_the_recent_files() {
     for round in 0..2 {
         let mut app = start();
         let s = screen(&app);
-        assert!(s.lines().next().is_some_and(|tabs| tabs.contains("A │ B") && !tabs.contains("Welcome")) && s.contains("B.md"), "{round}: {s}");
-        assert_eq!(app.core.ws.recent, recent, "the start changed the recent files ({round})");
+        assert!(
+            s.lines()
+                .next()
+                .is_some_and(|tabs| tabs.contains("A │ B") && !tabs.contains("Welcome"))
+                && s.contains("B.md"),
+            "{round}: {s}"
+        );
+        assert_eq!(
+            app.core.ws.recent, recent,
+            "the start changed the recent files ({round})"
+        );
         typ(&mut app, "q");
-        assert!(app.quit && app.quit_ask.is_none() && app.msg.is_none(), "{round}: held for {:?}, {:?}", app.quit_ask, app.msg);
+        assert!(
+            app.quit && app.quit_ask.is_none() && app.msg.is_none(),
+            "{round}: held for {:?}, {:?}",
+            app.quit_ask,
+            app.msg
+        );
         assert_eq!(fs::read(&file).unwrap(), before, "{round}");
     }
 }
@@ -82,18 +96,39 @@ fn what_is_done_after_the_start_is_saved_and_holds_the_quit() {
     // a note opened from the tree (Welcome, the last row)
     let mut app = start();
     typ(&mut app, "<Tab>G<Enter>");
-    assert_eq!(app.core.ws.current().as_deref(), Some(Path::new("Welcome.md")));
-    let opened: Vec<PathBuf> = std::iter::once(v.join("Welcome.md")).chain(recent.clone()).collect();
+    assert_eq!(
+        app.core.ws.current().as_deref(),
+        Some(Path::new("Welcome.md"))
+    );
+    let opened: Vec<PathBuf> = std::iter::once(v.join("Welcome.md"))
+        .chain(recent.clone())
+        .collect();
     assert_eq!(app.core.ws.recent, opened);
     typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| l.edits.is_empty() && l.settings), "{:?}", app.quit_ask);
-    assert!(screen(&app).contains("Not quit: not all could be saved") && screen(&app).contains("The settings could not be saved."), "{}", screen(&app));
+    assert!(
+        !app.quit
+            && app
+                .quit_ask
+                .as_ref()
+                .is_some_and(|l| l.edits.is_empty() && l.settings),
+        "{:?}",
+        app.quit_ask
+    );
+    assert!(
+        screen(&app).contains("Not quit: not all could be saved")
+            && screen(&app).contains("The settings could not be saved."),
+        "{}",
+        screen(&app)
+    );
     assert_eq!(fs::read(data.join("settings.json")).unwrap(), before);
     unblock(&data);
     typ(&mut app, "q");
     assert!(app.quit);
     let (s, _) = Store::at(&data).load();
-    assert_eq!((s.recent, s.sessions.get(&v).map(String::as_str)), (opened.clone(), Some("1\nlive\tA.md\nlive\tWelcome.md")));
+    assert_eq!(
+        (s.recent, s.sessions.get(&v).map(String::as_str)),
+        (opened.clone(), Some("1\nlive\tA.md\nlive\tWelcome.md"))
+    );
     // the next start has it, and has nothing to save again
     block(&data);
     let mut app = start();
@@ -104,9 +139,19 @@ fn what_is_done_after_the_start_is_saved_and_holds_the_quit() {
     // a preference changed: told at once where it cannot be saved, and the quit is held
     let mut app = start();
     app.run(Command::SetPref(Pref::SmartQuotes(true)));
-    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.settings), "{:?}", app.msg);
+    assert!(
+        app.msg.as_ref().is_some_and(|m| m.error && m.settings),
+        "{:?}",
+        app.msg
+    );
     typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| l.edits.is_empty() && l.settings));
+    assert!(
+        !app.quit
+            && app
+                .quit_ask
+                .as_ref()
+                .is_some_and(|l| l.edits.is_empty() && l.settings)
+    );
     unblock(&data);
     typ(&mut app, "q");
     assert!(app.quit && Store::at(&data).load().0.smart_quotes);
@@ -121,7 +166,13 @@ fn last_run_with_more_than_is_there(name: &str, tabs: Option<&str>) -> (Dir, Vec
     let mut store = Store::at(d.0.join("data"));
     let (mut s, _) = store.load();
     s.vaults = vec![v.clone(), away.clone()];
-    s.recent = vec![recent[0].clone(), away.join("Far.md"), recent[1].clone(), recent[2].clone(), v.join("Gone.md")];
+    s.recent = vec![
+        recent[0].clone(),
+        away.join("Far.md"),
+        recent[1].clone(),
+        recent[2].clone(),
+        v.join("Gone.md"),
+    ];
     s.sessions.insert(away, "0\nlive\tFar.md".into());
     match tabs {
         Some(t) => s.sessions.insert(v, t.into()),
@@ -140,7 +191,13 @@ fn last_run_with_more_than_is_there(name: &str, tabs: Option<&str>) -> (Dir, Vec
 #[test]
 fn a_start_that_shows_less_than_the_settings_hold_is_left_without_a_save() {
     // (the saved tabs, and the tab strip a start shows of them)
-    for (i, (saved, strip)) in [(Some("2\nlive\tA.md\nlive\tGone.md\nlive\tB.md"), "A │ B"), (None, "Welcome")].into_iter().enumerate() {
+    for (i, (saved, strip)) in [
+        (Some("2\nlive\tA.md\nlive\tGone.md\nlive\tB.md"), "A │ B"),
+        (None, "Welcome"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let (d, recent) = last_run_with_more_than_is_there(&format!("quit-shows-less-{i}"), saved);
         let data = d.0.join("data");
         let file = data.join("settings.json");
@@ -149,16 +206,34 @@ fn a_start_that_shows_less_than_the_settings_hold_is_left_without_a_save() {
         for round in 0..3 {
             let mut app = start();
             let s = screen(&app);
-            assert!(s.lines().next().is_some_and(|tabs| tabs.contains(strip) && !tabs.contains("Gone")), "{i} {round}: {s}");
+            assert!(
+                s.lines()
+                    .next()
+                    .is_some_and(|tabs| tabs.contains(strip) && !tabs.contains("Gone")),
+                "{i} {round}: {s}"
+            );
             // shown as ever: what is there
-            assert_eq!((&app.core.ws.recent, &app.core.vaults), (&recent, &vec![d.vault()]), "{i} {round}");
+            assert_eq!(
+                (&app.core.ws.recent, &app.core.vaults),
+                (&recent, &vec![d.vault()]),
+                "{i} {round}"
+            );
             app.tick(Instant::now());
             if round < 2 {
                 typ(&mut app, "q");
-                assert!(app.quit && app.quit_ask.is_none() && app.msg.is_none(), "{i} {round}: held for {:?}, {:?}", app.quit_ask, app.msg);
+                assert!(
+                    app.quit && app.quit_ask.is_none() && app.msg.is_none(),
+                    "{i} {round}: held for {:?}, {:?}",
+                    app.quit_ask,
+                    app.msg
+                );
             } else {
                 app.hangup();
-                assert!(app.quit && app.left_unsaved.is_none(), "{i}: {:?}", app.left_unsaved);
+                assert!(
+                    app.quit && app.left_unsaved.is_none(),
+                    "{i}: {:?}",
+                    app.left_unsaved
+                );
             }
             assert_eq!(fs::read(&file).unwrap(), before, "{i} {round}");
         }
@@ -170,11 +245,19 @@ fn a_start_that_shows_less_than_the_settings_hold_is_left_without_a_save() {
 /// that message was dismissed), not while their save waits for another program (said in
 /// its place), and not while an edit waits for the answer to a conflict.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn save_now_says_all_saved_only_where_all_is() {
     let said = |app: &App| app.msg.as_ref().map(|m| m.text.clone()).unwrap_or_default();
     // the settings could not be written
-    let (d, mut app) = app("save-now-settings", &[("Welcome.md", "hello"), ("Sample.md", "sample")], 90, 22);
+    let (d, mut app) = app(
+        "save-now-settings",
+        &[("Welcome.md", "hello"), ("Sample.md", "sample")],
+        90,
+        22,
+    );
     let data = d.0.join("data");
     app.core.store = Some(Store::at(&data));
     block(&data);
@@ -183,11 +266,23 @@ fn save_now_says_all_saved_only_where_all_is() {
     typ(&mut app, "<Esc>");
     assert!(app.msg.is_none() && app.core.settings_error().is_some());
     typ(&mut app, "<C-s>");
-    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.settings) && said(&app).starts_with("The settings could not be saved."), "{:?}", app.msg);
+    assert!(
+        app.msg.as_ref().is_some_and(|m| m.error && m.settings)
+            && said(&app).starts_with("The settings could not be saved."),
+        "{:?}",
+        app.msg
+    );
     // with an edit: the edit is saved, and still not all is
     typ(&mut app, "<Esc>eAX<Esc><C-s>");
-    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "helloX");
-    assert!(app.msg.as_ref().is_some_and(|m| m.settings), "{:?}", app.msg);
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Welcome.md")).unwrap(),
+        "helloX"
+    );
+    assert!(
+        app.msg.as_ref().is_some_and(|m| m.settings),
+        "{:?}",
+        app.msg
+    );
     // once they can be written, the save writes them, and all is saved
     unblock(&data);
     typ(&mut app, "<C-s>");
@@ -199,8 +294,17 @@ fn save_now_says_all_saved_only_where_all_is() {
     app.run(Command::SetPref(Pref::SmartDashes(true)));
     let from = Instant::now();
     typ(&mut app, "<C-s>");
-    assert!(from.elapsed() < SOON, "the save waited for the lock: {:?}", from.elapsed());
-    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.settings) && app.core.settings_error() == Some(settings::BUSY), "{:?}", app.msg);
+    assert!(
+        from.elapsed() < SOON,
+        "the save waited for the lock: {:?}",
+        from.elapsed()
+    );
+    assert!(
+        app.msg.as_ref().is_some_and(|m| m.error && m.settings)
+            && app.core.settings_error() == Some(settings::BUSY),
+        "{:?}",
+        app.msg
+    );
     peer.release("");
     typ(&mut app, "<C-s>");
     assert_eq!(said(&app), "All saved.");
@@ -209,14 +313,23 @@ fn save_now_says_all_saved_only_where_all_is() {
     // an edit that waits for the answer to a conflict
     typ(&mut app, "AY<Esc>");
     fs::write(d.vault().join("Welcome.md"), "theirs").unwrap();
-    let (_, fx) = app.core.vault.outside_change(Path::new("Welcome.md"), &mut app.docs);
+    let (_, fx) = app
+        .core
+        .vault
+        .outside_change(Path::new("Welcome.md"), &mut app.docs);
     let fx = app.core.settle(fx, &mut app.docs);
     app.take_in(fx);
     assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")]);
     app.msg = None;
     app.apply(crate::keys::Act::Save);
-    assert_eq!(app.msg, None, "all is said to be saved while an edit waits for its answer");
-    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "theirs");
+    assert_eq!(
+        app.msg, None,
+        "all is said to be saved while an edit waits for its answer"
+    );
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Welcome.md")).unwrap(),
+        "theirs"
+    );
     // (answered once the question is on the screen)
     screen(&app);
     typ(&mut app, "o");
@@ -232,19 +345,36 @@ fn save_now_says_all_saved_only_where_all_is() {
 #[test]
 fn the_message_of_unsaved_settings_goes_when_they_are_saved_in_any_language() {
     for to in [0, 1] {
-        let (d, mut app) = app(&format!("settings-msg-{to}"), &[("Welcome.md", "w")], 90, 22);
+        let (d, mut app) = app(
+            &format!("settings-msg-{to}"),
+            &[("Welcome.md", "w")],
+            90,
+            22,
+        );
         let data = d.0.join("data");
         app.core.store = Some(Store::at(&data));
         block(&data);
         app.run(Command::SetPref(Pref::Readable(false)));
         let told = app.msg.clone().expect("the failure is told");
-        assert!(told.error && told.settings && told.text.starts_with("The settings could not be saved."), "{told:?}");
-        assert!(screen(&app).contains("The settings could not be saved."), "{}", screen(&app));
+        assert!(
+            told.error
+                && told.settings
+                && told.text.starts_with("The settings could not be saved."),
+            "{told:?}"
+        );
+        assert!(
+            screen(&app).contains("The settings could not be saved."),
+            "{}",
+            screen(&app)
+        );
         unblock(&data);
         app.run(Command::SetPref(Pref::Language(to)));
         notes_core::i18n::set_lang(0);
         assert!(app.core.settings_error().is_none() && Store::at(&data).load().0.language == to);
-        assert_eq!(app.msg, None, "the message stays though the settings are saved (language {to})");
+        assert_eq!(
+            app.msg, None,
+            "the message stays though the settings are saved (language {to})"
+        );
     }
 }
 
@@ -254,15 +384,26 @@ fn the_message_of_unsaved_settings_goes_when_they_are_saved_in_any_language() {
 #[test]
 fn settings_that_are_saved_end_no_other_message() {
     for to in [0, 1] {
-        let (d, mut app) = app(&format!("settings-other-msg-{to}"), &[("Welcome.md", "w")], 90, 22);
+        let (d, mut app) = app(
+            &format!("settings-other-msg-{to}"),
+            &[("Welcome.md", "w")],
+            90,
+            22,
+        );
         let data = d.0.join("data");
         app.core.store = Some(Store::at(&data));
         block(&data);
         app.run(Command::SetPref(Pref::Readable(false)));
         assert!(app.msg.as_ref().is_some_and(|m| m.settings));
-        app.run(Command::Open { rel: "/etc/hosts".into(), new_tab: false });
+        app.run(Command::Open {
+            rel: "/etc/hosts".into(),
+            new_tab: false,
+        });
         let other = app.msg.clone().expect("the other failure is told");
-        assert!(other.error && !other.settings && other.text.contains("is not a file in the vault"), "{other:?}");
+        assert!(
+            other.error && !other.settings && other.text.contains("is not a file in the vault"),
+            "{other:?}"
+        );
         unblock(&data);
         app.run(Command::SetPref(Pref::Language(to)));
         assert!(app.core.settings_error().is_none());
@@ -272,7 +413,15 @@ fn settings_that_are_saved_end_no_other_message() {
         app.run(Command::SetPref(Pref::Readable(true)));
         let again = app.msg.clone().expect("told again");
         notes_core::i18n::set_lang(0);
-        assert!(again.settings && again.text.starts_with(if to == 1 { "Die Einstellungen konnten nicht gespeichert werden." } else { "The settings could not be saved." }), "{again:?}");
+        assert!(
+            again.settings
+                && again.text.starts_with(if to == 1 {
+                    "Die Einstellungen konnten nicht gespeichert werden."
+                } else {
+                    "The settings could not be saved."
+                }),
+            "{again:?}"
+        );
         app.tick(Instant::now());
         assert_eq!(app.msg.as_ref(), Some(&again));
     }
@@ -283,21 +432,40 @@ fn settings_that_are_saved_end_no_other_message() {
 /// asked (the app stays, and gives up nothing), no settings are written.
 #[test]
 fn y_gives_up_only_what_could_not_be_saved() {
-    let (d, mut app) = app("quit-y-tabs", &[("Welcome.md", "w"), ("Sub/N.md", "n")], 100, 20);
+    let (d, mut app) = app(
+        "quit-y-tabs",
+        &[("Welcome.md", "w"), ("Sub/N.md", "n")],
+        100,
+        20,
+    );
     let data = d.0.join("data");
     app.core.store = Some(Store::at(&data));
-    app.run(Command::Open { rel: "Sub/N.md".into(), new_tab: true });
+    app.run(Command::Open {
+        rel: "Sub/N.md".into(),
+        new_tab: true,
+    });
     typ(&mut app, "eA typed<Esc>");
     fs::remove_dir_all(d.vault().join("Sub")).unwrap();
     fs::create_dir_all(&data).unwrap();
     fs::write(data.join("recovery"), "").unwrap();
     typ(&mut app, "<C-c>");
-    assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| !l.edits.is_empty()) && !data.join("settings.json").exists());
-    assert!(screen(&app).contains("Quitting now loses the changes to “Sub/N.md”."), "{}", screen(&app));
+    assert!(
+        !app.quit
+            && app.quit_ask.as_ref().is_some_and(|l| !l.edits.is_empty())
+            && !data.join("settings.json").exists()
+    );
+    assert!(
+        screen(&app).contains("Quitting now loses the changes to “Sub/N.md”."),
+        "{}",
+        screen(&app)
+    );
     typ(&mut app, "y");
     assert!(app.quit && app.left_unsaved.is_none());
     let (s, _) = Store::at(&data).load();
-    assert_eq!(s.sessions.get(&d.vault()).map(String::as_str), Some("1\nlive\tWelcome.md\nlive\tSub/N.md"));
+    assert_eq!(
+        s.sessions.get(&d.vault()).map(String::as_str),
+        Some("1\nlive\tWelcome.md\nlive\tSub/N.md")
+    );
 }
 
 /// The other program of the tests below (`test_hooks::Peer`); as a test of its own it does nothing.
@@ -320,10 +488,21 @@ const SOON: Duration = Duration::from_secs(2);
 /// asks for no lock; settings that cannot be written are said, in place of “All saved.”,
 /// and written by the next save that can; a lock another program holds is not waited for.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn save_now_writes_the_tabs_and_the_settings() {
     let said = |app: &App| app.msg.as_ref().map(|m| m.text.clone()).unwrap_or_default();
-    let tabs = |d: &Dir| Store::at(d.0.join("data")).load().0.sessions.get(&d.vault()).cloned().unwrap_or_default();
+    let tabs = |d: &Dir| {
+        Store::at(d.0.join("data"))
+            .load()
+            .0
+            .sessions
+            .get(&d.vault())
+            .cloned()
+            .unwrap_or_default()
+    };
     let (d, _) = last_run("save-now-tabs");
     let data = d.0.join("data");
     let file = data.join("settings.json");
@@ -332,12 +511,22 @@ fn save_now_writes_the_tabs_and_the_settings() {
     block(&data);
     let mut app = start();
     typ(&mut app, "<C-s>");
-    assert_eq!((said(&app).as_str(), fs::read(&file).unwrap()), ("All saved.", before.clone()));
+    assert_eq!(
+        (said(&app).as_str(), fs::read(&file).unwrap()),
+        ("All saved.", before.clone())
+    );
     // a note opened in a new tab, the settings still cannot be written: that is said
-    app.run(Command::Open { rel: "C.md".into(), new_tab: true });
+    app.run(Command::Open {
+        rel: "C.md".into(),
+        new_tab: true,
+    });
     app.msg = None;
     typ(&mut app, "<C-s>");
-    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.settings), "all is said to be saved, and the tab is not: {:?}", app.msg);
+    assert!(
+        app.msg.as_ref().is_some_and(|m| m.error && m.settings),
+        "all is said to be saved, and the tab is not: {:?}",
+        app.msg
+    );
     assert_eq!(fs::read(&file).unwrap(), before);
     // they can be: the save writes them, and says so
     unblock(&data);
@@ -348,23 +537,53 @@ fn save_now_writes_the_tabs_and_the_settings() {
     let written = fs::metadata(&file).unwrap().modified().unwrap();
     block(&data);
     typ(&mut app, "<C-s>");
-    assert_eq!((said(&app).as_str(), fs::metadata(&file).unwrap().modified().unwrap()), ("All saved.", written));
+    assert_eq!(
+        (
+            said(&app).as_str(),
+            fs::metadata(&file).unwrap().modified().unwrap()
+        ),
+        ("All saved.", written)
+    );
     unblock(&data);
     // another program holds the lock: the save fails after a moment, and the next one writes
     let peer = Peer::hold(&data, PEER);
-    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: true });
+    app.run(Command::Open {
+        rel: "Welcome.md".into(),
+        new_tab: true,
+    });
     let from = Instant::now();
     typ(&mut app, "<C-s>");
-    assert!(from.elapsed() < SOON, "the save waited for the lock: {:?}", from.elapsed());
+    assert!(
+        from.elapsed() < SOON,
+        "the save waited for the lock: {:?}",
+        from.elapsed()
+    );
     assert_eq!(app.core.settings_error(), Some(settings::BUSY));
-    assert_eq!(tabs(&d), "2\nlive\tA.md\nlive\tB.md\nlive\tC.md", "written without the lock");
+    assert_eq!(
+        tabs(&d),
+        "2\nlive\tA.md\nlive\tB.md\nlive\tC.md",
+        "written without the lock"
+    );
     peer.release(THEIRS);
     typ(&mut app, "<C-s>");
-    assert_eq!(tabs(&d), "3\nlive\tA.md\nlive\tB.md\nlive\tC.md\nlive\tWelcome.md");
-    assert!(Store::at(&data).load().0.workspaces.contains_key("Theirs"), "what the other program saved is gone");
+    assert_eq!(
+        tabs(&d),
+        "3\nlive\tA.md\nlive\tB.md\nlive\tC.md\nlive\tWelcome.md"
+    );
+    assert!(
+        Store::at(&data).load().0.workspaces.contains_key("Theirs"),
+        "what the other program saved is gone"
+    );
     // the next start shows them, and has nothing to save
     let mut app = start();
-    assert!(screen(&app).lines().next().is_some_and(|t| t.contains("A │ B │ C │ Welcome")), "{}", screen(&app));
+    assert!(
+        screen(&app)
+            .lines()
+            .next()
+            .is_some_and(|t| t.contains("A │ B │ C │ Welcome")),
+        "{}",
+        screen(&app)
+    );
     typ(&mut app, "q");
     assert!(app.quit);
 }
@@ -380,7 +599,11 @@ fn a_vault_named_by_another_spelling_comes_back_with_its_tabs_and_its_snapshots(
     fs::create_dir(v.join("Sub")).unwrap();
     let a = start();
     notes_core::test_hooks::SNAP_SECOND.set(Some(100));
-    let kept = a.core.vault.snap_new(Path::new("B.md"), b"B as it was").unwrap();
+    let kept = a
+        .core
+        .vault
+        .snap_new(Path::new("B.md"), b"B as it was")
+        .unwrap();
     notes_core::test_hooks::SNAP_SECOND.set(None);
     drop(a);
     #[cfg_attr(not(unix), allow(unused_mut))]
@@ -392,25 +615,61 @@ fn a_vault_named_by_another_spelling_comes_back_with_its_tabs_and_its_snapshots(
     }
     for alias in spellings {
         fs::write(v.join("B.md"), "B.md").unwrap();
-        let (_, mut app, warning) = crate::term::begin(Some(alias.clone()), || {}, || Ok(((), (90, 22)))).unwrap();
+        let (_, mut app, warning) =
+            crate::term::begin(Some(alias.clone()), || {}, || Ok(((), (90, 22)))).unwrap();
         assert_eq!(warning, None);
         *app.core.vault.watch_mut() = None;
         app.theme = Theme { color: false };
         let why = alias.display().to_string();
-        assert_eq!((app.core.vault.root.clone(), app.core.vaults.clone()), (Some(v.clone()), vec![v.clone()]), "{why}");
+        assert_eq!(
+            (app.core.vault.root.clone(), app.core.vaults.clone()),
+            (Some(v.clone()), vec![v.clone()]),
+            "{why}"
+        );
         let s = screen(&app);
-        assert!(s.lines().next().is_some_and(|tabs| tabs.contains("A │ B") && !tabs.contains("Welcome")) && s.contains("B.md"), "{why}: {s}");
-        assert!(app.core.vault.snapshot_files().iter().any(|e| e.dests == [Path::new("B.md")] && e.dirs == [kept.parent().unwrap().to_path_buf()]), "{why}");
+        assert!(
+            s.lines()
+                .next()
+                .is_some_and(|tabs| tabs.contains("A │ B") && !tabs.contains("Welcome"))
+                && s.contains("B.md"),
+            "{why}: {s}"
+        );
+        assert!(
+            app.core
+                .vault
+                .snapshot_files()
+                .iter()
+                .any(|e| e.dests == [Path::new("B.md")]
+                    && e.dirs == [kept.parent().unwrap().to_path_buf()]),
+            "{why}"
+        );
         // restored by the keys, from what the recovery shows
         typ(&mut app, ":file recovery<Enter><Enter>");
-        assert!(screen(&app).contains("B as it was"), "{why}: {}", screen(&app));
+        assert!(
+            screen(&app).contains("B as it was"),
+            "{why}: {}",
+            screen(&app)
+        );
         typ(&mut app, "r");
         typ(&mut app, "y");
-        assert_eq!(fs::read_to_string(v.join("B.md")).unwrap(), "B as it was", "{why}: {:?}", app.msg);
+        assert_eq!(
+            fs::read_to_string(v.join("B.md")).unwrap(),
+            "B as it was",
+            "{why}: {:?}",
+            app.msg
+        );
         typ(&mut app, "<Esc>q");
         assert!(app.quit, "{why}: {:?}", app.quit_ask);
         let s = Store::at(d.0.join("data")).load().0;
-        assert_eq!((s.vault.clone(), s.vaults.clone(), s.sessions.keys().cloned().collect::<Vec<_>>()), (Some(v.clone()), vec![v.clone()], vec![v.clone()]), "{why}");
+        assert_eq!(
+            (
+                s.vault.clone(),
+                s.vaults.clone(),
+                s.sessions.keys().cloned().collect::<Vec<_>>()
+            ),
+            (Some(v.clone()), vec![v.clone()], vec![v.clone()]),
+            "{why}"
+        );
     }
 }
 
@@ -422,27 +681,51 @@ fn a_spelling_that_is_another_folder_gets_nothing_of_the_vault() {
     let (d, _) = last_run("alias-elsewhere");
     let v = d.vault();
     let a = start();
-    a.core.vault.snap_new(Path::new("B.md"), b"B as it was").unwrap();
+    a.core
+        .vault
+        .snap_new(Path::new("B.md"), b"B as it was")
+        .unwrap();
     drop(a);
     fs::create_dir_all(d.0.join("Other/Deep")).unwrap();
     fs::write(d.0.join("Other/B.md"), "another B").unwrap();
     std::os::unix::fs::symlink(d.0.join("Other/Deep"), v.join("Out")).unwrap();
-    let (_, mut app, _) = crate::term::begin(Some(v.join("Out/..")), || {}, || Ok(((), (90, 22)))).unwrap();
+    let (_, mut app, _) =
+        crate::term::begin(Some(v.join("Out/..")), || {}, || Ok(((), (90, 22)))).unwrap();
     *app.core.vault.watch_mut() = None;
     app.theme = Theme { color: false };
-    assert_eq!(app.core.vault.root, Some(fs::canonicalize(d.0.join("Other")).unwrap()));
-    assert!(app.core.vault.snapshot_files().is_empty() && app.core.ws.tabs.len() == 1, "{}", screen(&app));
+    assert_eq!(
+        app.core.vault.root,
+        Some(fs::canonicalize(d.0.join("Other")).unwrap())
+    );
+    assert!(
+        app.core.vault.snapshot_files().is_empty() && app.core.ws.tabs.len() == 1,
+        "{}",
+        screen(&app)
+    );
     assert!(screen(&app).contains("another B"), "{}", screen(&app));
 }
 #[test]
 fn audit_vault_alias_reopens_history() {
-    let (d,_) = last_run("audit-path");
-    let sub=d.vault().join("Sub");
+    let (d, _) = last_run("audit-path");
+    let sub = d.vault().join("Sub");
     fs::create_dir(&sub).unwrap();
-    let a=start();
-    let saved=a.core.vault.snap_new(Path::new("B.md"),b"recovery only").unwrap();
+    let a = start();
+    let saved = a
+        .core
+        .vault
+        .snap_new(Path::new("B.md"), b"recovery only")
+        .unwrap();
     drop(a);
-    let (_,b,_)=crate::term::begin(Some(sub.join("..")),||{},||Ok(((),(90,22)))).unwrap();
-    assert!(b.core.vault.snapshot_files().iter().any(|e| e.dests==[Path::new("B.md")]),
-       "same folder, saved={}, active={:?}, recovery={:?}", saved.display(), b.core.ws.tab(), b.core.vault.recovery_dir());
+    let (_, b, _) = crate::term::begin(Some(sub.join("..")), || {}, || Ok(((), (90, 22)))).unwrap();
+    assert!(
+        b.core
+            .vault
+            .snapshot_files()
+            .iter()
+            .any(|e| e.dests == [Path::new("B.md")]),
+        "same folder, saved={}, active={:?}, recovery={:?}",
+        saved.display(),
+        b.core.ws.tab(),
+        b.core.vault.recovery_dir()
+    );
 }

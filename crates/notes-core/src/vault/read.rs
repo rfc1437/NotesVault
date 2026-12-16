@@ -48,22 +48,47 @@ impl Vault {
     // ponytail: a path with a folder can be taken later by a note or an alias of that very
     // spelling; write the exact target always if that should never be
     pub fn link_to(&self, rel: &Path) -> String {
-        let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let shared = self.files_named().get(&name.to_lowercase()).is_some_and(|n| *n > 1);
+        let name = rel
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let shared = self
+            .files_named()
+            .get(&name.to_lowercase())
+            .is_some_and(|n| *n > 1);
         let path = rel_str(rel);
-        [(!shared).then_some(name), Some(path).filter(|p| p.contains('/'))].into_iter().flatten().find(|t| self.reads_as(t, rel)).unwrap_or_else(|| exact_link(rel))
+        [
+            (!shared).then_some(name),
+            Some(path).filter(|p| p.contains('/')),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|t| self.reads_as(t, rel))
+        .unwrap_or_else(|| exact_link(rel))
     }
     /// As `link_to`, for a note, whose name and path stand in a link without the `.md`: a
     /// name that ends in `.md` itself, or that a note listed first answers to, or a folder
     /// with a `#` in its name, leaves the exact target.
     pub fn note_link(&self, rel: &Path) -> String {
-        let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let name = rel
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let path = rel_str(&rel.with_extension(""));
-        [Some(name), Some(path).filter(|p| p.contains('/'))].into_iter().flatten().find(|t| self.reads_as(t, rel)).unwrap_or_else(|| exact_link(rel))
+        [Some(name), Some(path).filter(|p| p.contains('/'))]
+            .into_iter()
+            .flatten()
+            .find(|t| self.reads_as(t, rel))
+            .unwrap_or_else(|| exact_link(rel))
     }
     /// Whether the target `t`, written into a link as it is, is read back as the file `rel`.
     pub fn reads_as(&self, t: &str, rel: &Path) -> bool {
-        t.chars().all(link_plain) && t.trim() == t && !t.starts_with('/') && self.resolve(t).as_deref() == Some(rel)
+        t.chars().all(link_plain)
+            && t.trim() == t
+            && !t.starts_with('/')
+            && self.resolve(t).as_deref() == Some(rel)
     }
     /// How many files of the vault (notes aside) have each name, as links read names.
     pub fn files_named(&self) -> HashMap<String, usize> {
@@ -91,9 +116,10 @@ impl Vault {
     pub fn back_index(&self) -> Rc<HashMap<PathBuf, Vec<usize>>> {
         let mut cache = self.back_cache.borrow_mut();
         if let Some((made, back)) = &*cache
-            && *made == self.made_of(LINKS) {
-                return back.clone();
-            }
+            && *made == self.made_of(LINKS)
+        {
+            return back.clone();
+        }
         let ix = self.link_index();
         let mut back: HashMap<PathBuf, Vec<usize>> = HashMap::new();
         for (i, n) in self.notes.iter().enumerate() {
@@ -115,7 +141,10 @@ impl Vault {
         Self::targets_in(&self.link_index(), n).collect()
     }
     fn targets_in<'a>(ix: &'a LinkIndex, n: &'a Note) -> impl Iterator<Item = PathBuf> + 'a {
-        n.links.iter().filter_map(|l| ix.resolve(l)).chain(n.urls.iter().filter_map(|u| ix.resolve_url(&n.rel, u)))
+        n.links
+            .iter()
+            .filter_map(|l| ix.resolve(l))
+            .chain(n.urls.iter().filter_map(|u| ix.resolve_url(&n.rel, u)))
     }
     /// The wiki link that means what the Markdown link `[label](place)` of the note at `from`
     /// means (`LinkIndex::url_link`).
@@ -125,11 +154,22 @@ impl Vault {
     /// The lines of the note `from` with a link to the file at `to`, of either kind.
     pub fn link_lines<'a>(&self, from: &'a Note, to: &Path) -> Vec<&'a str> {
         let ix = self.link_index();
-        crate::md::link_lines(&from.text, &|t, url| if url { ix.resolve_url(&from.rel, t) } else { ix.resolve(t) }.as_deref() == Some(to))
+        crate::md::link_lines(&from.text, &|t, url| {
+            if url {
+                ix.resolve_url(&from.rel, t)
+            } else {
+                ix.resolve(t)
+            }
+            .as_deref()
+                == Some(to)
+        })
     }
     /// The notes that link to the file at `rel`, in the order of the list.
     pub fn backlinks(&self, rel: &Path) -> Vec<&Note> {
-        self.back_index().get(rel).map(|from| from.iter().map(|i| &self.notes[*i]).collect()).unwrap_or_default()
+        self.back_index()
+            .get(rel)
+            .map(|from| from.iter().map(|i| &self.notes[*i]).collect())
+            .unwrap_or_default()
     }
     /// The links of the note at `rel` as it writes them, each once and in its order, with the
     /// each means (`LinkTo`): the wiki links, then the Markdown links `[label](path)`. One of
@@ -141,16 +181,35 @@ impl Vault {
         let mut seen: Vec<(String, LinkTo)> = vec![];
         let Some(n) = self.note(rel) else { return seen };
         let ix = self.link_index();
-        let dir = |u: &str| if u.starts_with('/') { Path::new("") } else { rel.parent().unwrap_or(Path::new("")) };
+        let dir = |u: &str| {
+            if u.starts_with('/') {
+                Path::new("")
+            } else {
+                rel.parent().unwrap_or(Path::new(""))
+            }
+        };
         let folder = |p: &Path| {
             let k = rel_str(p).to_lowercase();
-            self.folders.iter().find(|f| rel_str(f).to_lowercase() == k).cloned()
+            self.folders
+                .iter()
+                .find(|f| rel_str(f).to_lowercase() == k)
+                .cloned()
         };
         let urls = n.urls.iter().filter_map(|u| match ix.resolve_url(rel, u) {
             Some(to) => Some((u.clone(), LinkTo::File(to))),
-            None => crate::paths::joined(dir(u), u).map(|p| (rel_str(&p), folder(&p).map_or(LinkTo::Missing, LinkTo::Folder))),
+            None => crate::paths::joined(dir(u), u).map(|p| {
+                (
+                    rel_str(&p),
+                    folder(&p).map_or(LinkTo::Missing, LinkTo::Folder),
+                )
+            }),
         });
-        let wiki = n.links.iter().map(|l| (l.clone(), ix.resolve(l).map_or(LinkTo::Missing, LinkTo::File)));
+        let wiki = n.links.iter().map(|l| {
+            (
+                l.clone(),
+                ix.resolve(l).map_or(LinkTo::Missing, LinkTo::File),
+            )
+        });
         for (l, to) in wiki.chain(urls) {
             if !seen.iter().any(|(s, _)| *s == l) {
                 seen.push((l, to));
@@ -163,15 +222,25 @@ impl Vault {
     pub fn unlinked_mentions(&self, rel: &Path, name: &str) -> Rc<Vec<usize>> {
         let mut cache = self.mention_cache.borrow_mut();
         if let Some((made, of, found)) = &*cache
-            && *made == self.made_from() && of == rel {
-                return found.clone();
-            }
+            && *made == self.made_from()
+            && of == rel
+        {
+            return found.clone();
+        }
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::MENTION_SCANS.with(|scans| scans.set(scans.get() + 1));
         let name = name.to_lowercase();
         let back = self.back_index();
         let linked: HashSet<usize> = back.get(rel).into_iter().flatten().copied().collect();
-        let found: Vec<usize> = self.notes.iter().enumerate().filter(|(i, o)| o.rel != rel && !linked.contains(i) && o.text.to_lowercase().contains(&name)).map(|(i, _)| i).collect();
+        let found: Vec<usize> = self
+            .notes
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| {
+                o.rel != rel && !linked.contains(i) && o.text.to_lowercase().contains(&name)
+            })
+            .map(|(i, _)| i)
+            .collect();
         let found = Rc::new(found);
         *cache = Some((self.made_from(), rel.to_path_buf(), found.clone()));
         found
@@ -182,12 +251,20 @@ impl Vault {
     pub fn search_hits(&self, q: &str) -> Rc<Vec<(usize, Vec<String>)>> {
         let mut cache = self.search_cache.borrow_mut();
         if let Some((made, query, found)) = &*cache
-            && *made == self.made_from() && query == q {
-                return found.clone();
-            }
+            && *made == self.made_from()
+            && query == q
+        {
+            return found.clone();
+        }
         let mut found = vec![];
         for (i, n) in self.notes.iter().enumerate() {
-            let hits: Vec<String> = n.text.lines().filter(|l| l.to_lowercase().contains(q)).take(3).map(|l| l.trim().chars().take(140).collect()).collect();
+            let hits: Vec<String> = n
+                .text
+                .lines()
+                .filter(|l| l.to_lowercase().contains(q))
+                .take(3)
+                .map(|l| l.trim().chars().take(140).collect())
+                .collect();
             if !hits.is_empty() || n.name.to_lowercase().contains(q) {
                 found.push((i, hits));
             }
@@ -210,7 +287,13 @@ impl Vault {
         crate::test_hooks::LINE_SEARCHES.with(|n| n.set(n.get() + 1));
         let mut found = vec![];
         for (i, n) in self.notes.iter().enumerate() {
-            let hits: Vec<(usize, String)> = n.text.split('\n').enumerate().filter(|(_, l)| l.to_lowercase().contains(q)).map(|(k, l)| (k, l.trim().chars().take(140).collect())).collect();
+            let hits: Vec<(usize, String)> = n
+                .text
+                .split('\n')
+                .enumerate()
+                .filter(|(_, l)| l.to_lowercase().contains(q))
+                .map(|(k, l)| (k, l.trim().chars().take(140).collect()))
+                .collect();
             if !hits.is_empty() || n.name.to_lowercase().contains(q) {
                 found.push((i, hits));
             }
@@ -243,14 +326,28 @@ impl Vault {
     pub fn link_names(&self) -> Rc<Vec<String>> {
         let mut cache = self.names_cache.borrow_mut();
         if let Some((made, names)) = &*cache
-            && *made == self.made_of(NAMES) {
-                return names.clone();
-            }
+            && *made == self.made_of(NAMES)
+        {
+            return names.clone();
+        }
         let names: Vec<String> = self
             .notes
             .iter()
-            .flat_map(|n| std::iter::once(n.name.clone()).chain(n.aliases.iter().cloned()).chain(n.headings.iter().map(move |(_, h, _)| format!("{}#{h}", n.name))))
-            .chain(self.files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()))
+            .flat_map(|n| {
+                std::iter::once(n.name.clone())
+                    .chain(n.aliases.iter().cloned())
+                    .chain(
+                        n.headings
+                            .iter()
+                            .map(move |(_, h, _)| format!("{}#{h}", n.name)),
+                    )
+            })
+            .chain(self.files.iter().map(|f| {
+                f.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            }))
             .collect();
         let names = Rc::new(names);
         *cache = Some((self.made_of(NAMES), names.clone()));
@@ -259,28 +356,50 @@ impl Vault {
     /// What every folder holds (see `Folder`), sorted out once after a scan of the vault: the
     /// file tree is drawn on every frame, folder by folder.
     pub fn tree(&self) -> Rc<HashMap<PathBuf, Folder>> {
-        let made = (self.lists_gen, self.notes.len(), self.files.len(), self.folders.len());
+        let made = (
+            self.lists_gen,
+            self.notes.len(),
+            self.files.len(),
+            self.folders.len(),
+        );
         let mut cache = self.tree_cache.borrow_mut();
         if let Some((m, tree)) = &*cache
-            && *m == made {
-                return tree.clone();
-            }
+            && *m == made
+        {
+            return tree.clone();
+        }
         let mut tree: HashMap<PathBuf, Folder> = HashMap::new();
         let parent = |p: &Path| p.parent().unwrap_or(Path::new("")).to_path_buf();
         for f in &self.folders {
             tree.entry(parent(f)).or_default().folders.push(f.clone());
         }
         for n in &self.notes {
-            tree.entry(parent(&n.rel)).or_default().items.push((n.name.clone(), n.rel.clone(), String::new()));
+            tree.entry(parent(&n.rel)).or_default().items.push((
+                n.name.clone(),
+                n.rel.clone(),
+                String::new(),
+            ));
         }
         for f in &self.files {
-            let stem = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let ext = f.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
-            tree.entry(parent(f)).or_default().items.push((stem, f.clone(), ext));
+            let stem = f
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let ext = f
+                .extension()
+                .map(|e| e.to_string_lossy().to_uppercase())
+                .unwrap_or_default();
+            tree.entry(parent(f))
+                .or_default()
+                .items
+                .push((stem, f.clone(), ext));
         }
         for held in tree.values_mut() {
-            held.folders.sort_by_cached_key(|f| rel_str(f).to_lowercase());
-            held.items.sort_by_cached_key(|(name, _, _)| name.to_lowercase());
+            held.folders
+                .sort_by_cached_key(|f| rel_str(f).to_lowercase());
+            held.items
+                .sort_by_cached_key(|(name, _, _)| name.to_lowercase());
         }
         let tree = Rc::new(tree);
         *cache = Some((made, tree.clone()));

@@ -67,18 +67,28 @@ pub const ENGINES: [(&str, &str); 6] = [
     ("Startpage", "https://www.startpage.com/do/search?q={}"),
     ("Bing", "https://www.bing.com/search?q={}"),
     ("Google", "https://www.google.com/search?q={}"),
-    ("Wikipedia", "https://en.wikipedia.org/w/index.php?search={}"),
+    (
+        "Wikipedia",
+        "https://en.wikipedia.org/w/index.php?search={}",
+    ),
 ];
 
 /// `ENGINES`, as the settings hold engines.
 pub fn engines() -> Vec<Engine> {
-    ENGINES.iter().map(|(name, url)| Engine { name: name.to_string(), url: url.to_string() }).collect()
+    ENGINES
+        .iter()
+        .map(|(name, url)| Engine {
+            name: name.to_string(),
+            url: url.to_string(),
+        })
+        .collect()
 }
 
 impl Engine {
     /// The address of this engine's results for `query`.
     pub fn search_url(&self, query: &str) -> String {
-        self.url.replacen("{}", &pct_encode(query.trim()).replace('/', "%2F"), 1)
+        self.url
+            .replacen("{}", &pct_encode(query.trim()).replace('/', "%2F"), 1)
     }
 
     /// Whether this can be searched with: it has a name, and its address is one of the web
@@ -93,7 +103,12 @@ impl crate::settings::Settings {
     /// The search engines there are: those of the settings that can be used, or the ones
     /// the app knows by itself where the settings name none.
     pub fn engines(&self) -> Vec<Engine> {
-        let own: Vec<Engine> = self.web_engines.iter().filter(|e| e.usable()).cloned().collect();
+        let own: Vec<Engine> = self
+            .web_engines
+            .iter()
+            .filter(|e| e.usable())
+            .cloned()
+            .collect();
         if own.is_empty() { engines() } else { own }
     }
 
@@ -101,13 +116,18 @@ impl crate::settings::Settings {
     /// (`web_engine`), or the first of the list.
     pub fn engine(&self) -> Engine {
         let mut all = self.engines();
-        let i = all.iter().position(|e| e.name == self.web_engine).unwrap_or(0);
+        let i = all
+            .iter()
+            .position(|e| e.name == self.web_engine)
+            .unwrap_or(0);
         all.swap_remove(i)
     }
 
     /// The engine called `name` (as the letters are, large or small), where there is one.
     pub fn engine_named(&self, name: &str) -> Option<Engine> {
-        self.engines().into_iter().find(|e| e.name.eq_ignore_ascii_case(name.trim()))
+        self.engines()
+            .into_iter()
+            .find(|e| e.name.eq_ignore_ascii_case(name.trim()))
     }
 }
 
@@ -115,7 +135,11 @@ impl crate::settings::Settings {
 /// stays what it is; other text becomes a search with `engine`.
 pub fn address(typed: &str, engine: &Engine) -> String {
     let s = typed.trim();
-    if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("file://") || s.is_empty() {
+    if s.starts_with("http://")
+        || s.starts_with("https://")
+        || s.starts_with("file://")
+        || s.is_empty()
+    {
         s.to_string()
     } else if s.contains('.') && !s.contains(' ') {
         format!("https://{s}")
@@ -140,10 +164,15 @@ pub fn allowed_url(url: &str) -> Result<String, String> {
     if url.chars().count() > URL_MAX {
         return Err(format!("The address is longer than {URL_MAX} characters."));
     }
-    if url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
         return Err("The address has a space, a backslash or a control character in it.".into());
     }
-    let (scheme, rest) = url.split_once("://").ok_or("The address must start with http:// or https://.")?;
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or("The address must start with http:// or https://.")?;
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
         return Err("Only http and https addresses are loaded.".into());
@@ -155,27 +184,42 @@ pub fn allowed_url(url: &str) -> Result<String, String> {
     }
     let (host, port) = split_port(authority).ok_or("The address has no host that can be read.")?;
     let host = host.to_ascii_lowercase();
-    let private = || format!("“{host}” is this machine or one of its network: such addresses are not loaded.");
+    let private = || {
+        format!("“{host}” is this machine or one of its network: such addresses are not loaded.")
+    };
     if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        let ip: Ipv6Addr = v6.parse().map_err(|_| "The address has no host that can be read.")?;
+        let ip: Ipv6Addr = v6
+            .parse()
+            .map_err(|_| "The address has no host that can be read.")?;
         if private_v6(ip) {
             return Err(private());
         }
     } else {
-        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b)) {
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+        {
             return Err("The host of the address has a character that is none of a host name (write a name with other letters in its xn-- form).".into());
         }
         let name = host.trim_end_matches('.');
         let last = name.rsplit('.').next().unwrap_or("");
         // (a browser reads a host whose last part is a number as an IPv4 address, in forms
         // `Ipv4Addr` does not take: 127.1, 2130706433, 0x7f.0.0.1)
-        let numeric = !last.is_empty() && (last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x"));
+        let numeric = !last.is_empty()
+            && (last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x"));
         if numeric {
-            let ip: Ipv4Addr = name.parse().map_err(|_| "The host of the address is a number that is no plain IPv4 address.")?;
+            let ip: Ipv4Addr = name.parse().map_err(
+                |_| "The host of the address is a number that is no plain IPv4 address.",
+            )?;
             if private_v4(ip) {
                 return Err(private());
             }
-        } else if name.is_empty() || name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local") {
+        } else if name.is_empty()
+            || name == "localhost"
+            || name.ends_with(".localhost")
+            || name.ends_with(".local")
+        {
             return Err(private());
         }
     }
@@ -185,11 +229,16 @@ pub fn allowed_url(url: &str) -> Result<String, String> {
 /// The host and the port (with its colon, or empty) of what stands between `://` and the
 /// path. None: no host, or a port that is no number of a port.
 fn split_port(authority: &str) -> Option<(&str, &str)> {
-    let at = if authority.starts_with('[') { authority.find(']')? + 1 } else { authority.find(':').unwrap_or(authority.len()) };
+    let at = if authority.starts_with('[') {
+        authority.find(']')? + 1
+    } else {
+        authority.find(':').unwrap_or(authority.len())
+    };
     let (host, port) = authority.split_at(at);
     let digits = port.strip_prefix(':').unwrap_or("");
     // (a port is a number of 16 bits: 65535 at most)
-    let fine = port.is_empty() || (digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok());
+    let fine = port.is_empty()
+        || (digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok());
     (!host.is_empty() && fine).then_some((host, port))
 }
 
@@ -197,24 +246,46 @@ fn split_port(authority: &str) -> Option<(&str, &str)> {
 fn private_v4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
     // (0.0.0.0/8 is "this network", 100.64.0.0/10 the provider's side of a shared address)
-    ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_broadcast() || ip.is_multicast() || o[0] == 0 || (o[0] == 100 && (64..128).contains(&o[1]))
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || o[0] == 0
+        || (o[0] == 100 && (64..128).contains(&o[1]))
 }
 
 fn private_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
     // an IPv4 address written as an IPv6 one (::ffff:a.b.c.d, ::a.b.c.d, 64:ff9b::a.b.c.d)
     let inner = match s {
-        [0, 0, 0, 0, 0, 0xffff, a, b] | [0, 0, 0, 0, 0, 0, a, b] | [0x64, 0xff9b, 0, 0, 0, 0, a, b] => Some(Ipv4Addr::new((a >> 8) as u8, a as u8, (b >> 8) as u8, b as u8)),
+        [0, 0, 0, 0, 0, 0xffff, a, b]
+        | [0, 0, 0, 0, 0, 0, a, b]
+        | [0x64, 0xff9b, 0, 0, 0, 0, a, b] => Some(Ipv4Addr::new(
+            (a >> 8) as u8,
+            a as u8,
+            (b >> 8) as u8,
+            b as u8,
+        )),
         _ => None,
     };
     // (fc00::/7 are the addresses of a network of its own, fe80::/10 those of one link)
-    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || inner.is_some_and(private_v4)
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (s[0] & 0xfe00) == 0xfc00
+        || (s[0] & 0xffc0) == 0xfe80
+        || inner.is_some_and(private_v4)
 }
 
 /// The address a link of a results page leads to, where the engine wraps it in one of its
 /// own (`duckduckgo.com/l/?uddg=…`, `google.com/url?q=…`). Any other link is itself.
 pub fn unwrap_redirect(link: &str) -> String {
-    let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://")).or_else(|| link.strip_prefix("//")).unwrap_or("");
+    let rest = link
+        .strip_prefix("https://")
+        .or_else(|| link.strip_prefix("http://"))
+        .or_else(|| link.strip_prefix("//"))
+        .unwrap_or("");
     let (place, query) = rest.split_once('?').unwrap_or((rest, ""));
     let place = place.strip_prefix("www.").unwrap_or(place);
     let key = match place {
@@ -223,7 +294,12 @@ pub fn unwrap_redirect(link: &str) -> String {
         _ => return link.to_string(),
     };
     let query = query.split('#').next().unwrap_or("");
-    let target = query.split('&').filter_map(|pair| pair.split_once('=')).filter(|(k, _)| *k == key || (key == "q" && *k == "url")).map(|(_, v)| pct_decode(v)).find(|t| t.starts_with("https://") || t.starts_with("http://"));
+    let target = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(k, _)| *k == key || (key == "q" && *k == "url"))
+        .map(|(_, v)| pct_decode(v))
+        .find(|t| t.starts_with("https://") || t.starts_with("http://"));
     target.unwrap_or_else(|| link.to_string())
 }
 
@@ -236,16 +312,28 @@ mod tests {
     fn addresses_of_the_web_are_taken() {
         for (given, taken) in [
             ("https://example.org", "https://example.org"),
-            ("  HTTPS://Example.ORG/Path?q=A  ", "https://example.org/Path?q=A"),
+            (
+                "  HTTPS://Example.ORG/Path?q=A  ",
+                "https://example.org/Path?q=A",
+            ),
             ("http://example.org:8080/a#b", "http://example.org:8080/a#b"),
             ("https://example.org:65535/", "https://example.org:65535/"),
             ("https://example.org.", "https://example.org."),
             ("https://xn--mnchen-3ya.de/", "https://xn--mnchen-3ya.de/"),
             ("https://8.8.8.8/", "https://8.8.8.8/"),
-            ("https://[2606:4700:4700::1111]/dns", "https://[2606:4700:4700::1111]/dns"),
-            ("https://my_host.example.com?x=1", "https://my_host.example.com?x=1"),
+            (
+                "https://[2606:4700:4700::1111]/dns",
+                "https://[2606:4700:4700::1111]/dns",
+            ),
+            (
+                "https://my_host.example.com?x=1",
+                "https://my_host.example.com?x=1",
+            ),
             // (only the host decides: a private address in the path or the query is text)
-            ("https://example.org/?to=http://127.0.0.1/", "https://example.org/?to=http://127.0.0.1/"),
+            (
+                "https://example.org/?to=http://127.0.0.1/",
+                "https://example.org/?to=http://127.0.0.1/",
+            ),
             ("https://local.example.org/", "https://local.example.org/"),
             ("https://172.32.0.1/", "https://172.32.0.1/"),
         ] {
@@ -320,38 +408,90 @@ mod tests {
             "http://[not-an-address]/",
             long.as_str(),
         ] {
-            assert!(allowed_url(given).is_err(), "{given} was taken as {:?}", allowed_url(given));
+            assert!(
+                allowed_url(given).is_err(),
+                "{given} was taken as {:?}",
+                allowed_url(given)
+            );
         }
-        assert!(allowed_url("http://192.168.1.1/").unwrap_err().contains("192.168.1.1"));
+        assert!(
+            allowed_url("http://192.168.1.1/")
+                .unwrap_err()
+                .contains("192.168.1.1")
+        );
     }
 
     #[test]
     fn an_engine_makes_the_address_of_a_search() {
         let all = engines();
         assert_eq!(all.len(), ENGINES.len());
-        assert!(all.iter().all(|e| e.usable() && allowed_url(&e.search_url("a")).is_ok()), "{all:?}");
-        assert_eq!(all[0].search_url(" rust egui "), "https://html.duckduckgo.com/html/?q=rust%20egui");
-        assert_eq!(all[5].search_url("a&b=c/d #é+"), "https://en.wikipedia.org/w/index.php?search=a%26b%3Dc%2Fd%20%23%C3%A9%2B");
+        assert!(
+            all.iter()
+                .all(|e| e.usable() && allowed_url(&e.search_url("a")).is_ok()),
+            "{all:?}"
+        );
+        assert_eq!(
+            all[0].search_url(" rust egui "),
+            "https://html.duckduckgo.com/html/?q=rust%20egui"
+        );
+        assert_eq!(
+            all[5].search_url("a&b=c/d #é+"),
+            "https://en.wikipedia.org/w/index.php?search=a%26b%3Dc%2Fd%20%23%C3%A9%2B"
+        );
         // (a query with `{}` in it is put in once, as it is)
-        assert_eq!(Engine { name: "X".into(), url: "https://x.example/?q={}&again={}".into() }.search_url("{}"), "https://x.example/?q=%7B%7D&again={}");
-        for (name, url) in [("", "https://x.example/?q={}"), ("X", "https://x.example/"), ("X", "ftp://x.example/?q={}"), ("X", "x.example/?q={}")] {
-            assert!(!Engine { name: name.into(), url: url.into() }.usable(), "{name} {url}");
+        assert_eq!(
+            Engine {
+                name: "X".into(),
+                url: "https://x.example/?q={}&again={}".into()
+            }
+            .search_url("{}"),
+            "https://x.example/?q=%7B%7D&again={}"
+        );
+        for (name, url) in [
+            ("", "https://x.example/?q={}"),
+            ("X", "https://x.example/"),
+            ("X", "ftp://x.example/?q={}"),
+            ("X", "x.example/?q={}"),
+        ] {
+            assert!(
+                !Engine {
+                    name: name.into(),
+                    url: url.into()
+                }
+                .usable(),
+                "{name} {url}"
+            );
         }
     }
 
     #[test]
     fn the_settings_name_the_engines_and_the_default_one() {
         let mut s = Settings::default();
-        assert_eq!((s.engines(), s.engine().name.as_str()), (engines(), "DuckDuckGo"));
+        assert_eq!(
+            (s.engines(), s.engine().name.as_str()),
+            (engines(), "DuckDuckGo")
+        );
         s.web_engine = "Brave".into();
         assert_eq!(s.engine().url, "https://search.brave.com/search?q={}");
         s.web_engine = "Gone".into();
         assert_eq!(s.engine().name, "DuckDuckGo");
-        assert_eq!(s.engine_named(" wikipedia ").map(|e| e.name), Some("Wikipedia".to_string()));
+        assert_eq!(
+            s.engine_named(" wikipedia ").map(|e| e.name),
+            Some("Wikipedia".to_string())
+        );
         assert_eq!(s.engine_named("Gone"), None);
         // engines of the user's own stand in place of the list, but for those that cannot be used
-        let own = Engine { name: "SearXNG".into(), url: "https://searx.example/search?q={}".into() };
-        s.web_engines = vec![Engine { name: "Broken".into(), url: "https://broken.example/".into() }, own.clone()];
+        let own = Engine {
+            name: "SearXNG".into(),
+            url: "https://searx.example/search?q={}".into(),
+        };
+        s.web_engines = vec![
+            Engine {
+                name: "Broken".into(),
+                url: "https://broken.example/".into(),
+            },
+            own.clone(),
+        ];
         assert_eq!((s.engines(), s.engine()), (vec![own.clone()], own));
         s.web_engines.truncate(1);
         assert_eq!(s.engines(), engines());
@@ -361,30 +501,72 @@ mod tests {
     fn typed_text_is_an_address_or_a_search() {
         let engine = Settings::default().engine();
         assert_eq!(address("example.org", &engine), "https://example.org");
-        assert_eq!(address(" https://example.org/a b ", &engine), "https://example.org/a b");
+        assert_eq!(
+            address(" https://example.org/a b ", &engine),
+            "https://example.org/a b"
+        );
         assert_eq!(address("file:///tmp/a.html", &engine), "file:///tmp/a.html");
         assert_eq!(address("  ", &engine), "");
-        assert_eq!(address("rust egui", &engine), "https://html.duckduckgo.com/html/?q=rust%20egui");
-        assert_eq!(address("what is 1.5 times 2", &engine), "https://html.duckduckgo.com/html/?q=what%20is%201.5%20times%202");
+        assert_eq!(
+            address("rust egui", &engine),
+            "https://html.duckduckgo.com/html/?q=rust%20egui"
+        );
+        assert_eq!(
+            address("what is 1.5 times 2", &engine),
+            "https://html.duckduckgo.com/html/?q=what%20is%201.5%20times%202"
+        );
         let wiki = Settings::default().engine_named("Wikipedia").unwrap();
-        assert_eq!(address("egui", &wiki), "https://en.wikipedia.org/w/index.php?search=egui");
+        assert_eq!(
+            address("egui", &wiki),
+            "https://en.wikipedia.org/w/index.php?search=egui"
+        );
     }
 
     #[test]
     fn a_link_an_engine_wraps_is_its_target() {
         for (link, target) in [
-            ("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1%26c%3D2&rut=abc", "https://example.org/a?b=1&c=2"),
-            ("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F&rut=abc", "https://example.org/"),
-            ("https://html.duckduckgo.com/l/?rut=abc&uddg=http%3A%2F%2Fexample.org", "http://example.org"),
-            ("https://www.google.com/url?sa=t&q=https%3A%2F%2Fexample.org%2Fx&usg=1", "https://example.org/x"),
-            ("https://www.google.com/url?url=https://example.org/y&sa=U#frag", "https://example.org/y"),
+            (
+                "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1%26c%3D2&rut=abc",
+                "https://example.org/a?b=1&c=2",
+            ),
+            (
+                "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F&rut=abc",
+                "https://example.org/",
+            ),
+            (
+                "https://html.duckduckgo.com/l/?rut=abc&uddg=http%3A%2F%2Fexample.org",
+                "http://example.org",
+            ),
+            (
+                "https://www.google.com/url?sa=t&q=https%3A%2F%2Fexample.org%2Fx&usg=1",
+                "https://example.org/x",
+            ),
+            (
+                "https://www.google.com/url?url=https://example.org/y&sa=U#frag",
+                "https://example.org/y",
+            ),
             // no target of the web in it: the link stays
-            ("https://duckduckgo.com/l/?uddg=javascript%3Aalert(1)", "https://duckduckgo.com/l/?uddg=javascript%3Aalert(1)"),
-            ("https://duckduckgo.com/l/?rut=abc", "https://duckduckgo.com/l/?rut=abc"),
+            (
+                "https://duckduckgo.com/l/?uddg=javascript%3Aalert(1)",
+                "https://duckduckgo.com/l/?uddg=javascript%3Aalert(1)",
+            ),
+            (
+                "https://duckduckgo.com/l/?rut=abc",
+                "https://duckduckgo.com/l/?rut=abc",
+            ),
             // other links are themselves
-            ("https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLm9yZw", "https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLm9yZw"),
-            ("https://example.org/l/?uddg=https%3A%2F%2Fevil.example", "https://example.org/l/?uddg=https%3A%2F%2Fevil.example"),
-            ("https://example.org/?q=https://other.example", "https://example.org/?q=https://other.example"),
+            (
+                "https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLm9yZw",
+                "https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLm9yZw",
+            ),
+            (
+                "https://example.org/l/?uddg=https%3A%2F%2Fevil.example",
+                "https://example.org/l/?uddg=https%3A%2F%2Fevil.example",
+            ),
+            (
+                "https://example.org/?q=https://other.example",
+                "https://example.org/?q=https://other.example",
+            ),
             ("mailto:me@example.org", "mailto:me@example.org"),
             ("", ""),
         ] {

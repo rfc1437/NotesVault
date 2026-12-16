@@ -17,7 +17,10 @@ fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
             if kind.is_dir() {
                 walk(root, &path, out);
             } else if kind.is_file() {
-                out.insert(path.strip_prefix(root).unwrap().into(), fs::read(path).unwrap());
+                out.insert(
+                    path.strip_prefix(root).unwrap().into(),
+                    fs::read(path).unwrap(),
+                );
             }
         }
     }
@@ -53,7 +56,10 @@ fn merge_does_not_recreate_a_target_moved_during_publication() {
     app.merge_into("T.md".into());
     assert_eq!(fs::read(v.0.join("T.md")).unwrap(), b"target\n\nsource");
     let refs = fs::read_to_string(v.0.join("Refs.md")).unwrap();
-    assert_eq!(app.core.vault.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
+    assert_eq!(
+        app.core.vault.resolve(&md::wikilinks(&refs)[0].0),
+        Some("T.md".into())
+    );
 }
 
 #[test]
@@ -150,8 +156,16 @@ fn legal_long_note_names_support_save_and_merge() {
 #[cfg(unix)]
 #[test]
 fn merge_through_a_linked_folder_out_of_the_vault_is_not_begun() {
-    let outside = |root: &Path| root.with_file_name(format!("{}-outside", root.file_name().unwrap().to_string_lossy()));
-    let (v, app) = Vault::open("merge_through_a_linked_folder_out_of_the_vault_is_not_begun", &[("S.md", b"source"), ("Ref.md", b"[[S]]")]);
+    let outside = |root: &Path| {
+        root.with_file_name(format!(
+            "{}-outside",
+            root.file_name().unwrap().to_string_lossy()
+        ))
+    };
+    let (v, app) = Vault::open(
+        "merge_through_a_linked_folder_out_of_the_vault_is_not_begun",
+        &[("S.md", b"source"), ("Ref.md", b"[[S]]")],
+    );
     drop(app);
     let external = Vault(outside(&v.0));
     fs::create_dir(&external.0).unwrap();
@@ -159,7 +173,10 @@ fn merge_through_a_linked_folder_out_of_the_vault_is_not_begun() {
     std::os::unix::fs::symlink(&external.0, v.0.join("Linked")).unwrap();
     let before = (files(&v.0), files(&external.0));
     let mut app = reopen(&v.0);
-    assert!(app.core.vault.note(Path::new("Linked/T.md")).is_some(), "the fixture's target is no note");
+    assert!(
+        app.core.vault.note(Path::new("Linked/T.md")).is_some(),
+        "the fixture's target is no note"
+    );
     app.open("S.md".into(), false);
     app.merge_into("Linked/T.md".into());
     assert!(app.error.is_some(), "a declined merge must be explained");
@@ -178,7 +195,14 @@ fn merge_through_a_linked_folder_out_of_the_vault_is_not_begun() {
 #[test]
 fn merge_asks_where_source_target_and_trash_really_stand() {
     use std::os::unix::fs::symlink;
-    let (v, app) = Vault::open("merge-admission", &[("S.md", b"source"), ("T.md", b"target"), ("Ref.md", b"[[S]]")]);
+    let (v, app) = Vault::open(
+        "merge-admission",
+        &[
+            ("S.md", b"source"),
+            ("T.md", b"target"),
+            ("Ref.md", b"[[S]]"),
+        ],
+    );
     drop(app);
     let (external, _) = Vault::open("merge-admission-outside", &[("Far.md", b"far")]);
     fs::create_dir(external.0.join("bin")).unwrap();
@@ -189,12 +213,27 @@ fn merge_asks_where_source_target_and_trash_really_stand() {
     let before = (files(&v.0), files(&external.0));
     let mut app = reopen(&v.0);
     // (source, target): the source outside; the target outside; both inside, the trash outside
-    for (source, target) in [("Linked/Far.md", "T.md"), ("S.md", "Linked/Far.md"), ("S.md", "T.md")] {
-        assert!(app.core.vault.note(Path::new(source)).is_some() && app.core.vault.note(Path::new(target)).is_some(), "{source} -> {target}");
+    for (source, target) in [
+        ("Linked/Far.md", "T.md"),
+        ("S.md", "Linked/Far.md"),
+        ("S.md", "T.md"),
+    ] {
+        assert!(
+            app.core.vault.note(Path::new(source)).is_some()
+                && app.core.vault.note(Path::new(target)).is_some(),
+            "{source} -> {target}"
+        );
         app.open(source.into(), false);
         app.merge_into(target.into());
-        assert!(app.error.take().is_some(), "{source} -> {target} was not declined");
-        assert_eq!((files(&v.0), files(&external.0)), before, "{source} -> {target}");
+        assert!(
+            app.error.take().is_some(),
+            "{source} -> {target} was not declined"
+        );
+        assert_eq!(
+            (files(&v.0), files(&external.0)),
+            before,
+            "{source} -> {target}"
+        );
     }
     // a trash folder that is a link to a folder of the vault is in the vault
     fs::remove_file(v.0.join(".trash")).unwrap();

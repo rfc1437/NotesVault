@@ -90,7 +90,12 @@ pub enum Effect {
     /// to be pulled: `commits` of them on the branch `upstream` (`origin/main`), which
     /// change `files` files of the vault, `clashes` of them changed here too. A frontend
     /// says so in a notice that offers to pull (`Command::GitPull`) and to show the changes.
-    GitIncoming { commits: usize, files: usize, clashes: usize, upstream: String },
+    GitIncoming {
+        commits: usize,
+        files: usize,
+        clashes: usize,
+        upstream: String,
+    },
     /// The vault was read again (`Vault::refresh`): what is shown of notes and files that
     /// are gone goes (their tabs, unless an edit of them waits; what is folded in them, their
     /// editors, what a base holds of them), and a block being edited follows its note. Told
@@ -220,7 +225,13 @@ struct Over<'a> {
 
 /// `msg` with “{}” for the file, and the system's reason.
 fn failed(msg: &str, rel: &Path, why: impl std::fmt::Display) -> Effect {
-    Effect::Error { msg: format!("{} ({why})", crate::i18n::tr(msg).replace("{}", &rel_str(rel))), file: None }
+    Effect::Error {
+        msg: format!(
+            "{} ({why})",
+            crate::i18n::tr(msg).replace("{}", &rel_str(rel))
+        ),
+        file: None,
+    }
 }
 
 /// Put `text` in the place of the file at `at` (a link: of the file it leads to), which must
@@ -243,11 +254,18 @@ pub(super) enum Published {
     Failed(String),
 }
 
-pub(super) fn publish(at: &Path, text: &str, expect: Option<&dyn Fn(&str) -> bool>, must_exist: bool) -> Published {
+pub(super) fn publish(
+    at: &Path,
+    text: &str,
+    expect: Option<&dyn Fn(&str) -> bool>,
+    must_exist: bool,
+) -> Published {
     use std::io::ErrorKind::{AlreadyExists, InvalidData, NotFound};
     #[cfg(any(test, feature = "test-hooks"))]
     if crate::test_hooks::DENY_SAVE.get() {
-        return Published::Failed(std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string());
+        return Published::Failed(
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string(),
+        );
     }
     match read_text(at) {
         Err(e) if e.kind() == NotFound && must_exist => return Published::Changed,
@@ -358,7 +376,9 @@ impl Vault {
     /// The file at `rel` has an edit that is not on disk yet; a save that was due already
     /// stays due.
     pub fn keep_pending(&mut self, rel: &Path) {
-        self.dirty.entry(rel.to_path_buf()).or_insert_with(Instant::now);
+        self.dirty
+            .entry(rel.to_path_buf())
+            .or_insert_with(Instant::now);
     }
 
     /// The open canvas or base at `rel` was changed just now: saved like any edit.
@@ -368,7 +388,12 @@ impl Vault {
 
     /// An edit not held back by a conflict is old enough at `now` to be saved (`flush`).
     pub fn save_due(&self, now: Instant) -> bool {
-        self.dirty.iter().filter(|(r, _)| !self.conflicts.contains(r)).map(|(_, t)| now.saturating_duration_since(*t)).max().is_some_and(|t| t > AUTOSAVE)
+        self.dirty
+            .iter()
+            .filter(|(r, _)| !self.conflicts.contains(r))
+            .map(|(_, t)| now.saturating_duration_since(*t))
+            .max()
+            .is_some_and(|t| t > AUTOSAVE)
     }
 
     /// An edit not held back by a conflict waits to be saved: look again after `AUTOSAVE`.
@@ -379,7 +404,12 @@ impl Vault {
     /// The files a flush saves, in the order it saves them: the pending edits but those
     /// held back by a conflict that waits for an answer.
     pub fn pending_saves(&self) -> Vec<PathBuf> {
-        let mut rels: Vec<PathBuf> = self.dirty.keys().filter(|r| !self.conflicts.contains(r)).cloned().collect();
+        let mut rels: Vec<PathBuf> = self
+            .dirty
+            .keys()
+            .filter(|r| !self.conflicts.contains(r))
+            .cloned()
+            .collect();
         rels.sort(); // a fixed order: the message of the last failure stays the same one
         rels
     }
@@ -391,7 +421,11 @@ impl Vault {
             return Some(n.file_text().into_owned());
         }
         // a canvas or base keeps the line ends of its file as well (JSON and YAML read either)
-        let eol = self.known.get(rel).and_then(|k| line_ending(k)).unwrap_or_default();
+        let eol = self
+            .known
+            .get(rel)
+            .and_then(|k| line_ending(k))
+            .unwrap_or_default();
         docs.text(rel).map(|t| unify(&t, eol).into_owned())
     }
 
@@ -404,14 +438,29 @@ impl Vault {
         (saved, fx)
     }
 
-    fn save_into(&mut self, rel: &Path, guard: bool, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> bool {
+    fn save_into(
+        &mut self,
+        rel: &Path,
+        guard: bool,
+        docs: &mut dyn Docs,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
         let Some(t) = self.pending_text(rel, &*docs) else {
             self.dirty.remove(rel); // nothing is held of it any more
             return true;
         };
         // (an edit a command made takes the place of its file only: `by_command`)
         let only_over = guard && self.replacing.contains(rel);
-        if self.write(rel, &t, Over { guard, must_exist: only_over, ..Over::default() }, fx) {
+        if self.write(
+            rel,
+            &t,
+            Over {
+                guard,
+                must_exist: only_over,
+                ..Over::default()
+            },
+            fx,
+        ) {
             self.dirty.remove(rel);
             self.replacing.remove(rel);
             if self.note(rel).is_some() {
@@ -431,7 +480,8 @@ impl Vault {
             fx.push(Effect::Rescan);
             false
         } else {
-            self.dirty.insert(rel.to_path_buf(), Instant::now() + Duration::from_secs(5));
+            self.dirty
+                .insert(rel.to_path_buf(), Instant::now() + Duration::from_secs(5));
             false
         }
     }
@@ -468,7 +518,12 @@ impl Vault {
         // a canvas held only for such an edit goes with it; one that still waits (a failed
         // save, a conflict without an answer) stays
         if !self.held.is_empty() {
-            let done: Vec<PathBuf> = self.held.iter().filter(|rel| !self.dirty.contains_key(*rel)).cloned().collect();
+            let done: Vec<PathBuf> = self
+                .held
+                .iter()
+                .filter(|rel| !self.dirty.contains_key(*rel))
+                .cloned()
+                .collect();
             for rel in done {
                 self.held.remove(&rel);
                 self.known.remove(&rel);
@@ -508,23 +563,45 @@ impl Vault {
     /// decided that this text replaces what is there. See `publish` for how.
     pub fn write_checked(&mut self, rel: &Path, text: &str, guard: bool) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
-        let written = self.write(rel, text, Over { guard, ..Over::default() }, &mut fx);
+        let written = self.write(
+            rel,
+            text,
+            Over {
+                guard,
+                ..Over::default()
+            },
+            &mut fx,
+        );
         (written, fx)
     }
 
     /// `write_checked`, over what stands at the file as `over` says (`publish`).
     fn write(&mut self, rel: &Path, text: &str, over: Over<'_>, fx: &mut Vec<Effect>) -> bool {
-        let Over { guard, base, unread, must_exist } = over;
+        let Over {
+            guard,
+            base,
+            unread,
+            must_exist,
+        } = over;
         let Some(v) = self.dir() else { return false };
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(hook) = crate::test_hooks::BEFORE_VAULT_WRITE.get() {
             hook(&v.join(rel));
         }
         let published = if !unread && self.unreadable.iter().any(|p| p == rel) {
-            Published::Failed(crate::i18n::tr("it could not be read, so it is left untouched").to_string())
+            Published::Failed(
+                crate::i18n::tr("it could not be read, so it is left untouched").to_string(),
+            )
         } else {
-            let ours = |disk: &str| disk == text || base.map_or_else(|| self.is_ours(rel, disk), |base| disk == base);
-            publish(&v.join(rel), text, guard.then_some(&ours as &dyn Fn(&str) -> bool), must_exist)
+            let ours = |disk: &str| {
+                disk == text || base.map_or_else(|| self.is_ours(rel, disk), |base| disk == base)
+            };
+            publish(
+                &v.join(rel),
+                text,
+                guard.then_some(&ours as &dyn Fn(&str) -> bool),
+                must_exist,
+            )
         };
         let tr = crate::i18n::tr;
         match published {
@@ -538,14 +615,25 @@ impl Vault {
                 if held {
                     self.conflict(rel, fx);
                 } else {
-                    let msg = tr(if there { "“{}” was changed by another program" } else { "“{}” was moved away or deleted by another program, so it was not written" }).replace("{}", &rel_str(rel));
+                    let msg = tr(if there {
+                        "“{}” was changed by another program"
+                    } else {
+                        "“{}” was moved away or deleted by another program, so it was not written"
+                    })
+                    .replace("{}", &rel_str(rel));
                     fx.push(Effect::Error { msg, file: None });
                 }
                 return false;
             }
             Published::Failed(e) => {
-                let msg = tr("“{}” could not be saved. The changes are kept here and saving is tried again.").replace("{}", &rel_str(rel));
-                fx.push(Effect::Error { msg: format!("{msg} ({e})"), file: Some(rel.to_path_buf()) });
+                let msg = tr(
+                    "“{}” could not be saved. The changes are kept here and saving is tried again.",
+                )
+                .replace("{}", &rel_str(rel));
+                fx.push(Effect::Error {
+                    msg: format!("{msg} ({e})"),
+                    file: Some(rel.to_path_buf()),
+                });
                 return false;
             }
         }
@@ -554,7 +642,8 @@ impl Vault {
         if let Some(k) = self.known.get_mut(rel) {
             *k = text.to_string();
         }
-        self.written.insert(rel.to_path_buf(), (text.to_string(), saved_now()));
+        self.written
+            .insert(rel.to_path_buf(), (text.to_string(), saved_now()));
         if self.note(rel).is_some() {
             // the file has another size and time now: the row Bases made of this note before
             // the write (the edit came first, the autosave later) is read anew
@@ -575,7 +664,15 @@ impl Vault {
     /// told why), the edit made here, and its conflict, are as they were.
     pub fn restore(&mut self, rel: &Path, text: &str, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
-        if !self.write(rel, text, Over { unread: true, ..Over::default() }, &mut fx) {
+        if !self.write(
+            rel,
+            text,
+            Over {
+                unread: true,
+                ..Over::default()
+            },
+            &mut fx,
+        ) {
             return (false, fx);
         }
         self.replaced(rel, text, docs, &mut fx);
@@ -593,7 +690,13 @@ impl Vault {
     /// and for a file that waits for an answer already or could not be read, nothing is
     /// written and nothing held here is changed: the caller is told why (an `Effect::Error`
     /// without a file) and works the change out anew.
-    pub fn replace(&mut self, rel: &Path, text: &str, base: &str, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+    pub fn replace(
+        &mut self,
+        rel: &Path,
+        text: &str,
+        base: &str,
+        docs: &mut dyn Docs,
+    ) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
         let before = self.known.get(rel).cloned();
         if self.changed_on_disk(rel, docs, &mut fx) {
@@ -602,19 +705,36 @@ impl Vault {
         let tr = crate::i18n::tr;
         let name = rel_str(rel);
         let stale = if self.conflicts.iter().any(|c| c == rel) {
-            Some(tr("“{}” was changed by another program and here at once: it waits for an answer, and is not written before."))
+            Some(tr(
+                "“{}” was changed by another program and here at once: it waits for an answer, and is not written before.",
+            ))
         } else if self.known.get(rel) != before.as_ref() || fx.contains(&Effect::Rescan) {
-            Some(tr("“{}” was changed by another program meanwhile, so it was not written."))
+            Some(tr(
+                "“{}” was changed by another program meanwhile, so it was not written.",
+            ))
         } else {
             None
         };
         if let Some(why) = stale {
-            fx.push(Effect::Error { msg: why.replace("{}", &name), file: None });
+            fx.push(Effect::Error {
+                msg: why.replace("{}", &name),
+                file: None,
+            });
             return (false, fx);
         }
         // (and it takes the place of a file only: one that is gone by the time it is written
         // was moved away, and is not made anew where it was)
-        if !self.write(rel, text, Over { guard: true, base: before.is_none().then_some(base), must_exist: true, ..Over::default() }, &mut fx) {
+        if !self.write(
+            rel,
+            text,
+            Over {
+                guard: true,
+                base: before.is_none().then_some(base),
+                must_exist: true,
+                ..Over::default()
+            },
+            &mut fx,
+        ) {
             if self.dir().is_some_and(|v| !v.join(rel).is_file()) {
                 fx.push(Effect::Rescan);
             }
@@ -651,13 +771,17 @@ impl Vault {
     pub(super) fn spares_taken(&self, rel: &Path, label: &str) -> Vec<PathBuf> {
         let (base, ext) = spare_name(rel, label);
         let v = self.dir().unwrap_or_default();
-        numbered(rel.parent().unwrap_or(Path::new("")), &base, &ext).take_while(|p| fs::symlink_metadata(v.join(p)).is_ok()).collect()
+        numbered(rel.parent().unwrap_or(Path::new("")), &base, &ext)
+            .take_while(|p| fs::symlink_metadata(v.join(p)).is_ok())
+            .collect()
     }
 
     /// A name in `folder` that nothing stands at: "base.ext", else "base 1.ext", and so on.
     pub fn unique(&self, folder: &Path, base: &str, ext: &str) -> PathBuf {
         let v = self.dir().unwrap_or_default();
-        numbered(folder, base, ext).find(|p| fs::symlink_metadata(v.join(p)).is_err()).unwrap()
+        numbered(folder, base, ext)
+            .find(|p| fs::symlink_metadata(v.join(p)).is_err())
+            .unwrap()
     }
 
     /// Text of a canvas or base being opened. One that cannot be read is marked, so nothing overwrites it.
@@ -694,7 +818,9 @@ impl Vault {
         // (the folder that is watched; a report that names a file by the path the vault is
         // shown as is of the vault as well)
         let (folder, named) = (self.dir(), self.root.clone());
-        let (Some(w), Some(v), Some(named)) = (&mut self.watch, folder, named) else { return fx };
+        let (Some(w), Some(v), Some(named)) = (&mut self.watch, folder, named) else {
+            return fx;
+        };
         let changes = w.take(&v, &named);
         self.stirred += u64::from(w.take_stirred());
         let Changes::Settled { due, waiting } = changes else {
@@ -703,7 +829,12 @@ impl Vault {
             // length its file has: what was missed may be a file put in its place with both.
             // A file saved here a moment ago is asked first, as if its own report had come:
             // another version of it is a conflict, here as there, and not taken silently.
-            let just_saved: Vec<PathBuf> = self.written.iter().filter(|(_, (_, at))| saved_for(*at) < JUST_SAVED).map(|(rel, _)| rel.clone()).collect();
+            let just_saved: Vec<PathBuf> = self
+                .written
+                .iter()
+                .filter(|(_, (_, at))| saved_for(*at) < JUST_SAVED)
+                .map(|(rel, _)| rel.clone())
+                .collect();
             for rel in just_saved {
                 self.changed_on_disk(&rel, docs, &mut fx);
             }
@@ -756,11 +887,18 @@ impl Vault {
             };
             self.unreadable.retain(|p| p != rel);
             let Some(n) = self.note(rel) else { return true };
-            if *n.file_text() == text || self.written.get(rel).is_some_and(|(w, _)| *w == text) || self.seen.get(rel) == Some(&text) {
+            if *n.file_text() == text
+                || self.written.get(rel).is_some_and(|(w, _)| *w == text)
+                || self.seen.get(rel) == Some(&text)
+            {
                 self.edited(rel); // the row Bases has of it: its time may be another one
                 return false; // our own write, or only the metadata changed: also under a pending edit
             }
-            let editing_here = self.dirty.contains_key(rel) || self.written.get(rel).is_some_and(|(_, t)| saved_for(*t) < JUST_SAVED);
+            let editing_here = self.dirty.contains_key(rel)
+                || self
+                    .written
+                    .get(rel)
+                    .is_some_and(|(_, t)| saved_for(*t) < JUST_SAVED);
             if editing_here {
                 self.conflict(rel, fx);
             } else {
@@ -806,7 +944,9 @@ impl Vault {
     pub fn lost(&self, rel: &Path) -> bool {
         let Some(v) = self.folder() else { return false };
         let abs = v.join(rel);
-        !self.dirty.contains_key(rel) && !self.blind.iter().any(|b| rel.starts_with(b)) && !abs.is_file()
+        !self.dirty.contains_key(rel)
+            && !self.blind.iter().any(|b| rel.starts_with(b))
+            && !abs.is_file()
     }
 
     /// Drop what is held of the open canvases and bases at `rel` or inside it.
@@ -838,7 +978,9 @@ impl Vault {
     /// last wrote to it: no other program changed it since. (So it is when nothing was seen
     /// of the file yet: there is nothing to compare.)
     fn is_ours(&self, rel: &Path, disk: &str) -> bool {
-        let Some(seen) = self.known.get(rel).or_else(|| self.seen.get(rel)) else { return true };
+        let Some(seen) = self.known.get(rel).or_else(|| self.seen.get(rel)) else {
+            return true;
+        };
         disk == seen || self.written.get(rel).is_some_and(|(w, _)| w == disk)
     }
 
@@ -852,7 +994,9 @@ impl Vault {
     }
 
     fn conflict(&mut self, rel: &Path, fx: &mut Vec<Effect>) {
-        self.dirty.entry(rel.to_path_buf()).or_insert_with(Instant::now);
+        self.dirty
+            .entry(rel.to_path_buf())
+            .or_insert_with(Instant::now);
         if !self.conflicts.iter().any(|c| c == rel) {
             self.conflicts.push(rel.to_path_buf());
             fx.push(Effect::Conflict(rel.to_path_buf()));
@@ -880,10 +1024,17 @@ impl Vault {
             }
             self.unreadable.retain(|p| p != rel);
         }
-        if self.known.get(rel) == Some(&text) || self.written.get(rel).is_some_and(|(w, _)| *w == text) {
+        if self.known.get(rel) == Some(&text)
+            || self.written.get(rel).is_some_and(|(w, _)| *w == text)
+        {
             return; // our own write, or only the metadata changed
         }
-        let editing_here = self.dirty.contains_key(rel) || docs.unsaved(rel) || self.written.get(rel).is_some_and(|(_, t)| t.elapsed() < JUST_SAVED);
+        let editing_here = self.dirty.contains_key(rel)
+            || docs.unsaved(rel)
+            || self
+                .written
+                .get(rel)
+                .is_some_and(|(_, t)| t.elapsed() < JUST_SAVED);
         if editing_here {
             self.conflict(rel, fx);
         } else {
@@ -917,7 +1068,12 @@ impl Vault {
     /// The user's answer for one conflict: take the version on disk (`reload`), or write the
     /// one here over it. The others keep waiting for theirs. (A frontend hands over what its
     /// open document holds before keeping its version: see `Docs`.)
-    pub fn answer_conflict(&mut self, rel: &Path, reload: bool, docs: &mut dyn Docs) -> Vec<Effect> {
+    pub fn answer_conflict(
+        &mut self,
+        rel: &Path,
+        reload: bool,
+        docs: &mut dyn Docs,
+    ) -> Vec<Effect> {
         let mut fx = vec![];
         self.conflicts.retain(|c| c != rel);
         if reload {
@@ -937,7 +1093,9 @@ impl Vault {
     }
 
     fn keep_mine_into(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
-        self.dirty.entry(rel.to_path_buf()).or_insert_with(Instant::now);
+        self.dirty
+            .entry(rel.to_path_buf())
+            .or_insert_with(Instant::now);
         self.save_into(rel, false, docs, fx);
     }
 
@@ -958,7 +1116,11 @@ impl Vault {
             Ok(text) => self.reload_doc(rel, text, docs, fx),
             Err(e) => {
                 // nothing to take: the version here stays, held back, and the question stays open
-                fx.push(failed("“{}” could not be read, so nothing was changed.", rel, e));
+                fx.push(failed(
+                    "“{}” could not be read, so nothing was changed.",
+                    rel,
+                    e,
+                ));
                 self.conflict(rel, fx);
             }
         }
@@ -1010,7 +1172,10 @@ impl Vault {
 /// that is long already is shortened for it, so that the label still fits what a file
 /// system takes as a name.
 fn spare_name(rel: &Path, label: &str) -> (String, String) {
-    let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let ext = rel
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
     let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
     // 255 bytes for a name, with room for the number `unique` may add
     let room = 255usize.saturating_sub(ext.len() + label.len() + " ()".len() + " 9999".len());
@@ -1022,6 +1187,16 @@ fn spare_name(rel: &Path, label: &str) -> (String, String) {
 }
 
 /// "base.ext", "base 1.ext", "base 2.ext" and so on in `folder` (`Vault::unique`).
-fn numbered<'a>(folder: &'a Path, base: &'a str, ext: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
-    (0..).map(move |i| folder.join(if i == 0 { format!("{base}{ext}") } else { format!("{base} {i}{ext}") }))
+fn numbered<'a>(
+    folder: &'a Path,
+    base: &'a str,
+    ext: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    (0..).map(move |i| {
+        folder.join(if i == 0 {
+            format!("{base}{ext}")
+        } else {
+            format!("{base} {i}{ext}")
+        })
+    })
 }

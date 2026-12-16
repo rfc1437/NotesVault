@@ -14,14 +14,20 @@ fn note(rel: &str) -> Tab {
 
 /// The files and folders at the top of the vault.
 fn top(d: &Dir) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(d.vault()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut v: Vec<String> = fs::read_dir(d.vault())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
     v.sort();
     v
 }
 
 /// `file` shown again, and the link `i` of its page moved to with `n`.
 fn move_to(app: &mut App, file: &str, i: usize) -> Target {
-    app.run(Command::Open { rel: file.into(), new_tab: false });
+    app.run(Command::Open {
+        rel: file.into(),
+        new_tab: false,
+    });
     for _ in 0..40 {
         if app.view().link == Some(i) {
             break;
@@ -36,7 +42,8 @@ fn move_to(app: &mut App, file: &str, i: usize) -> Target {
 fn row_of(app: &App, text: &str, line: &str) -> usize {
     let page = app.page().unwrap();
     let at = text.split('\n').position(|l| l == line).expect("the line");
-    page.row_of(at).min(page.lines.len().saturating_sub(app.main_size().1))
+    page.row_of(at)
+        .min(page.lines.len().saturating_sub(app.main_size().1))
 }
 
 /// A file card that names a path outside the vault opens nothing: the canvas stays, the
@@ -44,14 +51,34 @@ fn row_of(app: &App, text: &str, line: &str) -> usize {
 #[test]
 fn a_file_card_opens_nothing_outside_the_vault() {
     let cards = r#"{"nodes":[{"id":"f","type":"file","x":0,"y":0,"width":200,"height":100,"file":"../Outside.md"}],"edges":[]}"#;
-    let (d, mut app) = app("card-outside", &[("Welcome.md", "w"), ("Board.canvas", cards)], 100, 30);
+    let (d, mut app) = app(
+        "card-outside",
+        &[("Welcome.md", "w"), ("Board.canvas", cards)],
+        100,
+        30,
+    );
     fs::write(d.0.join("Outside.md"), "outside").unwrap();
-    assert_eq!(move_to(&mut app, "Board.canvas", 0), Target::Open(PathBuf::from("../Outside.md")));
+    assert_eq!(
+        move_to(&mut app, "Board.canvas", 0),
+        Target::Open(PathBuf::from("../Outside.md"))
+    );
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), Tab::Canvas("Board.canvas".into()));
     let msg = app.msg.clone().expect("said");
-    assert!(msg.error && msg.text.contains("../Outside.md") && msg.text.contains("not a file in the vault"), "{}", msg.text);
-    assert!(app.core.ws.tabs.iter().all(|t| t.tab.file().is_none_or(|f| !f.ends_with("Outside.md"))));
+    assert!(
+        msg.error
+            && msg.text.contains("../Outside.md")
+            && msg.text.contains("not a file in the vault"),
+        "{}",
+        msg.text
+    );
+    assert!(
+        app.core
+            .ws
+            .tabs
+            .iter()
+            .all(|t| t.tab.file().is_none_or(|f| !f.ends_with("Outside.md")))
+    );
     assert!(!screen(&app).contains("outside"), "{}", screen(&app));
 }
 
@@ -72,7 +99,11 @@ const CARDS: &str = r##"{"nodes":[
 /// `a_file_card_opens_nothing_outside_the_vault`). In its tab and embedded in a note.
 #[test]
 fn a_file_card_opens_the_file_at_its_very_path() {
-    let plan = format!("# Plan\n\n{}## Steps\n\nthe steps\n{}", "filler\n".repeat(40), "filler\n".repeat(40));
+    let plan = format!(
+        "# Plan\n\n{}## Steps\n\nthe steps\n{}",
+        "filler\n".repeat(40),
+        "filler\n".repeat(40)
+    );
     let files = [
         ("Welcome.md", "![[Board.canvas]]\n"),
         ("Road#map.md", "the map"),
@@ -88,25 +119,58 @@ fn a_file_card_opens_the_file_at_its_very_path() {
     app.left = false;
     let before = top(&d);
     let open = |f: &str| Target::Open(PathBuf::from(f));
-    app.run(Command::Open { rel: "Board.canvas".into(), new_tab: false });
-    let targets: Vec<Target> = app.page().unwrap().links.iter().map(|l| l.target.clone()).collect();
-    assert_eq!(targets, [open("Road#map.md"), Target::Section { rel: "Sub/Plan.md".into(), frag: "Steps".into() }, open("Alias.md"), open("Pic.png"), open("data.zip"), open("../Outside.md"), open("Plan.md")]);
+    app.run(Command::Open {
+        rel: "Board.canvas".into(),
+        new_tab: false,
+    });
+    let targets: Vec<Target> = app
+        .page()
+        .unwrap()
+        .links
+        .iter()
+        .map(|l| l.target.clone())
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            open("Road#map.md"),
+            Target::Section {
+                rel: "Sub/Plan.md".into(),
+                frag: "Steps".into()
+            },
+            open("Alias.md"),
+            open("Pic.png"),
+            open("data.zip"),
+            open("../Outside.md"),
+            open("Plan.md")
+        ]
+    );
     let s = screen(&app);
-    assert!(s.contains("▤ Road#map.md") && s.contains("▤ Sub/Plan.md#Steps"), "{s}");
+    assert!(
+        s.contains("▤ Road#map.md") && s.contains("▤ Sub/Plan.md#Steps"),
+        "{s}"
+    );
 
     // a `#` in the name of the file
     move_to(&mut app, "Board.canvas", 0);
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), note("Road#map.md"));
     assert!(screen(&app).contains("the map"));
-    assert!(app.core.vault.note(Path::new("Road.md")).is_none() && !d.vault().join("Road.md").exists(), "no note was made");
+    assert!(
+        app.core.vault.note(Path::new("Road.md")).is_none() && !d.vault().join("Road.md").exists(),
+        "no note was made"
+    );
 
     // the file in the folder (not the one of its name at the top), at the heading
     move_to(&mut app, "Board.canvas", 1);
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), note("Sub/Plan.md"));
     let row = row_of(&app, &plan, "## Steps");
-    assert!(row > 30 && app.view().scroll == row, "{} {row}", app.view().scroll);
+    assert!(
+        row > 30 && app.view().scroll == row,
+        "{} {row}",
+        app.view().scroll
+    );
     assert!(screen(&app).contains("the steps"));
     move_to(&mut app, "Board.canvas", 6);
     typ(&mut app, "<Enter>");
@@ -129,22 +193,40 @@ fn a_file_card_opens_the_file_at_its_very_path() {
     assert_eq!(app.core.ws.tab(), Tab::File("data.zip".into()));
     assert!(app.msg.as_ref().is_none_or(|m| !m.error), "{:?}", app.msg);
     let s = screen(&app);
-    assert!(s.contains("data.zip") && s.contains("The terminal cannot show this yet."), "{s}");
+    assert!(
+        s.contains("data.zip") && s.contains("The terminal cannot show this yet."),
+        "{s}"
+    );
 
     // nothing outside the vault
     move_to(&mut app, "Board.canvas", 5);
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), Tab::Canvas("Board.canvas".into()));
     let msg = app.msg.clone().expect("said");
-    assert!(msg.error && msg.text.contains("../Outside.md") && msg.text.contains("not a file in the vault"), "{}", msg.text);
-    assert!(app.core.ws.tabs.iter().all(|t| t.tab.file().is_none_or(|f| !f.ends_with("Outside.md"))));
+    assert!(
+        msg.error
+            && msg.text.contains("../Outside.md")
+            && msg.text.contains("not a file in the vault"),
+        "{}",
+        msg.text
+    );
+    assert!(
+        app.core
+            .ws
+            .tabs
+            .iter()
+            .all(|t| t.tab.file().is_none_or(|f| !f.ends_with("Outside.md")))
+    );
 
     // the same card of the canvas embedded in a note (its first link is the canvas)
     assert_eq!(move_to(&mut app, "Welcome.md", 1), open("Road#map.md"));
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), note("Road#map.md"));
     assert_eq!(top(&d), before, "no file was made or removed");
-    assert_eq!(fs::read_to_string(d.vault().join("Road#map.md")).unwrap(), "the map");
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Road#map.md")).unwrap(),
+        "the map"
+    );
 }
 
 /// A link to a section of "this note" (`[[#Heading]]`, `[[#^block]]`) in a note embedded in
@@ -154,51 +236,89 @@ fn a_file_card_opens_the_file_at_its_very_path() {
 #[test]
 fn a_link_to_a_section_of_an_embedded_note_leads_into_that_note() {
     let filler = "filler\n".repeat(40);
-    let inner = format!("See [[#Details]] and [[#^blk]].\n\n{filler}# Details\n\nthe inner details\n\n{filler}a block of it ^blk\n\n{filler}");
+    let inner = format!(
+        "See [[#Details]] and [[#^blk]].\n\n{filler}# Details\n\nthe inner details\n\n{filler}a block of it ^blk\n\n{filler}"
+    );
     let map = format!("To the [[#Legend]].\n\n{filler}## Legend\n\nthe legend\n\n{filler}");
-    let welcome = format!("# Details\n\nthe outer details\n\n![[Sub/Inner]]\n\n![[/Road%23map.md]]\n\n![[Board.canvas]]\n\n{filler}# Legend\n\nouter legend\n");
+    let welcome = format!(
+        "# Details\n\nthe outer details\n\n![[Sub/Inner]]\n\n![[/Road%23map.md]]\n\n![[Board.canvas]]\n\n{filler}# Legend\n\nouter legend\n"
+    );
     let board = r##"{"nodes":[{"id":"t","type":"text","x":0,"y":0,"width":200,"height":100,"text":"card [[#Details]]"}],"edges":[]}"##;
-    let files = [("Welcome.md", welcome.as_str()), ("Inner.md", "# Details\n\nthe wrong note\n"), ("Sub/Inner.md", inner.as_str()), ("Road#map.md", map.as_str()), ("Board.canvas", board)];
+    let files = [
+        ("Welcome.md", welcome.as_str()),
+        ("Inner.md", "# Details\n\nthe wrong note\n"),
+        ("Sub/Inner.md", inner.as_str()),
+        ("Road#map.md", map.as_str()),
+        ("Board.canvas", board),
+    ];
     let (d, mut app) = app("embed-section", &files, 100, 20);
     app.left = false;
     let before = top(&d);
-    let section = |rel: &str, frag: &str| Target::Section { rel: rel.into(), frag: frag.into() };
+    let section = |rel: &str, frag: &str| Target::Section {
+        rel: rel.into(),
+        frag: frag.into(),
+    };
     let wiki = |t: &str| Target::Wiki(t.to_string());
-    let targets: Vec<Target> = app.page().unwrap().links.iter().map(|l| l.target.clone()).collect();
-    assert_eq!(targets, [
-        wiki("Sub/Inner"),
-        section("Sub/Inner.md", "Details"),
-        section("Sub/Inner.md", "^blk"),
-        wiki("/Road%23map.md"),
-        section("Road#map.md", "Legend"),
-        wiki("Board.canvas"),
-        section("Board.canvas", "Details"),
-    ]);
+    let targets: Vec<Target> = app
+        .page()
+        .unwrap()
+        .links
+        .iter()
+        .map(|l| l.target.clone())
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            wiki("Sub/Inner"),
+            section("Sub/Inner.md", "Details"),
+            section("Sub/Inner.md", "^blk"),
+            wiki("/Road%23map.md"),
+            section("Road#map.md", "Legend"),
+            wiki("Board.canvas"),
+            section("Board.canvas", "Details"),
+        ]
+    );
 
     // the heading of the note embedded: that note, at its heading
     move_to(&mut app, "Welcome.md", 1);
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), note("Sub/Inner.md"));
     let row = row_of(&app, &inner, "# Details");
-    assert!(row > 30 && app.view().scroll == row, "{} {row}", app.view().scroll);
+    assert!(
+        row > 30 && app.view().scroll == row,
+        "{} {row}",
+        app.view().scroll
+    );
     assert!(screen(&app).contains("the inner details"));
     // its block
     move_to(&mut app, "Welcome.md", 2);
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), note("Sub/Inner.md"));
     let row = row_of(&app, &inner, "a block of it ^blk");
-    assert!(row > 70 && app.view().scroll == row, "{} {row}", app.view().scroll);
+    assert!(
+        row > 70 && app.view().scroll == row,
+        "{} {row}",
+        app.view().scroll
+    );
     // a `#` in the name of the note embedded
     move_to(&mut app, "Welcome.md", 4);
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), note("Road#map.md"));
     let row = row_of(&app, &map, "## Legend");
-    assert!(row > 30 && app.view().scroll == row, "{} {row}", app.view().scroll);
+    assert!(
+        row > 30 && app.view().scroll == row,
+        "{} {row}",
+        app.view().scroll
+    );
     // in the card of a canvas embedded: the canvas (it has no headings)
     move_to(&mut app, "Welcome.md", 6);
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), Tab::Canvas("Board.canvas".into()));
-    assert_eq!(app.page().unwrap().links[0].target, wiki("#Details"), "in its own tab the canvas is the file shown");
+    assert_eq!(
+        app.page().unwrap().links[0].target,
+        wiki("#Details"),
+        "in its own tab the canvas is the file shown"
+    );
 
     // in the tab of the note itself the link is the note's own, as before
     assert_eq!(move_to(&mut app, "Sub/Inner.md", 0), wiki("#Details"));
@@ -215,14 +335,21 @@ fn marked(app: &App, h: &Hit) -> String {
     h.parts
         .iter()
         .map(|&(row, a, b)| {
-            let text: String = page.lines[row].spans.iter().map(|s| s.content.as_ref()).collect();
+            let text: String = page.lines[row]
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
             text[a..b].to_string()
         })
         .collect()
 }
 
 fn squeezed(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase()
 }
 
 const WRAPS: &str = "# A heading long enough to be wrapped where the place is narrow, alpha beta in it
@@ -260,8 +387,14 @@ beta
 /// lines of the note or two cells.
 #[test]
 fn the_find_counts_a_match_once_however_the_rows_are_wrapped() {
-    let inner = "The note embedded has a line long enough to be wrapped behind its bar: alpha beta.\n";
-    let (_d, mut app) = app("find-wrap", &[("Welcome.md", WRAPS), ("Inner.md", inner)], 120, 40);
+    let inner =
+        "The note embedded has a line long enough to be wrapped behind its bar: alpha beta.\n";
+    let (_d, mut app) = app(
+        "find-wrap",
+        &[("Welcome.md", WRAPS), ("Inner.md", inner)],
+        120,
+        40,
+    );
     app.left = false;
     typ(&mut app, "/alpha beta");
     let mut split = 0;
@@ -272,12 +405,25 @@ fn the_find_counts_a_match_once_however_the_rows_are_wrapped() {
         let width = app.main_size().0;
         // the heading, the paragraph, the two items, the quote, the three of the marked up
         // line, the cell, the code, the note embedded
-        assert_eq!(hits.len(), 11, "{w} ({width}): {:?}\n{}", hits.iter().map(|h| marked(&app, h)).collect::<Vec<_>>(), screen(&app));
+        assert_eq!(
+            hits.len(),
+            11,
+            "{w} ({width}): {:?}\n{}",
+            hits.iter().map(|h| marked(&app, h)).collect::<Vec<_>>(),
+            screen(&app)
+        );
         for h in &hits {
             assert_eq!(squeezed(&marked(&app, h)), "alphabeta", "{w}: {h:?}");
-            assert!(h.parts.windows(2).all(|p| p[0].0 < p[1].0) && h.row == h.parts[0].0, "{h:?}");
+            assert!(
+                h.parts.windows(2).all(|p| p[0].0 < p[1].0) && h.row == h.parts[0].0,
+                "{h:?}"
+            );
         }
-        assert!(hits.windows(2).all(|p| (p[0].row, p[0].col) < (p[1].row, p[1].col)), "in the order of the rows");
+        assert!(
+            hits.windows(2)
+                .all(|p| (p[0].row, p[0].col) < (p[1].row, p[1].col)),
+            "in the order of the rows"
+        );
         split += hits.iter().filter(|h| h.parts.len() > 1).count();
         widths.push(width);
     }
@@ -291,19 +437,36 @@ fn the_find_counts_a_match_once_however_the_rows_are_wrapped() {
         app.size = (w, 40);
         let hits = app.find_hits();
         assert_eq!(hits.len(), 2, "{w}");
-        assert!(hits.iter().all(|h| squeezed(&marked(&app, h)) == "älphaβeta"), "{w}: {hits:?}");
+        assert!(
+            hits.iter()
+                .all(|h| squeezed(&marked(&app, h)) == "älphaβeta"),
+            "{w}: {hits:?}"
+        );
     }
     typ(&mut app, "<C-u>日本語 wörter");
     for w in (24..=150).rev() {
         app.size = (w, 40);
         let hits = app.find_hits();
-        assert_eq!(hits.iter().map(|h| squeezed(&marked(&app, h))).collect::<Vec<_>>(), ["日本語wörter"], "{w}");
+        assert_eq!(
+            hits.iter()
+                .map(|h| squeezed(&marked(&app, h)))
+                .collect::<Vec<_>>(),
+            ["日本語wörter"],
+            "{w}"
+        );
     }
     // a word longer than the row, cut into rows
     typ(&mut app, "<C-u>折り返される");
     for w in (24..=40).rev() {
         app.size = (w, 40);
-        assert_eq!(app.find_hits().iter().map(|h| marked(&app, h)).collect::<Vec<_>>(), ["折り返される"], "{w}");
+        assert_eq!(
+            app.find_hits()
+                .iter()
+                .map(|h| marked(&app, h))
+                .collect::<Vec<_>>(),
+            ["折り返される"],
+            "{w}"
+        );
     }
 }
 
@@ -313,7 +476,11 @@ fn the_find_counts_a_match_once_however_the_rows_are_wrapped() {
 #[test]
 fn the_find_moves_from_match_to_match_over_wrapped_rows() {
     let word = "ab".repeat(40);
-    let text = format!("{word}\n\n{}one two three four five six seven eight needle in the hay and more\n\n{}the needle in the hay at the end\n", "filler\n".repeat(30), "filler\n".repeat(30));
+    let text = format!(
+        "{word}\n\n{}one two three four five six seven eight needle in the hay and more\n\n{}the needle in the hay at the end\n",
+        "filler\n".repeat(30),
+        "filler\n".repeat(30)
+    );
     let (_d, mut app) = app("find-move", &[("Welcome.md", &text)], 48, 14);
     app.left = false;
     let width = app.main_size().0;
@@ -321,35 +488,59 @@ fn the_find_moves_from_match_to_match_over_wrapped_rows() {
     typ(&mut app, &word);
     let hits = app.find_hits();
     assert_eq!(hits.len(), 1, "{}", screen(&app));
-    assert!(word.len() > width && hits[0].parts.len() == word.len().div_ceil(width), "{width}: {hits:?}");
+    assert!(
+        word.len() > width && hits[0].parts.len() == word.len().div_ceil(width),
+        "{width}: {hits:?}"
+    );
     assert_eq!(marked(&app, &hits[0]), word);
     assert!(screen(&app).contains("1 / 1"));
 
     typ(&mut app, "<C-u>needle in the hay");
     let hits = app.find_hits();
     assert_eq!(hits.len(), 2);
-    assert_eq!(hits[0].parts.len(), 2, "the row ends inside the first: {}", screen(&app));
-    assert!(screen(&app).contains("1 / 2") && app.view().scroll > 20, "scrolled to the first: {}", screen(&app));
+    assert_eq!(
+        hits[0].parts.len(),
+        2,
+        "the row ends inside the first: {}",
+        screen(&app)
+    );
+    assert!(
+        screen(&app).contains("1 / 2") && app.view().scroll > 20,
+        "scrolled to the first: {}",
+        screen(&app)
+    );
     // both of its rows are in sight and marked as the match moved to; the other is not
     let b = buffer(&app);
     let page = app.page().unwrap();
     let scroll = app.view().scroll;
     let reversed = |b: &ratatui::buffer::Buffer, text: &str| {
         let (x, y) = find(b, text).unwrap_or_else(|| panic!("{text} on the screen"));
-        (0..text.chars().count() as u16).all(|i| b[(x + i, y)].modifier.contains(Modifier::REVERSED))
+        (0..text.chars().count() as u16)
+            .all(|i| b[(x + i, y)].modifier.contains(Modifier::REVERSED))
     };
     for &(row, a, e) in &hits[0].parts {
         assert!((scroll..scroll + app.main_size().1).contains(&row));
-        let text: String = page.lines[row].spans.iter().map(|s| s.content.as_ref()).collect();
+        let text: String = page.lines[row]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
         assert!(reversed(&b, text[a..e].trim()), "{}", &text[a..e]);
     }
     assert_eq!(squeezed(&marked(&app, &hits[0])), "needleinthehay");
     typ(&mut app, "<Enter>");
-    assert!(screen(&app).contains("2 / 2") && app.view().scroll > scroll + 20, "{}", screen(&app));
+    assert!(
+        screen(&app).contains("2 / 2") && app.view().scroll > scroll + 20,
+        "{}",
+        screen(&app)
+    );
     assert_eq!(app.find.as_ref().unwrap().at, 1);
     assert!(reversed(&buffer(&app), "needle in the hay"));
     typ(&mut app, "<Down>");
-    assert!(screen(&app).contains("1 / 2") && app.view().scroll == scroll, "around to the first");
+    assert!(
+        screen(&app).contains("1 / 2") && app.view().scroll == scroll,
+        "around to the first"
+    );
     typ(&mut app, "<Up>");
     assert!(screen(&app).contains("2 / 2"));
     typ(&mut app, "<Up>");
@@ -415,11 +606,17 @@ fn long_find(n: usize) -> (usize, usize, usize, usize) {
 #[test]
 fn the_find_in_a_long_text_takes_steps_as_many_as_its_rows_and_matches() {
     let (find, draw, hits, rows) = long_find(100_000);
-    assert!(find <= hits + rows, "{find} for {hits} matches in {rows} rows");
+    assert!(
+        find <= hits + rows,
+        "{find} for {hits} matches in {rows} rows"
+    );
     assert!(draw <= find + hits + rows, "{draw}");
     let (find2, draw2, hits2, _) = long_find(200_000);
     assert_eq!(hits2, 2 * hits);
-    assert!(find2 <= 2 * find + 10 && draw2 <= 2 * draw + 10, "linear: {find} {find2}, {draw} {draw2}");
+    assert!(
+        find2 <= 2 * find + 10 && draw2 <= 2 * draw + 10,
+        "linear: {find} {find2}, {draw} {draw2}"
+    );
 }
 
 const PQ: &str = "pq pq pq pq pq pq pq pq pq pq";
@@ -427,7 +624,11 @@ const PQ: &str = "pq pq pq pq pq pq pq pq pq pq";
 /// A table of two cells, both with the match `PQ` wrapped over rows, the right one starting
 /// a row lower, and a cell of `n` words below it: tall, in a narrow column.
 fn table(n: usize) -> String {
-    format!("intro\n\n| left | right |\n| --- | --- |\n| {PQ} {} | w w w w w w {PQ} |\n| {} | end |\n", "w ".repeat(20), "w ".repeat(n))
+    format!(
+        "intro\n\n| left | right |\n| --- | --- |\n| {PQ} {} | w w w w w w {PQ} |\n| {} | end |\n",
+        "w ".repeat(20),
+        "w ".repeat(n)
+    )
 }
 
 /// The rows of a table are made with the segments of each of its cells gone over once, not
@@ -462,7 +663,10 @@ fn a_match_that_starts_above_the_rows_shown_is_marked_in_them() {
     let hits = app.find_hits();
     assert_eq!(hits.len(), 2, "{}", screen(&app));
     let (l, r) = (&hits[0], &hits[1]);
-    assert!(l.parts.len() > 2 && r.parts.len() > 2 && l.row < r.row && r.row <= l.last_row(), "interleaved: {hits:?}");
+    assert!(
+        l.parts.len() > 2 && r.parts.len() > 2 && l.row < r.row && r.row <= l.last_row(),
+        "interleaved: {hits:?}"
+    );
     let scroll = l.row + 1;
     app.view_mut().scroll = scroll;
     let b = buffer(&app);
@@ -474,7 +678,11 @@ fn a_match_that_starts_above_the_rows_shown_is_marked_in_them() {
         .flat_map(|h| &h.parts)
         .filter(|p| (scroll..scroll + h).contains(&p.0))
         .map(|&(row, a, e)| {
-            let text: String = page.lines[row].spans.iter().map(|s| s.content.as_ref()).collect();
+            let text: String = page.lines[row]
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
             text[a..e].chars().filter(|c| !c.is_whitespace()).count()
         })
         .sum();
@@ -495,28 +703,72 @@ fn a_match_that_starts_above_the_rows_shown_is_marked_in_them() {
         // (the first row shown has the rest of the match that starts above it)
         top |= marked > 0 && !top && hits[0].parts.iter().any(|p| p.0 == scroll);
     }
-    assert!(top && marked > 0 && marked == expect, "{marked} of {expect}\n{}", screen(&app));
+    assert!(
+        top && marked > 0 && marked == expect,
+        "{marked} of {expect}\n{}",
+        screen(&app)
+    );
 }
 
 /// The rows of the screen that are of a table (`│` between their columns), each as its cells.
 fn table_rows_shown(app: &App) -> Vec<Vec<String>> {
-    screen(app).lines().filter(|l| l.contains('│')).map(|l| l.split('│').map(|c| c.trim().to_string()).collect()).collect()
+    screen(app)
+        .lines()
+        .filter(|l| l.contains('│'))
+        .map(|l| l.split('│').map(|c| c.trim().to_string()).collect())
+        .collect()
 }
 
 /// What is shown of each link of the page: its target and the text of its place on the screen.
 fn links_shown(app: &App) -> Vec<(Target, String)> {
     let page = app.page().unwrap();
-    let text = |row: usize, a: usize, b: usize| page.lines[row].spans.iter().map(|s| s.content.as_ref()).collect::<String>()[a..b].to_string();
-    page.links.iter().map(|l| (l.target.clone(), l.shown.iter().map(|&(row, a, b)| text(row, a, b)).collect::<Vec<_>>().join(" "))).collect()
+    let text = |row: usize, a: usize, b: usize| {
+        page.lines[row]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>()[a..b]
+            .to_string()
+    };
+    page.links
+        .iter()
+        .map(|l| {
+            (
+                l.target.clone(),
+                l.shown
+                    .iter()
+                    .map(|&(row, a, b)| text(row, a, b))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .collect()
 }
 
 /// A Markdown link to a file of the vault is followed as a wiki link is, read from the folder
 /// of its note; a web address stays one.
 #[test]
 fn a_markdown_link_to_a_note_opens_it() {
-    let (_d, mut app) = app("url-link", &[("Welcome.md", "[the book](Sub/Book.md) and [web](https://example.com)"), ("Sub/Book.md", BOOK)], 90, 22);
+    let (_d, mut app) = app(
+        "url-link",
+        &[
+            (
+                "Welcome.md",
+                "[the book](Sub/Book.md) and [web](https://example.com)",
+            ),
+            ("Sub/Book.md", BOOK),
+        ],
+        90,
+        22,
+    );
     app.left = false;
-    assert_eq!(links_shown(&app), [(Target::Wiki("/Sub/Book.md".into()), "the book".to_string()), (Target::Url("https://example.com".into()), "web".to_string())]);
+    assert_eq!(
+        links_shown(&app),
+        [
+            (Target::Wiki("/Sub/Book.md".into()), "the book".to_string()),
+            (Target::Url("https://example.com".into()), "web".to_string())
+        ]
+    );
     typ(&mut app, "n<Enter>");
     assert_eq!(app.core.ws.tab(), note("Sub/Book.md"));
 }
@@ -529,15 +781,55 @@ const BOOK: &str = "the text of the book\n";
 /// link.)
 #[test]
 fn a_link_with_a_label_in_a_table_is_one_cell_and_opens_its_note() {
-    let (d, mut app) = app("alias-table", &[("Welcome.md", "| Title | Value |\n| --- | --- |\n| one | [[Book\\|Read this]] |"), ("Book.md", BOOK)], 90, 22);
+    let (d, mut app) = app(
+        "alias-table",
+        &[
+            (
+                "Welcome.md",
+                "| Title | Value |\n| --- | --- |\n| one | [[Book\\|Read this]] |",
+            ),
+            ("Book.md", BOOK),
+        ],
+        90,
+        22,
+    );
     app.left = false;
-    assert_eq!(table_rows_shown(&app), [["Title", "Value"], ["one", "Read this"]], "{}", screen(&app));
-    assert_eq!(links_shown(&app), [(Target::Wiki("Book".into()), "Read this".to_string())]);
+    assert_eq!(
+        table_rows_shown(&app),
+        [["Title", "Value"], ["one", "Read this"]],
+        "{}",
+        screen(&app)
+    );
+    assert_eq!(
+        links_shown(&app),
+        [(Target::Wiki("Book".into()), "Read this".to_string())]
+    );
     typ(&mut app, "n<Enter>");
     assert_eq!(app.core.ws.tab(), note("Book.md"), "{}", screen(&app));
-    assert!(screen(&app).contains("the text of the book"), "{}", screen(&app));
-    assert_eq!((top(&d), fs::read_to_string(d.vault().join("Book.md")).unwrap()), (vec!["Book.md".to_string(), "Welcome.md".to_string()], BOOK.to_string()));
-    assert_eq!(app.core.vault.backlinks(Path::new("Book.md")).iter().map(|n| n.rel.clone()).collect::<Vec<_>>(), [PathBuf::from("Welcome.md")]);
+    assert!(
+        screen(&app).contains("the text of the book"),
+        "{}",
+        screen(&app)
+    );
+    assert_eq!(
+        (
+            top(&d),
+            fs::read_to_string(d.vault().join("Book.md")).unwrap()
+        ),
+        (
+            vec!["Book.md".to_string(), "Welcome.md".to_string()],
+            BOOK.to_string()
+        )
+    );
+    assert_eq!(
+        app.core
+            .vault
+            .backlinks(Path::new("Book.md"))
+            .iter()
+            .map(|n| n.rel.clone())
+            .collect::<Vec<_>>(),
+        [PathBuf::from("Welcome.md")]
+    );
 }
 
 /// The cells of a table as written: an escaped pipe is a pipe of its cell (in text, in code,
@@ -547,7 +839,12 @@ fn a_link_with_a_label_in_a_table_is_one_cell_and_opens_its_note() {
 #[test]
 fn the_cells_of_a_table_are_split_at_the_pipes_that_are_not_escaped() {
     let text = "| Title | Value | More |\n|:--|--:|:-:|\n| a \\| b | `x\\|y` | [[Book#Part\\|p \\| q]] |\n| C:\\\\| end\\\\\\| | C:\\dir\\ |\n|| mid ||\n| **bold** | [[Book]] | [web](https://example.com)\n| `x|y` | [[Book|Split]] |\n";
-    let (d, mut app) = app("table-cells", &[("Welcome.md", text), ("Book.md", "top\n# Part\ninside\n")], 100, 24);
+    let (d, mut app) = app(
+        "table-cells",
+        &[("Welcome.md", text), ("Book.md", "top\n# Part\ninside\n")],
+        100,
+        24,
+    );
     app.left = false;
     // (the rule below the header, `|:--|--:|:-:|`, is no row: it is the line drawn under it)
     let want = [
@@ -562,7 +859,11 @@ fn the_cells_of_a_table_are_split_at_the_pipes_that_are_not_escaped() {
     assert_eq!(table_rows_shown(&app), want, "{}", screen(&app));
     assert_eq!(
         links_shown(&app),
-        [(Target::Wiki("Book#Part".into()), "p | q".to_string()), (Target::Wiki("Book".into()), "Book".to_string()), (Target::Url("https://example.com".into()), "web".to_string())]
+        [
+            (Target::Wiki("Book#Part".into()), "p | q".to_string()),
+            (Target::Wiki("Book".into()), "Book".to_string()),
+            (Target::Url("https://example.com".into()), "web".to_string())
+        ]
     );
     // the first link: into the section it names, of the note that is there
     typ(&mut app, "n<Enter>");
@@ -575,23 +876,57 @@ fn the_cells_of_a_table_are_split_at_the_pipes_that_are_not_escaped() {
 #[test]
 fn a_link_with_a_label_outside_a_table_opens_its_note_in_either_spelling() {
     let text = "Plain [[Book|Read this]], escaped [[Book\\|As in a table]], bare [[Book]] and [[Book#Part]].\n\n- item [[Book|In a list]]\n> quote [[Book\\|In a quote]]\n";
-    let (d, mut app) = app("alias-outside", &[("Welcome.md", text), ("Book.md", BOOK)], 100, 22);
+    let (d, mut app) = app(
+        "alias-outside",
+        &[("Welcome.md", text), ("Book.md", BOOK)],
+        100,
+        22,
+    );
     app.left = false;
     let s = screen(&app);
-    assert!(s.contains("Plain Read this, escaped As in a table, bare Book and Book > Part."), "{s}");
-    assert!(s.contains("item In a list") && s.contains("quote In a quote"), "{s}");
+    assert!(
+        s.contains("Plain Read this, escaped As in a table, bare Book and Book > Part."),
+        "{s}"
+    );
+    assert!(
+        s.contains("item In a list") && s.contains("quote In a quote"),
+        "{s}"
+    );
     let links = links_shown(&app);
     let targets: Vec<&Target> = links.iter().map(|(t, _)| t).collect();
     let book = Target::Wiki("Book".into());
-    assert_eq!(targets, [&book, &book, &book, &Target::Wiki("Book#Part".into()), &book, &book]);
-    assert_eq!(links.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["Read this", "As in a table", "Book", "Book > Part", "In a list", "In a quote"]);
+    assert_eq!(
+        targets,
+        [
+            &book,
+            &book,
+            &book,
+            &Target::Wiki("Book#Part".into()),
+            &book,
+            &book
+        ]
+    );
+    assert_eq!(
+        links.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(),
+        [
+            "Read this",
+            "As in a table",
+            "Book",
+            "Book > Part",
+            "In a list",
+            "In a quote"
+        ]
+    );
     for i in [0, 1, 4, 5] {
         move_to(&mut app, "Welcome.md", i);
         typ(&mut app, "<Enter>");
         assert_eq!(app.core.ws.tab(), note("Book.md"), "link {i}");
         assert_eq!(top(&d), ["Book.md", "Welcome.md"], "link {i}");
     }
-    assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().links, ["Book"; 6]);
+    assert_eq!(
+        app.core.vault.note(Path::new("Welcome.md")).unwrap().links,
+        ["Book"; 6]
+    );
 }
 
 /// A note renamed is renamed in the link of a table too, and the pipe stays escaped: the
@@ -599,20 +934,53 @@ fn a_link_with_a_label_outside_a_table_opens_its_note_in_either_spelling() {
 #[test]
 fn a_rename_keeps_the_escaped_pipe_of_a_link_in_a_table() {
     let text = "| Title | Value |\n| --- | --- |\n| one | [[Book\\|Read this]] |\n\nand [[Book|outside]]\n";
-    let (d, mut app) = app("alias-rename", &[("Welcome.md", text), ("Book.md", BOOK)], 90, 22);
+    let (d, mut app) = app(
+        "alias-rename",
+        &[("Welcome.md", text), ("Book.md", BOOK)],
+        90,
+        22,
+    );
     app.left = false;
-    app.run(Command::Rename { rel: "Book.md".into(), name: "Novel".into() });
-    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), text.replace("[[Book", "[[Novel"));
-    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
-    assert_eq!(table_rows_shown(&app), [["Title", "Value"], ["one", "Read this"]], "{}", screen(&app));
+    app.run(Command::Rename {
+        rel: "Book.md".into(),
+        name: "Novel".into(),
+    });
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Welcome.md")).unwrap(),
+        text.replace("[[Book", "[[Novel")
+    );
+    app.run(Command::Open {
+        rel: "Welcome.md".into(),
+        new_tab: false,
+    });
+    assert_eq!(
+        table_rows_shown(&app),
+        [["Title", "Value"], ["one", "Read this"]],
+        "{}",
+        screen(&app)
+    );
     typ(&mut app, "n<Enter>");
     assert_eq!(app.core.ws.tab(), note("Novel.md"), "{}", screen(&app));
-    assert_eq!((top(&d), fs::read_to_string(d.vault().join("Novel.md")).unwrap()), (vec!["Novel.md".to_string(), "Welcome.md".to_string()], BOOK.to_string()));
+    assert_eq!(
+        (
+            top(&d),
+            fs::read_to_string(d.vault().join("Novel.md")).unwrap()
+        ),
+        (
+            vec!["Novel.md".to_string(), "Welcome.md".to_string()],
+            BOOK.to_string()
+        )
+    );
 }
 
 /// The notes that link to `rel`, as the vault counts them.
 fn linked_from(app: &App, rel: &str) -> Vec<PathBuf> {
-    app.core.vault.backlinks(Path::new(rel)).iter().map(|n| n.rel.clone()).collect()
+    app.core
+        .vault
+        .backlinks(Path::new(rel))
+        .iter()
+        .map(|n| n.rel.clone())
+        .collect()
 }
 
 /// A link is of the cell it is shown in. Backticks in the cells beside it are no code around
@@ -636,7 +1004,11 @@ fn a_link_between_backticks_of_other_cells_is_counted_opened_and_renamed() {
         "a `code\n",
         "[[Book]] still` and [[Book]]\n",
     );
-    let files = [("Welcome.md", text), ("Book.md", "top\n# Part\ninside\n"), ("Else.md", "| one | [[Book|Not a link]] |\n")];
+    let files = [
+        ("Welcome.md", text),
+        ("Book.md", "top\n# Part\ninside\n"),
+        ("Else.md", "| one | [[Book|Not a link]] |\n"),
+    ];
     let (d, mut app) = app("cell-links", &files, 100, 30);
     app.left = false;
     let book = Target::Wiki("Book".into());
@@ -653,19 +1025,43 @@ fn a_link_between_backticks_of_other_cells_is_counted_opened_and_renamed() {
     assert_eq!(links_shown(&app), shown, "{}", screen(&app));
     let rows = table_rows_shown(&app);
     // (the row in the fenced block is one line of code, as it is written: the screen above)
-    assert_eq!(rows[1..4], [["a `", "Read this", "` z"], ["é | ü", "p | q | r", "[[Book|code]]"], ["C:\\\\", "odd", "open `"]], "{}", screen(&app));
+    assert_eq!(
+        rows[1..4],
+        [
+            ["a `", "Read this", "` z"],
+            ["é | ü", "p | q | r", "[[Book|code]]"],
+            ["C:\\\\", "odd", "open `"]
+        ],
+        "{}",
+        screen(&app)
+    );
     // what is shown as a link is what the vault counts, and nothing else
-    assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().links, ["Book", "Book", "Other\\\\", "Book", "Book"]);
-    assert!(screen(&app).contains("│ | in | [[Book\\|a fence]] |"), "{}", screen(&app));
+    assert_eq!(
+        app.core.vault.note(Path::new("Welcome.md")).unwrap().links,
+        ["Book", "Book", "Other\\\\", "Book", "Book"]
+    );
+    assert!(
+        screen(&app).contains("│ | in | [[Book\\|a fence]] |"),
+        "{}",
+        screen(&app)
+    );
     assert_eq!(linked_from(&app, "Book.md"), [PathBuf::from("Welcome.md")]);
     // (link 2 names a note that is not there: two backslashes are of its name, the third escapes)
     for i in [0, 1, 3, 5] {
         assert_eq!(move_to(&mut app, "Welcome.md", i), shown[i].0);
         typ(&mut app, "<Enter>");
-        assert_eq!(app.core.ws.tab(), note("Book.md"), "link {i}: {}", screen(&app));
+        assert_eq!(
+            app.core.ws.tab(),
+            note("Book.md"),
+            "link {i}: {}",
+            screen(&app)
+        );
     }
 
-    app.run(Command::Rename { rel: "Book.md".into(), name: "Novel".into() });
+    app.run(Command::Rename {
+        rel: "Book.md".into(),
+        name: "Novel".into(),
+    });
     let renamed = concat!(
         "| Title | Value | More |\n",
         "| --- | --- | --- |\n",
@@ -680,16 +1076,48 @@ fn a_link_between_backticks_of_other_cells_is_counted_opened_and_renamed() {
         "a `code\n",
         "[[Book]] still` and [[Novel]]\n",
     );
-    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), renamed);
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Welcome.md")).unwrap(),
+        renamed
+    );
     // no link of the note is left without its note, and none was made
-    let links = app.core.vault.note(Path::new("Welcome.md")).unwrap().links.clone();
+    let links = app
+        .core
+        .vault
+        .note(Path::new("Welcome.md"))
+        .unwrap()
+        .links
+        .clone();
     assert_eq!(links, ["Novel", "Novel", "Other\\\\", "Novel", "Novel"]);
-    assert!(links.iter().all(|l| (l == "Novel") == app.core.vault.resolve(l).is_some()), "{links:?}");
-    assert_eq!((linked_from(&app, "Novel.md"), top(&d)), (vec![PathBuf::from("Welcome.md")], vec!["Else.md".to_string(), "Novel.md".to_string(), "Welcome.md".to_string()]));
+    assert!(
+        links
+            .iter()
+            .all(|l| (l == "Novel") == app.core.vault.resolve(l).is_some()),
+        "{links:?}"
+    );
+    assert_eq!(
+        (linked_from(&app, "Novel.md"), top(&d)),
+        (
+            vec![PathBuf::from("Welcome.md")],
+            vec![
+                "Else.md".to_string(),
+                "Novel.md".to_string(),
+                "Welcome.md".to_string()
+            ]
+        )
+    );
     for i in [0, 1, 3, 5] {
-        assert_eq!(move_to(&mut app, "Welcome.md", i), Target::Wiki(if i == 1 { "Novel#Part" } else { "Novel" }.into()));
+        assert_eq!(
+            move_to(&mut app, "Welcome.md", i),
+            Target::Wiki(if i == 1 { "Novel#Part" } else { "Novel" }.into())
+        );
         typ(&mut app, "<Enter>");
-        assert_eq!(app.core.ws.tab(), note("Novel.md"), "link {i}: {}", screen(&app));
+        assert_eq!(
+            app.core.ws.tab(),
+            note("Novel.md"),
+            "link {i}: {}",
+            screen(&app)
+        );
     }
     assert!(screen(&app).contains("inside"), "{}", screen(&app));
 }
@@ -700,17 +1128,64 @@ fn a_link_between_backticks_of_other_cells_is_counted_opened_and_renamed() {
 #[test]
 fn what_a_pipe_cuts_in_two_is_no_link_and_no_rename_writes_into_it() {
     let text = "| Title | Value |\n| --- | --- |\n| one | [[Book|Read this]] |\n| ![[Book|100]] | [[Book\\\\|even]] | `[[Book\\|code]]` |\n";
-    let (d, mut app) = app("cell-cut", &[("Welcome.md", text), ("Book.md", BOOK), ("Real.md", "| [[Book\\|here]] |\n")], 100, 22);
+    let (d, mut app) = app(
+        "cell-cut",
+        &[
+            ("Welcome.md", text),
+            ("Book.md", BOOK),
+            ("Real.md", "| [[Book\\|here]] |\n"),
+        ],
+        100,
+        22,
+    );
     app.left = false;
     let rows = table_rows_shown(&app);
-    assert_eq!(rows[1..], [["one", "[[Book", "Read this]]", "", ""], ["![[Book", "100]]", "[[Book\\\\", "even]]", "[[Book|code]]"]], "{}", screen(&app));
-    assert!(links_shown(&app).is_empty() && app.core.vault.note(Path::new("Welcome.md")).unwrap().links.is_empty(), "{}", screen(&app));
+    assert_eq!(
+        rows[1..],
+        [
+            ["one", "[[Book", "Read this]]", "", ""],
+            ["![[Book", "100]]", "[[Book\\\\", "even]]", "[[Book|code]]"]
+        ],
+        "{}",
+        screen(&app)
+    );
+    assert!(
+        links_shown(&app).is_empty()
+            && app
+                .core
+                .vault
+                .note(Path::new("Welcome.md"))
+                .unwrap()
+                .links
+                .is_empty(),
+        "{}",
+        screen(&app)
+    );
     assert_eq!(linked_from(&app, "Book.md"), [PathBuf::from("Real.md")]);
     // no link to move to: Enter opens nothing
     typ(&mut app, "n<Enter>");
     assert_eq!(app.core.ws.tab(), note("Welcome.md"));
-    app.run(Command::Rename { rel: "Book.md".into(), name: "Novel".into() });
-    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), text);
-    assert_eq!(fs::read_to_string(d.vault().join("Real.md")).unwrap(), "| [[Novel\\|here]] |\n");
-    assert_eq!((linked_from(&app, "Novel.md"), top(&d)), (vec![PathBuf::from("Real.md")], vec!["Novel.md".to_string(), "Real.md".to_string(), "Welcome.md".to_string()]));
+    app.run(Command::Rename {
+        rel: "Book.md".into(),
+        name: "Novel".into(),
+    });
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Welcome.md")).unwrap(),
+        text
+    );
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Real.md")).unwrap(),
+        "| [[Novel\\|here]] |\n"
+    );
+    assert_eq!(
+        (linked_from(&app, "Novel.md"), top(&d)),
+        (
+            vec![PathBuf::from("Real.md")],
+            vec![
+                "Novel.md".to_string(),
+                "Real.md".to_string(),
+                "Welcome.md".to_string()
+            ]
+        )
+    );
 }

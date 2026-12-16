@@ -80,9 +80,12 @@ impl Host {
         let fx = match cmd.into_core(self) {
             Ok(cmd) => {
                 // (where a clone goes, should this begin one: `crate::data::vaults`)
-                let into = crate::git::clone_folder(&cmd).filter(|_| self.core.git_doing().is_none());
+                let into =
+                    crate::git::clone_folder(&cmd).filter(|_| self.core.git_doing().is_none());
                 let fx = self.core.run(cmd, &mut self.docs);
-                if let Some(into) = into.filter(|_| self.core.git_doing() == Some(notes_core::git::Doing::Clone)) {
+                if let Some(into) =
+                    into.filter(|_| self.core.git_doing() == Some(notes_core::git::Doing::Clone))
+                {
                     self.git.cloning = Some(into);
                 }
                 fx
@@ -106,10 +109,18 @@ impl Host {
                     self.folds.retain(|rel, _| vault.note(rel).is_some());
                     // a note that is gone takes along what the bases held of it: one made
                     // at its path later is another one
-                    self.docs.gone(&|p| vault.note_at(p).is_none() && vault.files.binary_search_by(|f| f.as_path().cmp(p)).is_err());
+                    self.docs.gone(&|p| {
+                        vault.note_at(p).is_none()
+                            && vault
+                                .files
+                                .binary_search_by(|f| f.as_path().cmp(p))
+                                .is_err()
+                    });
                 }
                 CoreEffect::Moved { from, to } => {
-                    rekey(&mut self.folds, &|p: &Path| notes_core::paths::moved(p, from, to));
+                    rekey(&mut self.folds, &|p: &Path| {
+                        notes_core::paths::moved(p, from, to)
+                    });
                     // the dots of the graph stay where they are under their new names
                     if let Some(graph) = &mut self.graph {
                         graph.moved(from, to);
@@ -125,7 +136,9 @@ impl Host {
                 CoreEffect::GitConflicts => self.git.conflicts_due = true,
                 CoreEffect::ShowLine { rel, line } => {
                     // what is folded over the line opens
-                    if let (Some(folds), Some(n)) = (self.folds.get_mut(rel), self.core.vault.note(rel)) {
+                    if let (Some(folds), Some(n)) =
+                        (self.folds.get_mut(rel), self.core.vault.note(rel))
+                    {
                         let lines: Vec<&str> = n.text.split('\n').collect();
                         notes_core::md::unfold_over(&lines, folds, *line);
                     }
@@ -139,7 +152,10 @@ impl Host {
     /// The folder of the vault the app names `dir` (`VaultRow::dir`): a folder in Documents,
     /// whatever is written (no way up, no other root).
     pub fn vault_folder(&self, dir: &str) -> PathBuf {
-        let inside: PathBuf = Path::new(dir).components().filter(|c| matches!(c, std::path::Component::Normal(_))).collect();
+        let inside: PathBuf = Path::new(dir)
+            .components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .collect();
         self.documents.join(inside)
     }
 
@@ -194,7 +210,9 @@ thread_local! {
 /// `NotesApp` finds the core free (`NotesApp::call` takes its turn here, inside this one).
 pub(crate) fn turn<R>(f: impl FnOnce(&mut Host) -> R) -> R {
     let (answer, listener, told) = HOST.with_borrow_mut(|host| {
-        let host = host.as_mut().expect("a turn is taken on the core's thread, while it runs");
+        let host = host
+            .as_mut()
+            .expect("a turn is taken on the core's thread, while it runs");
         let answer = f(host);
         host.tick();
         (answer, host.listener.clone(), host.told())
@@ -245,7 +263,14 @@ impl Drop for Woken {
 /// It ends when the app says so (`Msg::Quit`) or is gone: all that can be saved is, as
 /// when the terminal is gone (`Core::end`), and what could not be is said on stderr; there
 /// is no one to ask.
-pub(crate) fn run(data: PathBuf, documents: PathBuf, listener: Box<dyn Listener>, tx: Sender<Msg>, rx: Receiver<Msg>, started: Sender<()>) {
+pub(crate) fn run(
+    data: PathBuf,
+    documents: PathBuf,
+    listener: Box<dyn Listener>,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    started: Sender<()>,
+) {
     let _woken = Woken::new(tx);
     let documents = notes_core::vaults::real(&documents).unwrap_or(documents);
     // (before anything asks for either folder: R7)
@@ -273,7 +298,12 @@ pub(crate) fn run(data: PathBuf, documents: PathBuf, listener: Box<dyn Listener>
         #[cfg(test)]
         turns: 0,
     };
-    host.take_in(warning.into_iter().map(|msg| CoreEffect::Error { msg, file: None }).collect());
+    host.take_in(
+        warning
+            .into_iter()
+            .map(|msg| CoreEffect::Error { msg, file: None })
+            .collect(),
+    );
     host.take_in(fx);
     HOST.set(Some(host));
     turn(|_| ());
@@ -300,7 +330,10 @@ pub(crate) fn run(data: PathBuf, documents: PathBuf, listener: Box<dyn Listener>
     if let Some(mut host) = HOST.take() {
         let (ended, _) = host.core.end(END_LOCK_WAIT, &mut host.docs);
         if !ended.kept {
-            eprintln!("notes-ios: ended with changes that could be saved nowhere: {}", ended.lost.join(" "));
+            eprintln!(
+                "notes-ios: ended with changes that could be saved nowhere: {}",
+                ended.lost.join(" ")
+            );
         }
         if let Some(why) = ended.settings {
             eprintln!("notes-ios: ended without saving the settings and the open tabs ({why})");

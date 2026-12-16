@@ -12,7 +12,11 @@ pub fn marked(marks: &[(PathBuf, PathBuf)], vault: &Path, rel: &Path) -> bool {
 
 /// The marked files of the vault `vault`, in the order they were marked.
 pub fn files(marks: &[(PathBuf, PathBuf)], vault: &Path) -> Vec<PathBuf> {
-    marks.iter().filter(|m| m.0 == vault).map(|m| m.1.clone()).collect()
+    marks
+        .iter()
+        .filter(|m| m.0 == vault)
+        .map(|m| m.1.clone())
+        .collect()
 }
 
 /// Mark the file `rel` of the vault `vault`, or take the mark away.
@@ -34,5 +38,10 @@ pub fn moved(marks: &mut Bookmarks, vault: &Path, remap: &dyn Fn(&Path) -> Optio
         }
     }
     let mut seen: Vec<(PathBuf, PathBuf)> = vec![];
-    marks.retain(|m| !seen.contains(m) && { seen.push(m.clone()); true });
+    marks.retain(|m| {
+        !seen.contains(m) && {
+            seen.push(m.clone());
+            true
+        }
+    });
 }

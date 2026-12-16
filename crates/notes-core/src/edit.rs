@@ -5,7 +5,11 @@ use crate::md;
 /// After a character was typed at char index `ci` (cursor after it): curly quotes, em dashes
 /// and replacements like (c) → ©. Returns the new cursor when the text changed.
 /// Code (inside backticks or a code block) and the front matter are left alone.
-pub fn smart_fix(text: &mut String, ci: usize, (quotes, dashes, replace): (bool, bool, bool)) -> Option<usize> {
+pub fn smart_fix(
+    text: &mut String,
+    ci: usize,
+    (quotes, dashes, replace): (bool, bool, bool),
+) -> Option<usize> {
     let bi = text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
     let before_owned = text[..bi].to_string();
     let before = before_owned.as_str();
@@ -19,7 +23,11 @@ pub fn smart_fix(text: &mut String, ci: usize, (quotes, dashes, replace): (bool,
     }
     let prev = line[..line.len() - typed.len_utf8()].chars().last();
     let swap = |text: &mut String, from_chars: usize, to: &str| -> Option<usize> {
-        let start = text[..bi].char_indices().rev().nth(from_chars - 1).map(|(b, _)| b)?;
+        let start = text[..bi]
+            .char_indices()
+            .rev()
+            .nth(from_chars - 1)
+            .map(|(b, _)| b)?;
         text.replace_range(start..bi, to);
         Some(ci - from_chars + to.chars().count())
     };
@@ -38,7 +46,14 @@ pub fn smart_fix(text: &mut String, ci: usize, (quotes, dashes, replace): (bool,
         return swap(text, 2, "—");
     }
     if replace {
-        for (from, to) in [("(c)", "©"), ("(r)", "®"), ("(tm)", "™"), ("->", "→"), ("<-", "←"), ("...", "…")] {
+        for (from, to) in [
+            ("(c)", "©"),
+            ("(r)", "®"),
+            ("(tm)", "™"),
+            ("->", "→"),
+            ("<-", "←"),
+            ("...", "…"),
+        ] {
             if line.ends_with(from) && !(from == "->" && line.trim_start() == "->") {
                 return swap(text, from.chars().count(), to);
             }
@@ -67,13 +82,21 @@ fn line_parts(line: &str) -> (String, String, String, usize) {
         }
     }
     let rest = &line[i..];
-    let indent: String = rest.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let indent: String = rest
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
     let t = &rest[indent.len()..];
     let marker = if let Some(k) = md::task(t) {
         t[..t.len() - k.body.len()].to_string()
     } else if let Some(m) = ["- ", "* ", "+ "].iter().find(|m| t.starts_with(**m)) {
         m.to_string()
-    } else if let Some(d) = t.find(['.', ')']).filter(|d| *d > 0 && *d < 10 && t[..*d].bytes().all(|c| c.is_ascii_digit()) && t[*d + 1..].starts_with(' ')) {
+    } else if let Some(d) = t.find(['.', ')']).filter(|d| {
+        *d > 0
+            && *d < 10
+            && t[..*d].bytes().all(|c| c.is_ascii_digit())
+            && t[*d + 1..].starts_with(' ')
+    }) {
         t[..d + 2].to_string()
     } else {
         String::new()
@@ -88,9 +111,10 @@ fn next_marker(m: &str) -> String {
         return format!("{}[ ] ", &m[..2]);
     }
     if let Some(d) = m.find(['.', ')'])
-        && let Ok(n) = m[..d].parse::<u64>() {
-            return format!("{}{}", n + 1, &m[d..]);
-        }
+        && let Ok(n) = m[..d].parse::<u64>()
+    {
+        return format!("{}{}", n + 1, &m[d..]);
+    }
     m.to_string()
 }
 
@@ -129,7 +153,11 @@ pub fn on_enter(text: &mut String, ci: usize) -> usize {
     if content_empty && !is_callout {
         let new_line = if !marker.is_empty() && !indent.is_empty() {
             // move out one level
-            let less = if indent.ends_with('\t') { &indent[..indent.len() - 1] } else { &indent[..indent.len().saturating_sub(4.min(indent.len()))] };
+            let less = if indent.ends_with('\t') {
+                &indent[..indent.len() - 1]
+            } else {
+                &indent[..indent.len().saturating_sub(4.min(indent.len()))]
+            };
             format!("{quote}{less}{marker}")
         } else if !marker.is_empty() {
             quote.clone()
@@ -157,7 +185,11 @@ pub fn indent_line(text: &mut String, ci: usize, more: bool) -> usize {
         text.insert(at, '\t');
         return ci + 1;
     }
-    let cut = if indent.starts_with('\t') { 1 } else { indent.chars().take(4).take_while(|c| *c == ' ').count() };
+    let cut = if indent.starts_with('\t') {
+        1
+    } else {
+        indent.chars().take(4).take_while(|c| *c == ' ').count()
+    };
     text.replace_range(at..at + cut, "");
     ci.saturating_sub(cut).max(text[..s].chars().count())
 }
@@ -165,7 +197,10 @@ pub fn indent_line(text: &mut String, ci: usize, more: bool) -> usize {
 /// Bytes of the whole lines the char range a..b touches (without the last line break).
 pub fn line_span(text: &str, a: usize, b: usize) -> (usize, usize) {
     let (ba, bb) = (byte(text, a), byte(text, b));
-    (text[..ba].rfind('\n').map_or(0, |i| i + 1), text[bb..].find('\n').map_or(text.len(), |i| bb + i))
+    (
+        text[..ba].rfind('\n').map_or(0, |i| i + 1),
+        text[bb..].find('\n').map_or(text.len(), |i| bb + i),
+    )
 }
 
 /// Remove the lines ls..le with their line break; returns the cursor (chars): the start of the
@@ -176,7 +211,9 @@ pub fn remove_lines(text: &mut String, ls: usize, le: usize) -> usize {
         text[..ls].chars().count()
     } else {
         text.truncate(ls.saturating_sub(1));
-        text[..text.rfind('\n').map_or(0, |i| i + 1)].chars().count()
+        text[..text.rfind('\n').map_or(0, |i| i + 1)]
+            .chars()
+            .count()
     }
 }
 
@@ -193,19 +230,34 @@ pub fn slash_commands() -> Vec<(&'static str, EditOp)> {
         ("Quote", EditOp::Line(LineOp::Quote)),
         ("Callout", EditOp::Insert("> [!note] \u{0}\n> ".into())),
         ("Code block", EditOp::Insert("```\n\u{0}\n```".into())),
-        ("Table", EditOp::Insert("| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |".into())),
+        (
+            "Table",
+            EditOp::Insert("| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |".into()),
+        ),
         ("Divider", EditOp::Insert("---\n\u{0}".into())),
         ("Math block", EditOp::Insert("$$\n\u{0}\n$$".into())),
-        ("Mermaid diagram", EditOp::Insert("```mermaid\ngraph TD\n  A[Start\u{0}] --> B[End]\n```".into())),
+        (
+            "Mermaid diagram",
+            EditOp::Insert("```mermaid\ngraph TD\n  A[Start\u{0}] --> B[End]\n```".into()),
+        ),
         ("Footnote", EditOp::Insert("[^1]\u{0}".into())),
         ("Internal link", EditOp::Insert("[[\u{0}]]".into())),
         ("Embed file", EditOp::Insert("![[\u{0}]]".into())),
         ("Bold", EditOp::Wrap("**", "**")),
         ("Italic", EditOp::Wrap("*", "*")),
         ("Highlight", EditOp::Wrap("==", "==")),
-        ("Base", EditOp::Insert(format!("```base\n{}```\n\u{0}", crate::bases::NEW_BASE))),
-        ("Today's date", EditOp::Insert(now.strftime("%Y-%m-%d").to_string())),
-        ("Current time", EditOp::Insert(now.strftime("%H:%M").to_string())),
+        (
+            "Base",
+            EditOp::Insert(format!("```base\n{}```\n\u{0}", crate::bases::NEW_BASE)),
+        ),
+        (
+            "Today's date",
+            EditOp::Insert(now.strftime("%Y-%m-%d").to_string()),
+        ),
+        (
+            "Current time",
+            EditOp::Insert(now.strftime("%H:%M").to_string()),
+        ),
     ]
 }
 
@@ -230,10 +282,17 @@ pub fn offer(text: &str, ci: usize, names: &[String]) -> Option<Offer> {
     let line_start = text[..bi].rfind('\n').map_or(0, |i| i + 1);
     let before = &text[line_start..bi];
     // (a link that is closed is no query: a slash command may follow it)
-    let (q_start, q, slash) = match before.rfind("[[").filter(|open| !before[open + 2..].contains("]]")) {
+    let (q_start, q, slash) = match before
+        .rfind("[[")
+        .filter(|open| !before[open + 2..].contains("]]"))
+    {
         Some(open) => (line_start + open + 2, &before[open + 2..], false),
         None => {
-            let sl = before.rfind('/').filter(|i| (*i == 0 || before[..*i].ends_with(' ')) && !before[i + 1..].contains(' ') && before[i + 1..].len() < 24)?;
+            let sl = before.rfind('/').filter(|i| {
+                (*i == 0 || before[..*i].ends_with(' '))
+                    && !before[i + 1..].contains(' ')
+                    && before[i + 1..].len() < 24
+            })?;
             (line_start + sl + 1, &before[sl + 1..], true)
         }
     };
@@ -242,9 +301,16 @@ pub fn offer(text: &str, ci: usize, names: &[String]) -> Option<Offer> {
     }
     let items: Vec<(String, Option<EditOp>)> = if slash {
         // (by their names in the language of the interface)
-        let mut v: Vec<(usize, (String, EditOp))> = slash_commands().into_iter().map(|(n, o)| (crate::i18n::tr(n), o)).filter_map(|(n, o)| md::fuzzy(q, n).map(|s| (s, (n.to_string(), o)))).collect();
+        let mut v: Vec<(usize, (String, EditOp))> = slash_commands()
+            .into_iter()
+            .map(|(n, o)| (crate::i18n::tr(n), o))
+            .filter_map(|(n, o)| md::fuzzy(q, n).map(|s| (s, (n.to_string(), o))))
+            .collect();
         v.sort_by_key(|(s, _)| *s);
-        v.into_iter().take(10).map(|(_, (n, o))| (n, Some(o))).collect()
+        v.into_iter()
+            .take(10)
+            .map(|(_, (n, o))| (n, Some(o)))
+            .collect()
     } else {
         // "Note#Hea" completes headings of that note, plain text completes note names
         let (note_q, head_q) = match q.split_once('#') {
@@ -255,24 +321,35 @@ pub fn offer(text: &str, ci: usize, names: &[String]) -> Option<Offer> {
             .iter()
             .filter_map(|n| match (head_q, n.split_once('#')) {
                 (None, None) => md::fuzzy(q, n).map(|s| (s, n)),
-                (Some(h), Some((nn, nh))) if nn.to_lowercase() == note_q => md::fuzzy(h, nh).map(|s| (s, n)),
+                (Some(h), Some((nn, nh))) if nn.to_lowercase() == note_q => {
+                    md::fuzzy(h, nh).map(|s| (s, n))
+                }
                 _ => None,
             })
             .collect();
         v.sort_by_key(|(s, n)| (*s, n.len()));
-        v.into_iter().take(8).map(|(_, n)| (n.clone(), None)).collect()
+        v.into_iter()
+            .take(8)
+            .map(|(_, n)| (n.clone(), None))
+            .collect()
     };
     if items.is_empty() {
         return None;
     }
-    Some(Offer { start: text[..q_start].chars().count(), query: q.to_string(), items })
+    Some(Offer {
+        start: text[..q_start].chars().count(),
+        query: q.to_string(),
+        items,
+    })
 }
 
 /// Take entry `i` of `offer`, made at char `ci` of `text`: a link name completes the link
 /// (closed where it is not closed yet, the cursor after it), a slash command takes the place
 /// of the "/" and what was typed after it. Returns the new selection (chars).
 pub fn take(text: &mut String, ci: usize, offer: &Offer, i: usize) -> (usize, usize) {
-    let Some((name, op)) = offer.items.get(i) else { return (ci, ci) };
+    let Some((name, op)) = offer.items.get(i) else {
+        return (ci, ci);
+    };
     let (bi, q_start) = (char_at(text, ci), char_at(text, offer.start));
     match op {
         Some(op) => {
@@ -281,7 +358,11 @@ pub fn take(text: &mut String, ci: usize, offer: &Offer, i: usize) -> (usize, us
             apply(text, at, at, op)
         }
         None => {
-            let close = if text[bi..].starts_with("]]") { "" } else { "]]" };
+            let close = if text[bi..].starts_with("]]") {
+                ""
+            } else {
+                "]]"
+            };
             text.replace_range(q_start..bi, &format!("{name}{close}"));
             let at = offer.start + name.chars().count() + 2;
             (at, at)
@@ -298,19 +379,33 @@ pub fn offer_tag(text: &str, ci: usize, tags: impl FnOnce() -> Vec<String>) -> O
     let bi = char_at(text, ci);
     let line_start = text[..bi].rfind('\n').map_or(0, |i| i + 1);
     let before = &text[line_start..bi];
-    let hash = before.rfind('#').filter(|i| *i == 0 || before[..*i].ends_with(char::is_whitespace))?;
+    let hash = before
+        .rfind('#')
+        .filter(|i| *i == 0 || before[..*i].ends_with(char::is_whitespace))?;
     let q = &before[hash + 1..];
     if q.is_empty() || !q.chars().all(md::is_tag_char) {
         return None;
     }
     let (typed, tags) = (q.to_lowercase(), tags());
-    let mut v: Vec<(usize, &String)> = tags.iter().filter(|t| t.trim_start_matches('#').to_lowercase() != typed).filter_map(|t| md::fuzzy(q, t.trim_start_matches('#')).map(|s| (s, t))).collect();
+    let mut v: Vec<(usize, &String)> = tags
+        .iter()
+        .filter(|t| t.trim_start_matches('#').to_lowercase() != typed)
+        .filter_map(|t| md::fuzzy(q, t.trim_start_matches('#')).map(|s| (s, t)))
+        .collect();
     v.sort_by_key(|(s, t)| (*s, t.len()));
-    let items: Vec<(String, Option<EditOp>)> = v.into_iter().take(8).map(|(_, t)| (t.clone(), Some(EditOp::Insert(t.clone())))).collect();
+    let items: Vec<(String, Option<EditOp>)> = v
+        .into_iter()
+        .take(8)
+        .map(|(_, t)| (t.clone(), Some(EditOp::Insert(t.clone()))))
+        .collect();
     if items.is_empty() {
         return None;
     }
-    Some(Offer { start: text[..line_start + hash + 1].chars().count(), query: q.to_string(), items })
+    Some(Offer {
+        start: text[..line_start + hash + 1].chars().count(),
+        query: q.to_string(),
+        items,
+    })
 }
 
 /// The menu of the window a command of the editor is in (`commands`).
@@ -354,25 +449,54 @@ pub struct Entry {
 /// window have them, in their order: what a frontend without a menu bar lists (a bar above
 /// the keyboard, its palette) and puts on keys.
 pub fn commands() -> Vec<Entry> {
-    let e = |name, menu, key, act| Entry { name, menu, key, alt: false, shift: false, act };
+    let e = |name, menu, key, act| Entry {
+        name,
+        menu,
+        key,
+        alt: false,
+        shift: false,
+        act,
+    };
     let op = |name, menu, key, op| e(name, menu, key, Act::Op(op));
     let wrap = |name, key, pre, post| op(name, Menu::Format, key, EditOp::Wrap(pre, post));
     let insert = |name, text: &str| op(name, Menu::Insert, "", EditOp::Insert(text.into()));
     let line = |name, menu, key, l| op(name, menu, key, EditOp::Line(l));
     vec![
         e("Undo", Menu::Edit, "Z", Act::Undo),
-        Entry { shift: true, ..e("Redo", Menu::Edit, "Z", Act::Redo) },
+        Entry {
+            shift: true,
+            ..e("Redo", Menu::Edit, "Z", Act::Redo)
+        },
         e("Find", Menu::Edit, "F", Act::Find),
-        Entry { alt: true, ..e("Replace", Menu::Edit, "F", Act::Replace) },
-        e("Indent the list item (else a tab)", Menu::Edit, "Tab", Act::Indent(true)),
-        Entry { shift: true, ..e("Outdent the list item", Menu::Edit, "Tab", Act::Indent(false)) },
+        Entry {
+            alt: true,
+            ..e("Replace", Menu::Edit, "F", Act::Replace)
+        },
+        e(
+            "Indent the list item (else a tab)",
+            Menu::Edit,
+            "Tab",
+            Act::Indent(true),
+        ),
+        Entry {
+            shift: true,
+            ..e(
+                "Outdent the list item",
+                Menu::Edit,
+                "Tab",
+                Act::Indent(false),
+            )
+        },
         insert("Link", "[[\u{0}]]"),
         op("Markdown Link", Menu::Insert, "K", EditOp::Wrap("[", "]()")),
         insert("Callout", "> [!note] \u{0}\n> "),
         line("Quote", Menu::Insert, "", LineOp::Quote),
         insert("Code Block", "```\n\u{0}\n```"),
         insert("Math Block", "$$\n\u{0}\n$$"),
-        insert("Table", "| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |"),
+        insert(
+            "Table",
+            "| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |",
+        ),
         e("Footnote", Menu::Insert, "", Act::Footnote),
         line("Bullet List", Menu::Insert, "", LineOp::Bullet),
         line("Numbered List", Menu::Insert, "", LineOp::Number),
@@ -399,7 +523,9 @@ pub fn commands() -> Vec<Entry> {
 /// the note has no footnote of in place of the selection, and a line for its text at the
 /// end of the note. Returns the new selection (chars): the cursor behind the reference.
 pub fn footnote(text: &mut String, a: usize, b: usize) -> (usize, usize) {
-    let n = (1..).find(|i| !text.contains(&format!("[^{i}]"))).unwrap_or(1);
+    let n = (1..)
+        .find(|i| !text.contains(&format!("[^{i}]")))
+        .unwrap_or(1);
     let at = apply(text, a, b, &EditOp::Insert(format!("[^{n}]\u{0}")));
     let sep = if text.ends_with('\n') { "\n" } else { "\n\n" };
     text.push_str(&format!("{sep}[^{n}]: "));
@@ -441,9 +567,16 @@ fn split_marker(line: &str) -> (&str, &str, &str) {
         lvl + 1
     } else if let Some(k) = md::task(t) {
         t.len() - k.body.len()
-    } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.starts_with("> ") {
+    } else if t.starts_with("- ")
+        || t.starts_with("* ")
+        || t.starts_with("+ ")
+        || t.starts_with("> ")
+    {
         2
-    } else if let Some(d) = t.find(". ").filter(|d| *d > 0 && *d < 4 && t[..*d].bytes().all(|b| b.is_ascii_digit())) {
+    } else if let Some(d) = t
+        .find(". ")
+        .filter(|d| *d > 0 && *d < 4 && t[..*d].bytes().all(|b| b.is_ascii_digit()))
+    {
         d + 2
     } else {
         0
@@ -453,13 +586,25 @@ fn split_marker(line: &str) -> (&str, &str, &str) {
 
 /// Lines a selection over several lines leaves alone: blank lines, table rows, rules.
 fn keep_line(t: &str) -> bool {
-    t.is_empty() || t.starts_with('|') || (t.len() >= 3 && ["-", "*", "_"].iter().any(|c| t.replace(' ', "").trim_matches(c.chars().next().unwrap()).is_empty()))
+    t.is_empty()
+        || t.starts_with('|')
+        || (t.len() >= 3
+            && ["-", "*", "_"].iter().any(|c| {
+                t.replace(' ', "")
+                    .trim_matches(c.chars().next().unwrap())
+                    .is_empty()
+            }))
 }
 
 /// Rewrite the selected text (bytes ba..bb) line by line, so the structure survives:
 /// heading/list/quote markers stay in front, and a selection over several lines
 /// skips blank lines, table rows, rules and code blocks. Returns the new selection (chars).
-fn map_lines(text: &mut String, ba: usize, bb: usize, f: impl Fn(&str) -> String) -> (usize, usize) {
+fn map_lines(
+    text: &mut String,
+    ba: usize,
+    bb: usize,
+    f: impl Fn(&str) -> String,
+) -> (usize, usize) {
     let multi = text[ba..bb].contains('\n');
     let mut out = String::with_capacity(text.len() + 16);
     let (mut fence, mut pos) = (crate::md::Fence::default(), 0);
@@ -474,7 +619,11 @@ fn map_lines(text: &mut String, ba: usize, bb: usize, f: impl Fn(&str) -> String
         let skip = fence.take(line) && multi || multi && keep_line(t);
         let (indent, marker, _) = split_marker(line);
         let (s, e) = (ba.max(ls + indent.len() + marker.len()), bb.min(le));
-        let core = if skip || s >= e { "" } else { text[s..e].trim() };
+        let core = if skip || s >= e {
+            ""
+        } else {
+            text[s..e].trim()
+        };
         if core.is_empty() {
             out.push_str(line);
             continue;
@@ -486,7 +635,9 @@ fn map_lines(text: &mut String, ba: usize, bb: usize, f: impl Fn(&str) -> String
         last = out.len();
         out.push_str(&text[cs + core.len()..le]);
     }
-    let Some(first) = first else { return (text[..ba].chars().count(), text[..bb].chars().count()) };
+    let Some(first) = first else {
+        return (text[..ba].chars().count(), text[..bb].chars().count());
+    };
     let sel = (out[..first].chars().count(), out[..last].chars().count());
     *text = out;
     sel
@@ -505,7 +656,11 @@ pub fn apply(text: &mut String, a: usize, b: usize, op: &EditOp) -> (usize, usiz
         EditOp::Wrap(pre, post) => {
             let (s, e) = map_lines(text, ba, bb, |t| format!("{pre}{t}{post}"));
             // one line: select the text inside the markers
-            if text.chars().skip(s).take(e - s).any(|c| c == '\n') { (s, e) } else { (s + pre.chars().count(), e - post.chars().count()) }
+            if text.chars().skip(s).take(e - s).any(|c| c == '\n') {
+                (s, e)
+            } else {
+                (s + pre.chars().count(), e - post.chars().count())
+            }
         }
         EditOp::Insert(ins) => {
             let (before, after) = ins.split_once('\u{0}').unwrap_or((ins.as_str(), ""));
@@ -513,7 +668,11 @@ pub fn apply(text: &mut String, a: usize, b: usize, op: &EditOp) -> (usize, usiz
             let c = a + before.chars().count();
             (c, c)
         }
-        EditOp::Clear => map_lines(text, ba, bb, |t| ["**", "__", "~~", "==", "*", "_", "`"].iter().fold(t.to_string(), |t, m| t.replace(m, ""))),
+        EditOp::Clear => map_lines(text, ba, bb, |t| {
+            ["**", "__", "~~", "==", "*", "_", "`"]
+                .iter()
+                .fold(t.to_string(), |t, m| t.replace(m, ""))
+        }),
         EditOp::Line(l) => {
             let ls = text[..ba].rfind('\n').map_or(0, |i| i + 1);
             let le = text[bb..].find('\n').map_or(text.len(), |i| bb + i);
@@ -544,8 +703,13 @@ pub fn apply(text: &mut String, a: usize, b: usize, op: &EditOp) -> (usize, usiz
                     LineOp::Quote => "> ".into(),
                 };
                 // same marker again toggles it off
-                let same = marker == want || (*l == LineOp::Number && !marker.is_empty() && marker.ends_with(". ")) || (*l == LineOp::Task && md::task(marker).is_some());
-                lines.push(format!("{indent}{}{rest}", if same { "" } else { want.as_str() }));
+                let same = marker == want
+                    || (*l == LineOp::Number && !marker.is_empty() && marker.ends_with(". "))
+                    || (*l == LineOp::Task && md::task(marker).is_some());
+                lines.push(format!(
+                    "{indent}{}{rest}",
+                    if same { "" } else { want.as_str() }
+                ));
             }
             let new = lines.join("\n");
             let start = text[..ls].chars().count();
@@ -577,7 +741,10 @@ mod tests {
         let mut t = String::from(src);
         let n = t.chars().count();
         apply(&mut t, 0, n, &EditOp::Wrap("**", "**"));
-        assert_eq!(t, "# **Title**\n\n- **one**\n- **two**\n\n```\ncode\n```\n**end**");
+        assert_eq!(
+            t,
+            "# **Title**\n\n- **one**\n- **two**\n\n```\ncode\n```\n**end**"
+        );
         let n = t.chars().count();
         apply(&mut t, 0, n, &EditOp::Clear);
         assert_eq!(t, src);
@@ -589,7 +756,10 @@ mod tests {
         apply(&mut t, 0, 4, &EditOp::Line(LineOp::Number));
         assert_eq!(t, "1. a\n\n2. b");
         let mut t = String::from("x");
-        assert_eq!(apply(&mut t, 1, 1, &EditOp::Insert("[[\u{0}]]".into())), (3, 3));
+        assert_eq!(
+            apply(&mut t, 1, 1, &EditOp::Insert("[[\u{0}]]".into())),
+            (3, 3)
+        );
         assert_eq!(t, "x[[]]");
     }
     #[test]
@@ -627,11 +797,23 @@ mod tests {
     /// completes the link or runs the command in place of what was typed.
     #[test]
     fn completion_offers_and_takes() {
-        let names: Vec<String> = ["Wochenplanung", "Plan", "Plan#Budget", "Plan#Steps", "Other"].iter().map(|s| s.to_string()).collect();
+        let names: Vec<String> = [
+            "Wochenplanung",
+            "Plan",
+            "Plan#Budget",
+            "Plan#Steps",
+            "Other",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let at_end = |t: &str| t.chars().count();
         let t = "siehe [[Wo";
         let o = offer(t, at_end(t), &names).unwrap();
-        assert_eq!((o.start, o.query.as_str(), o.items[0].0.as_str()), (8, "Wo", "Wochenplanung"));
+        assert_eq!(
+            (o.start, o.query.as_str(), o.items[0].0.as_str()),
+            (8, "Wo", "Wochenplanung")
+        );
         let mut s = t.to_string();
         assert_eq!(take(&mut s, at_end(t), &o, 0), (23, 23));
         assert_eq!(s, "siehe [[Wochenplanung]]");
@@ -643,9 +825,17 @@ mod tests {
         assert_eq!(s, "a [[Plan]] b");
         let t = "see [[Plan#bud";
         let o = offer(t, at_end(t), &names).unwrap();
-        assert_eq!(o.items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), ["Plan#Budget"]);
+        assert_eq!(
+            o.items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(),
+            ["Plan#Budget"]
+        );
         // nothing typed, a closed link, an alias part, a word with a slash in it: nothing
-        assert!(offer("plain", 5, &names).is_none() && offer("[[Plan]] x", 10, &names).is_none() && offer("[[Plan|x", 8, &names).is_none() && offer("and/or", 6, &names).is_none());
+        assert!(
+            offer("plain", 5, &names).is_none()
+                && offer("[[Plan]] x", 10, &names).is_none()
+                && offer("[[Plan|x", 8, &names).is_none()
+                && offer("and/or", 6, &names).is_none()
+        );
         assert!(offer("[[zzz", 5, &names).is_none(), "nothing fits");
         // a slash command takes the place of "/query"
         let t = "x /head";
@@ -673,17 +863,38 @@ mod tests {
     /// typed itself left out; a heading, a "#" inside a word and a link to a heading offer none.
     #[test]
     fn a_tag_is_completed() {
-        let tags: Vec<String> = ["#idea", "#Ideas/new", "#id", "#other"].iter().map(|s| s.to_string()).collect();
+        let tags: Vec<String> = ["#idea", "#Ideas/new", "#id", "#other"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let t = "x 😀 #id";
         let o = offer_tag(t, t.chars().count(), || tags.clone()).unwrap();
         assert_eq!((o.start, o.query.as_str()), (5, "id"));
-        assert_eq!(o.items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), ["#idea", "#Ideas/new"]);
+        assert_eq!(
+            o.items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(),
+            ["#idea", "#Ideas/new"]
+        );
         let mut s = format!("{t} y");
         assert_eq!(take(&mut s, t.chars().count(), &o, 1), (14, 14));
         assert_eq!(s, "x 😀 #Ideas/new y");
-        assert_eq!(offer_tag("#oth", 4, || tags.clone()).unwrap().items[0].0, "#other");
-        for none in ["#", "# id", "a#id", "[[Note#id", "#other", "#OTHER", "#zzz", "#id x"] {
-            assert!(offer_tag(none, none.chars().count(), || tags.clone()).is_none(), "{none}");
+        assert_eq!(
+            offer_tag("#oth", 4, || tags.clone()).unwrap().items[0].0,
+            "#other"
+        );
+        for none in [
+            "#",
+            "# id",
+            "a#id",
+            "[[Note#id",
+            "#other",
+            "#OTHER",
+            "#zzz",
+            "#id x",
+        ] {
+            assert!(
+                offer_tag(none, none.chars().count(), || tags.clone()).is_none(),
+                "{none}"
+            );
         }
     }
     /// The commands of the editor are those of the window's menus, each under a name of its
@@ -693,10 +904,21 @@ mod tests {
         let all = commands();
         let names: std::collections::BTreeSet<&str> = all.iter().map(|e| e.name).collect();
         assert_eq!(names.len(), all.len());
-        let keys: Vec<(&str, bool, bool)> = all.iter().filter(|e| !e.key.is_empty()).map(|e| (e.key, e.alt, e.shift)).collect();
-        assert_eq!(keys.iter().collect::<std::collections::BTreeSet<_>>().len(), keys.len());
+        let keys: Vec<(&str, bool, bool)> = all
+            .iter()
+            .filter(|e| !e.key.is_empty())
+            .map(|e| (e.key, e.alt, e.shift))
+            .collect();
+        assert_eq!(
+            keys.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            keys.len()
+        );
         let bold = all.iter().find(|e| e.name == "Bold").unwrap();
-        assert!(bold.menu == Menu::Format && bold.key == "B" && matches!(bold.act, Act::Op(EditOp::Wrap("**", "**"))));
+        assert!(
+            bold.menu == Menu::Format
+                && bold.key == "B"
+                && matches!(bold.act, Act::Op(EditOp::Wrap("**", "**")))
+        );
         let mut s = String::from("a [^1] b\n\n[^1]: one\n");
         assert_eq!(footnote(&mut s, 8, 8), (12, 12));
         assert_eq!(s, "a [^1] b[^2]\n\n[^1]: one\n\n[^2]: ");

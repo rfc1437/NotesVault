@@ -88,8 +88,26 @@ pub fn mermaid_chart(source: String) -> Option<MermaidChart> {
         NodeShape::Flag => MermaidShape::Flag,
     };
     Some(MermaidChart {
-        nodes: chart.nodes.iter().map(|n| MermaidNode { label: n.label.clone(), shape: shape(n.shape) }).collect(),
-        edges: chart.edges.iter().map(|e| MermaidEdge { from: e.from as u32, to: e.to as u32, label: e.label.clone(), dashed: e.dashed, thick: e.thick, arrow: e.arrow }).collect(),
+        nodes: chart
+            .nodes
+            .iter()
+            .map(|n| MermaidNode {
+                label: n.label.clone(),
+                shape: shape(n.shape),
+            })
+            .collect(),
+        edges: chart
+            .edges
+            .iter()
+            .map(|e| MermaidEdge {
+                from: e.from as u32,
+                to: e.to as u32,
+                label: e.label.clone(),
+                dashed: e.dashed,
+                thick: e.thick,
+                arrow: e.arrow,
+            })
+            .collect(),
     })
 }
 
@@ -102,11 +120,29 @@ pub fn mermaid_layout(source: String, sizes: Vec<Size>) -> Option<MermaidLayout>
     // (the core asks for each node once, in their order)
     let mut measured = sizes.into_iter();
     let side = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-    let l = mermaid::layout(&chart, |_| measured.next().map_or([0.0; 2], |s| [side(s.width), side(s.height)]));
+    let l = mermaid::layout(&chart, |_| {
+        measured
+            .next()
+            .map_or([0.0; 2], |s| [side(s.width), side(s.height)])
+    });
     let size = |[width, height]: [f32; 2]| Size { width, height };
     Some(MermaidLayout {
         size: size(l.size),
-        boxes: l.boxes.iter().map(|b| MermaidBox { center: b.center.into(), size: size(b.size) }).collect(),
-        lines: l.lines.iter().map(|[from, to]| MermaidLine { from: (*from).into(), to: (*to).into() }).collect(),
+        boxes: l
+            .boxes
+            .iter()
+            .map(|b| MermaidBox {
+                center: b.center.into(),
+                size: size(b.size),
+            })
+            .collect(),
+        lines: l
+            .lines
+            .iter()
+            .map(|[from, to]| MermaidLine {
+                from: (*from).into(),
+                to: (*to).into(),
+            })
+            .collect(),
     })
 }

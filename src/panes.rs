@@ -22,7 +22,10 @@ impl Pane {
         Self::of(TabS::new(tab, mode))
     }
     fn of(tab: TabS) -> Self {
-        Pane { tabs: vec![tab], ..Default::default() }
+        Pane {
+            tabs: vec![tab],
+            ..Default::default()
+        }
     }
 }
 
@@ -39,7 +42,10 @@ pub(crate) fn shown_elsewhere(panes: &[Pane], popouts: &[PopOut]) -> Vec<PathBuf
     #[cfg(test)]
     WALKS.set(WALKS.get() + 1);
     let panes = panes.iter().chain(popouts.iter().map(|w| &w.pane));
-    panes.flat_map(|p| p.tabs.iter()).filter_map(|t| t.tab.file().cloned()).collect()
+    panes
+        .flat_map(|p| p.tabs.iter())
+        .filter_map(|t| t.tab.file().cloned())
+        .collect()
 }
 
 /// A pane in its own OS window.
@@ -70,35 +76,70 @@ impl App {
     /// folder (`Vault::folder`): the path the vault is shown under can be a link, which
     /// leads to another folder's file of that name once it is pointed elsewhere.
     pub(crate) fn copy_paths(&self, rel: &Path) -> [(&'static str, String); 3] {
-        let folder = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
-        [("Copy NotesVault URL", self.uri_for(rel)), ("Copy relative path", rel_str(rel)), ("Copy absolute path", folder.join(rel).display().to_string())]
+        let folder = self
+            .core
+            .vault
+            .folder()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        [
+            ("Copy NotesVault URL", self.uri_for(rel)),
+            ("Copy relative path", rel_str(rel)),
+            ("Copy absolute path", folder.join(rel).display().to_string()),
+        ]
     }
 
     /// Every tab that is shown: in all panes and windows.
     #[cfg(test)]
     pub(crate) fn each_shown_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
-        let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
-        self.core.ws.tabs.iter_mut().chain(panes.flat_map(|p| p.tabs.iter_mut())).map(|t| &mut t.tab).for_each(f);
+        let panes = self
+            .panes
+            .iter_mut()
+            .chain(self.popouts.iter_mut().map(|w| &mut w.pane));
+        self.core
+            .ws
+            .tabs
+            .iter_mut()
+            .chain(panes.flat_map(|p| p.tabs.iter_mut()))
+            .map(|t| &mut t.tab)
+            .for_each(f);
     }
 
     /// Every tab there is: in all panes and windows, shown or in a history.
     #[cfg(test)]
     pub(crate) fn each_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
-        self.core.ws.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.core.ws.hist).for_each(&mut *f);
+        self.core
+            .ws
+            .tabs
+            .iter_mut()
+            .map(|t| &mut t.tab)
+            .chain(&mut self.core.ws.hist)
+            .for_each(&mut *f);
         self.each_other_tab(f);
     }
 
     /// Every tab of the other panes and windows (those of the core's `Workspace` aside),
     /// shown or in a history.
     pub(crate) fn each_other_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
-        let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
-        panes.flat_map(|p| p.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut p.hist)).for_each(f);
+        let panes = self
+            .panes
+            .iter_mut()
+            .chain(self.popouts.iter_mut().map(|w| &mut w.pane));
+        panes
+            .flat_map(|p| p.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut p.hist))
+            .for_each(f);
     }
 
     /// Every tab shown in the other panes and windows.
     pub(crate) fn each_other_shown_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
-        let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
-        panes.flat_map(|p| p.tabs.iter_mut()).map(|t| &mut t.tab).for_each(f);
+        let panes = self
+            .panes
+            .iter_mut()
+            .chain(self.popouts.iter_mut().map(|w| &mut w.pane));
+        panes
+            .flat_map(|p| p.tabs.iter_mut())
+            .map(|t| &mut t.tab)
+            .for_each(f);
     }
 
     /// Make pane `i` the one that menus, shortcuts and commands work on.
@@ -141,7 +182,10 @@ impl App {
     /// File ▸ New Window: an empty tab in a window of its own.
     pub(crate) fn new_window(&mut self) {
         self.popout_n += 1;
-        self.popouts.push(PopOut { id: egui::ViewportId::from_hash_of(("popout", self.popout_n)), pane: Pane::single(Tab::Empty, self.core.ws.default_mode) });
+        self.popouts.push(PopOut {
+            id: egui::ViewportId::from_hash_of(("popout", self.popout_n)),
+            pane: Pane::single(Tab::Empty, self.core.ws.default_mode),
+        });
     }
 
     /// Move the current tab into its own window.
@@ -150,9 +194,14 @@ impl App {
             return;
         }
         // the tab itself moves: what it holds (an address being typed) goes along
-        let Some(tab) = self.apply_close(self.core.ws.active) else { return };
+        let Some(tab) = self.apply_close(self.core.ws.active) else {
+            return;
+        };
         self.popout_n += 1;
-        self.popouts.push(PopOut { id: egui::ViewportId::from_hash_of(("popout", self.popout_n)), pane: Pane::of(tab) });
+        self.popouts.push(PopOut {
+            id: egui::ViewportId::from_hash_of(("popout", self.popout_n)),
+            pane: Pane::of(tab),
+        });
     }
 
     /// Take the tab at `i` out of the focused pane (`Workspace::take`); its last one closes
@@ -181,7 +230,11 @@ impl App {
     /// Close the tab at `i` (`usize::MAX`: the active one): `Command::CloseTab`, unless it is
     /// the last one of a pane among others, which closes the pane.
     pub(crate) fn close_tab(&mut self, i: usize) {
-        let i = if i == usize::MAX { self.core.ws.active } else { i };
+        let i = if i == usize::MAX {
+            self.core.ws.active
+        } else {
+            i
+        };
         if !self.last_of_panes(i) {
             return self.run_cmd(Command::CloseTab(Some(i)));
         }
@@ -198,7 +251,15 @@ impl App {
     }
 
     /// Tab headers of the pane whose tabs are in `self.core.ws.tabs`.
-    pub(crate) fn tab_strip(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>, avail: f32, h: f32, salt: usize) {
+    pub(crate) fn tab_strip(
+        &self,
+        ui: &mut egui::Ui,
+        p: &Pal,
+        acts: &mut Vec<Act>,
+        avail: f32,
+        h: f32,
+        salt: usize,
+    ) {
         let tw = (avail.max(100.0) / self.core.ws.tabs.len().max(1) as f32).clamp(60.0, 230.0);
         let mut rects = Vec::with_capacity(self.core.ws.tabs.len());
         // the tab being dragged along the strip, and whether it was dropped this frame
@@ -206,7 +267,11 @@ impl App {
         for (i, t) in self.core.ws.tabs.iter().enumerate() {
             // (the output of a script that still runs says so, whatever tab is shown)
             let runs = matches!(&t.tab, Tab::Output(rel) if notes_script::run_of(&self.core, rel).is_some_and(|r| r.active()));
-            let title = if runs { format!("{} …", tab_title(&t.tab)) } else { tab_title(&t.tab) };
+            let title = if runs {
+                format!("{} …", tab_title(&t.tab))
+            } else {
+                tab_title(&t.tab)
+            };
             let on = i == self.core.ws.active;
             let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, h), Sense::click_and_drag());
             rects.push(r);
@@ -215,16 +280,42 @@ impl App {
             }
             let tr = Rect::from_min_max(Pos2::new(r.left(), r.top() + 4.0), r.max);
             if on {
-                ui.painter().rect(tr, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, p.bg, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                ui.painter().hline(tr.x_range().shrink(1.0), tr.bottom() - 0.5, Stroke::new(2.0, p.bg));
+                ui.painter().rect(
+                    tr,
+                    CornerRadius {
+                        nw: 8,
+                        ne: 8,
+                        sw: 0,
+                        se: 0,
+                    },
+                    p.bg,
+                    Stroke::new(1.0, p.border),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().hline(
+                    tr.x_range().shrink(1.0),
+                    tr.bottom() - 0.5,
+                    Stroke::new(2.0, p.bg),
+                );
             } else if resp.hovered() {
                 ui.painter().rect_filled(tr.shrink(3.0), 6.0, p.hover);
             }
-            let mut job = LayoutJob::simple_singleline(title, FontId::proportional(13.5), if on { p.text } else { p.muted });
+            let mut job = LayoutJob::simple_singleline(
+                title,
+                FontId::proportional(13.5),
+                if on { p.text } else { p.muted },
+            );
             job.wrap = egui::text::TextWrapping::truncate_at_width(tw - 44.0);
             let g = ui.painter().layout_job(job);
-            ui.painter().galley(Pos2::new(tr.left() + 14.0, tr.center().y - g.size().y / 2.0), g, p.text);
-            let xr = Rect::from_center_size(Pos2::new(tr.right() - 16.0, tr.center().y), Vec2::splat(18.0));
+            ui.painter().galley(
+                Pos2::new(tr.left() + 14.0, tr.center().y - g.size().y / 2.0),
+                g,
+                p.text,
+            );
+            let xr = Rect::from_center_size(
+                Pos2::new(tr.right() - 16.0, tr.center().y),
+                Vec2::splat(18.0),
+            );
             let xresp = ui.interact(xr, Id::unique(("tabclose", salt, i)), Sense::click());
             if on || resp.hovered() || xresp.hovered() {
                 if xresp.hovered() {
@@ -243,7 +334,14 @@ impl App {
                     ("Split right", Act::Split(false)),
                     ("Split down", Act::Split(true)),
                     ("Open in new window", Act::PopOut),
-                    (if self.stacked { "Unstack tabs" } else { "Stack tabs" }, Act::ToggleStacked),
+                    (
+                        if self.stacked {
+                            "Unstack tabs"
+                        } else {
+                            "Stack tabs"
+                        },
+                        Act::ToggleStacked,
+                    ),
                 ] {
                     if ui.button(crate::i18n::tr(label)).clicked() {
                         acts.push(Act::SelectTab(i));
@@ -264,20 +362,32 @@ impl App {
         if let (Some((from, dropped)), Some(pos)) = (drag, ui.input(|i| i.pointer.interact_pos())) {
             let slot = rects.iter().filter(|r| r.center().x < pos.x).count();
             if slot != from && slot != from + 1 {
-                let x = rects.get(slot).map_or(rects[rects.len() - 1].right() + 2.0, |r| r.left() - 2.0);
+                let x = rects
+                    .get(slot)
+                    .map_or(rects[rects.len() - 1].right() + 2.0, |r| r.left() - 2.0);
                 let y = rects[from].y_range();
-                ui.painter().vline(x, (y.min + 6.0)..=(y.max - 2.0), Stroke::new(2.0, p.accent));
+                ui.painter()
+                    .vline(x, (y.min + 6.0)..=(y.max - 2.0), Stroke::new(2.0, p.accent));
                 if dropped {
                     acts.push(Act::MoveTab(from, slot));
                 }
             }
             if !dropped {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                egui::Area::new(Id::unique(("tabdrag", salt))).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(ui.ctx(), |ui| {
-                    egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                        ui.label(tab_title(&self.core.ws.tabs[from].tab));
+                egui::Area::new(Id::unique(("tabdrag", salt)))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(pos + Vec2::new(12.0, 6.0))
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::new()
+                            .fill(p.side)
+                            .stroke(Stroke::new(1.0, p.border))
+                            .corner_radius(6.0)
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.label(tab_title(&self.core.ws.tabs[from].tab));
+                            });
                     });
-                });
             }
         }
         if icon_btn(ui, "plus", crate::i18n::tr("New tab"), false, p) {
@@ -302,11 +412,22 @@ impl App {
         for i in 0..n {
             let f = |k: usize| k as f32 / n as f32;
             let r = if self.split_down {
-                Rect::from_x_y_ranges(rect.x_range(), (rect.top() + rect.height() * f(i))..=(rect.top() + rect.height() * f(i + 1)))
+                Rect::from_x_y_ranges(
+                    rect.x_range(),
+                    (rect.top() + rect.height() * f(i))..=(rect.top() + rect.height() * f(i + 1)),
+                )
             } else {
-                Rect::from_x_y_ranges((rect.left() + rect.width() * f(i))..=(rect.left() + rect.width() * f(i + 1)), rect.y_range())
+                Rect::from_x_y_ranges(
+                    (rect.left() + rect.width() * f(i))..=(rect.left() + rect.width() * f(i + 1)),
+                    rect.y_range(),
+                )
             };
-            let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("pane", i)).layout(egui::Layout::top_down(Align::Min)));
+            let mut cui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(r)
+                    .id_salt(("pane", i))
+                    .layout(egui::Layout::top_down(Align::Min)),
+            );
             cui.set_clip_rect(r);
             if i != self.focus {
                 self.swap_pane(i);
@@ -322,21 +443,33 @@ impl App {
                     self.tab_strip(ui, p, &mut a, r.width() - 60.0, 34.0, i);
                 });
             });
-            ui.painter().hline(r.x_range(), cui.min_rect().bottom(), Stroke::new(1.0, p.border));
+            ui.painter().hline(
+                r.x_range(),
+                cui.min_rect().bottom(),
+                Stroke::new(1.0, p.border),
+            );
             self.pane_body(&mut cui, &mut a, p);
             if i != self.focus {
                 self.swap_pane(i);
             }
-            let pressed = ui.input(|inp| inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|pos| r.contains(pos)));
+            let pressed = ui.input(|inp| {
+                inp.pointer.any_pressed()
+                    && inp
+                        .pointer
+                        .interact_pos()
+                        .is_some_and(|pos| r.contains(pos))
+            });
             if (pressed || !a.is_empty()) && i != self.focus {
                 new_focus = Some(i);
             }
             out.extend(a);
             if i + 1 < n {
                 if self.split_down {
-                    ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, p.border));
+                    ui.painter()
+                        .hline(r.x_range(), r.bottom(), Stroke::new(1.0, p.border));
                 } else {
-                    ui.painter().vline(r.right(), r.y_range(), Stroke::new(1.0, p.border));
+                    ui.painter()
+                        .vline(r.right(), r.y_range(), Stroke::new(1.0, p.border));
                 }
             }
         }
@@ -360,34 +493,56 @@ impl App {
         let colw = ((avail - spine * n as f32) / n as f32).max(480.0);
         let height = ui.available_height();
         let (keep, pane_keys) = (self.core.ws.active, self.keys_here);
-        egui::ScrollArea::horizontal().id_salt("stack").auto_shrink(false).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for j in 0..n {
-                    let (sr, sresp) = ui.allocate_exact_size(Vec2::new(spine, height), Sense::click());
-                    ui.painter().rect_filled(sr, 0.0, if j == keep { p.bg } else { p.side });
-                    ui.painter().vline(sr.left(), sr.y_range(), Stroke::new(1.0, p.border));
-                    let g = ui.painter().layout_no_wrap(tab_title(&self.core.ws.tabs[j].tab), FontId::proportional(13.0), if j == keep { p.text } else { p.muted });
-                    let pos = Pos2::new(sr.center().x + g.size().y / 2.0, sr.top() + 12.0);
-                    ui.painter().add(egui::epaint::TextShape::new(pos, g, p.text).with_angle(std::f32::consts::FRAC_PI_2));
-                    if sresp.clicked() {
-                        acts.push(Act::SelectTab(j));
+        egui::ScrollArea::horizontal()
+            .id_salt("stack")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for j in 0..n {
+                        let (sr, sresp) =
+                            ui.allocate_exact_size(Vec2::new(spine, height), Sense::click());
+                        ui.painter()
+                            .rect_filled(sr, 0.0, if j == keep { p.bg } else { p.side });
+                        ui.painter()
+                            .vline(sr.left(), sr.y_range(), Stroke::new(1.0, p.border));
+                        let g = ui.painter().layout_no_wrap(
+                            tab_title(&self.core.ws.tabs[j].tab),
+                            FontId::proportional(13.0),
+                            if j == keep { p.text } else { p.muted },
+                        );
+                        let pos = Pos2::new(sr.center().x + g.size().y / 2.0, sr.top() + 12.0);
+                        ui.painter().add(
+                            egui::epaint::TextShape::new(pos, g, p.text)
+                                .with_angle(std::f32::consts::FRAC_PI_2),
+                        );
+                        if sresp.clicked() {
+                            acts.push(Act::SelectTab(j));
+                        }
+                        let (cr, _) =
+                            ui.allocate_exact_size(Vec2::new(colw, height), Sense::hover());
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(cr)
+                                .id_salt(("stackcol", j))
+                                .layout(egui::Layout::top_down(Align::Min)),
+                        );
+                        cui.set_clip_rect(cr.intersect(ui.clip_rect()));
+                        self.core.ws.active = j;
+                        self.keys_here = pane_keys && j == keep;
+                        let mut a = vec![];
+                        self.main_area(&mut cui, &mut a, p);
+                        let pressed = ui.input(|i| {
+                            i.pointer.any_pressed()
+                                && i.pointer.interact_pos().is_some_and(|pos| cr.contains(pos))
+                        });
+                        if pressed || !a.is_empty() {
+                            acts.push(Act::SelectTab(j));
+                        }
+                        acts.extend(a);
                     }
-                    let (cr, _) = ui.allocate_exact_size(Vec2::new(colw, height), Sense::hover());
-                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(cr).id_salt(("stackcol", j)).layout(egui::Layout::top_down(Align::Min)));
-                    cui.set_clip_rect(cr.intersect(ui.clip_rect()));
-                    self.core.ws.active = j;
-                    self.keys_here = pane_keys && j == keep;
-                    let mut a = vec![];
-                    self.main_area(&mut cui, &mut a, p);
-                    let pressed = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pos| cr.contains(pos)));
-                    if pressed || !a.is_empty() {
-                        acts.push(Act::SelectTab(j));
-                    }
-                    acts.extend(a);
-                }
+                });
             });
-        });
         self.core.ws.active = keep;
         self.keys_here = pane_keys;
     }
@@ -396,8 +551,15 @@ impl App {
     pub(crate) fn popouts_ui(&mut self, ctx: &egui::Context, p: &Pal) {
         let mut pops = std::mem::take(&mut self.popouts);
         pops.retain_mut(|po| {
-            let title = po.pane.tabs.get(po.pane.active).map(|t| tab_title(&t.tab)).unwrap_or_default();
-            let builder = egui::ViewportBuilder::default().with_title(format!("{title} — {APP_TITLE}")).with_inner_size([820.0, 720.0]);
+            let title = po
+                .pane
+                .tabs
+                .get(po.pane.active)
+                .map(|t| tab_title(&t.tab))
+                .unwrap_or_default();
+            let builder = egui::ViewportBuilder::default()
+                .with_title(format!("{title} — {APP_TITLE}"))
+                .with_inner_size([820.0, 720.0]);
             let mut open = true;
             let mut pane = std::mem::take(&mut po.pane);
             ctx.show_viewport_immediate(po.id, builder, |ui, _class| {
@@ -405,27 +567,40 @@ impl App {
                 let previous_pane = std::mem::replace(&mut self.pane_key, POPOUT_PANE);
                 self.keys_here = true; // a window has its own keyboard input
                 let mut acts = vec![];
-                egui::Panel::top("ptabs").exact_size(36.0).frame(egui::Frame::new().fill(p.side)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.add_space(8.0);
-                        let w = ui.available_width() - 40.0;
-                        self.tab_strip(ui, p, &mut acts, w, 36.0, 1000);
+                egui::Panel::top("ptabs")
+                    .exact_size(36.0)
+                    .frame(egui::Frame::new().fill(p.side))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.add_space(8.0);
+                            let w = ui.available_width() - 40.0;
+                            self.tab_strip(ui, p, &mut acts, w, 36.0, 1000);
+                        });
                     });
-                });
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
-                    self.main_area(ui, &mut acts, p);
-                });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(p.bg))
+                    .show(ui, |ui| {
+                        self.main_area(ui, &mut acts, p);
+                    });
                 // structural commands belong to the main window
                 acts.retain(|a| !matches!(a, Act::Split(_) | Act::PopOut | Act::ToggleStacked));
                 let ctx2 = ui.ctx().clone();
                 for a in acts {
                     if let Act::CloseTab(i) = a {
-                        let i = if i == usize::MAX { self.core.ws.active } else { i };
+                        let i = if i == usize::MAX {
+                            self.core.ws.active
+                        } else {
+                            i
+                        };
                         if i < self.core.ws.tabs.len() {
                             self.core.ws.tabs.remove(i);
                         }
-                        self.core.ws.active = self.core.ws.active.min(self.core.ws.tabs.len().saturating_sub(1));
+                        self.core.ws.active = self
+                            .core
+                            .ws
+                            .active
+                            .min(self.core.ws.tabs.len().saturating_sub(1));
                         continue;
                     }
                     self.apply(a, &ctx2);
@@ -462,16 +637,36 @@ impl App {
             ui.add_space(12.0);
             if let Some(cur) = self.current() {
                 for f in cur.parent().into_iter().flat_map(|p| p.components()) {
-                    ui.label(RichText::new(f.as_os_str().to_string_lossy()).size(14.5).color(p.muted));
+                    ui.label(
+                        RichText::new(f.as_os_str().to_string_lossy())
+                            .size(14.5)
+                            .color(p.muted),
+                    );
                     ui.label(RichText::new(" / ").size(14.5).color(p.faint));
                 }
                 // (a script by its whole name, as its tab has it)
-                let name = if matches!(tab, Tab::Script(_)) { cur.file_name() } else { cur.file_stem() };
+                let name = if matches!(tab, Tab::Script(_)) {
+                    cur.file_name()
+                } else {
+                    cur.file_stem()
+                };
                 ui.label(RichText::new(name.unwrap_or_default().to_string_lossy()).size(14.5));
             } else if let Tab::Diff { rel, .. } = &tab {
-                ui.label(RichText::new(format!("{} {}", crate::i18n::tr("Changes of"), rel_str(rel))).size(14.5).color(p.muted));
+                ui.label(
+                    RichText::new(format!(
+                        "{} {}",
+                        crate::i18n::tr("Changes of"),
+                        rel_str(rel)
+                    ))
+                    .size(14.5)
+                    .color(p.muted),
+                );
             } else if let Tab::Output(rel) = &tab {
-                ui.label(RichText::new(format!("{} {}", crate::i18n::tr("Output of"), rel_str(rel))).size(14.5).color(p.muted));
+                ui.label(
+                    RichText::new(format!("{} {}", crate::i18n::tr("Output of"), rel_str(rel)))
+                        .size(14.5)
+                        .color(p.muted),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
@@ -488,16 +683,38 @@ impl App {
                         };
                         let note = matches!(tab, Tab::Note(_));
                         if note {
-                            if ui.add(egui::Button::selectable(self.doc_backlinks, tr("Backlinks in document"))).clicked() {
+                            if ui
+                                .add(egui::Button::selectable(
+                                    self.doc_backlinks,
+                                    tr("Backlinks in document"),
+                                ))
+                                .clicked()
+                            {
                                 acts.push(Act::DocBacklinks);
                                 ui.close();
                             }
-                            if ui.add(egui::Button::selectable(mode == Mode::Reading, tr("Reading view"))).clicked() {
+                            if ui
+                                .add(egui::Button::selectable(
+                                    mode == Mode::Reading,
+                                    tr("Reading view"),
+                                ))
+                                .clicked()
+                            {
                                 acts.push(Act::ToggleReading);
                                 ui.close();
                             }
-                            if ui.add(egui::Button::selectable(mode == Mode::Source, tr("Source mode"))).clicked() {
-                                acts.push(Act::SetMode(if mode == Mode::Source { Mode::Live } else { Mode::Source }));
+                            if ui
+                                .add(egui::Button::selectable(
+                                    mode == Mode::Source,
+                                    tr("Source mode"),
+                                ))
+                                .clicked()
+                            {
+                                acts.push(Act::SetMode(if mode == Mode::Source {
+                                    Mode::Live
+                                } else {
+                                    Mode::Source
+                                }));
                                 ui.close();
                             }
                             ui.separator();
@@ -508,9 +725,23 @@ impl App {
                         ui.separator();
                         item(ui, acts, "Rename…", Act::StartRename(cur.clone()));
                         item(ui, acts, "Move file to…", Act::Palette(PKind::MoveTo));
-                        item(ui, acts, if self.bookmarked(&cur) { "Remove bookmark" } else { "Bookmark…" }, Act::ToggleBookmark(cur.clone()));
+                        item(
+                            ui,
+                            acts,
+                            if self.bookmarked(&cur) {
+                                "Remove bookmark"
+                            } else {
+                                "Bookmark…"
+                            },
+                            Act::ToggleBookmark(cur.clone()),
+                        );
                         if note {
-                            item(ui, acts, "Merge entire file with…", Act::Palette(PKind::Merge));
+                            item(
+                                ui,
+                                acts,
+                                "Merge entire file with…",
+                                Act::Palette(PKind::Merge),
+                            );
                             item(ui, acts, "Add file property", Act::AddProperty);
                             item(ui, acts, "Export to PDF…", Act::Menu("export_pdf"));
                             ui.separator();
@@ -531,7 +762,11 @@ impl App {
                             item(ui, acts, "Open version history", Act::Recovery);
                         }
                         ui.menu_button(tr("Open linked view"), |ui| {
-                            for (label, v) in [("Backlinks", RightView::Backlinks), ("Outgoing links", RightView::Outgoing), ("Outline", RightView::Outline)] {
+                            for (label, v) in [
+                                ("Backlinks", RightView::Backlinks),
+                                ("Outgoing links", RightView::Outgoing),
+                                ("Outline", RightView::Outline),
+                            ] {
                                 if ui.button(tr(label)).clicked() {
                                     acts.push(Act::RightView(v));
                                     ui.close();
@@ -543,24 +778,44 @@ impl App {
                         if !matches!(tab, Tab::Script(_)) {
                             item(ui, acts, "Open in default app", Act::Menu("open_default"));
                         }
-                        item(ui, acts, if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in system explorer" }, Act::Menu("reveal_os"));
-                        item(ui, acts, "Reveal file in navigation", Act::Reveal(cur.clone()));
+                        item(
+                            ui,
+                            acts,
+                            if cfg!(target_os = "macos") {
+                                "Reveal in Finder"
+                            } else {
+                                "Show in system explorer"
+                            },
+                            Act::Menu("reveal_os"),
+                        );
+                        item(
+                            ui,
+                            acts,
+                            "Reveal file in navigation",
+                            Act::Reveal(cur.clone()),
+                        );
                         ui.separator();
                         item(ui, acts, "Delete file", Act::AskDelete(cur.clone()));
                     });
                     if let Tab::Script(rel) = &tab {
                         // run: what it prints is shown in a tab of its own
-                        let running = notes_script::run_of(&self.core, rel).is_some_and(|r| r.active());
+                        let running =
+                            notes_script::run_of(&self.core, rel).is_some_and(|r| r.active());
                         if running {
                             if icon_btn(ui, "pause", crate::i18n::tr("Stop the script"), false, p) {
                                 acts.push(Act::Cmd(Command::StopScript(Some(rel.clone()))));
                             }
-                        } else if icon_btn(ui, "play", crate::i18n::tr("Run the script"), false, p) {
+                        } else if icon_btn(ui, "play", crate::i18n::tr("Run the script"), false, p)
+                        {
                             acts.push(Act::Cmd(Command::RunScript(Some(rel.clone()))));
                         }
                     }
                     if let Tab::Note(_) = tab {
-                        let (icon, tip) = if mode == Mode::Reading { ("pencil", "Switch to editing view") } else { ("book", "Switch to reading view") };
+                        let (icon, tip) = if mode == Mode::Reading {
+                            ("pencil", "Switch to editing view")
+                        } else {
+                            ("book", "Switch to reading view")
+                        };
                         if icon_btn(ui, icon, &format!("{tip} ({})", key_hint("E")), false, p) {
                             acts.push(Act::ToggleReading);
                         }
@@ -570,31 +825,64 @@ impl App {
         });
 
         // (the folder its files are read from: `Vault::folder`)
-        let vault = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
+        let vault = self
+            .core
+            .vault
+            .folder()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         let size = self.font_size;
         match tab.clone() {
             Tab::Empty => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.3);
-                    ui.label(RichText::new(crate::i18n::tr("No file is open")).size(22.0).color(p.muted));
+                    ui.label(
+                        RichText::new(crate::i18n::tr("No file is open"))
+                            .size(22.0)
+                            .color(p.muted),
+                    );
                     ui.add_space(12.0);
                     for (t, a) in [
-                        (format!("Create new note ({})", key_hint("N")), Act::NewNote(PathBuf::new())),
-                        (format!("Go to file ({})", key_hint("O")), Act::Palette(PKind::Switcher)),
+                        (
+                            format!("Create new note ({})", key_hint("N")),
+                            Act::NewNote(PathBuf::new()),
+                        ),
+                        (
+                            format!("Go to file ({})", key_hint("O")),
+                            Act::Palette(PKind::Switcher),
+                        ),
                         ("Open graph view".to_string(), Act::Graph),
                         ("Open web viewer".to_string(), Act::OpenWeb(String::new())),
                         ("Close".to_string(), Act::CloseTab(usize::MAX)),
                     ] {
-                        if ui.add(egui::Label::new(RichText::new(t).size(15.0).color(p.accent)).sense(Sense::click())).clicked() {
+                        if ui
+                            .add(
+                                egui::Label::new(RichText::new(t).size(15.0).color(p.accent))
+                                    .sense(Sense::click()),
+                            )
+                            .clicked()
+                        {
                             acts.push(a);
                         }
                         ui.add_space(4.0);
                     }
                 });
             }
-            Tab::Note(rel) | Tab::Canvas(rel) | Tab::Base(rel) | Tab::Script(rel) if self.core.vault.unreadable().contains(&rel) => {
+            Tab::Note(rel) | Tab::Canvas(rel) | Tab::Base(rel) | Tab::Script(rel)
+                if self.core.vault.unreadable().contains(&rel) =>
+            {
                 ui.add_space(30.0);
-                ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::tr("“{}” could not be read. It is not shown and stays untouched.").replace("{}", &rel_str(&rel))).color(p.muted)));
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(
+                            crate::i18n::tr(
+                                "“{}” could not be read. It is not shown and stays untouched.",
+                            )
+                            .replace("{}", &rel_str(&rel)),
+                        )
+                        .color(p.muted),
+                    )
+                });
             }
             Tab::Graph => self.graph(ui, acts, p),
             Tab::Web(url) => self.web_view(ui, &url, p),
@@ -602,8 +890,12 @@ impl App {
                 use notes_core::content::Kind;
                 match notes_core::content::kind(&rel_str(&rel)) {
                     Kind::Pdf | Kind::Audio => media::view(ui, &vault.join(&rel), p),
-                    Kind::Text(notes_core::content::Lang::Html) => self.html_view(ui, &rel, &vault, size, p),
-                    Kind::Text(lang) => crate::files::text_view(ui, &vault.join(&rel), lang, size, p),
+                    Kind::Text(notes_core::content::Lang::Html) => {
+                        self.html_view(ui, &rel, &vault, size, p)
+                    }
+                    Kind::Text(lang) => {
+                        crate::files::text_view(ui, &vault.join(&rel), lang, size, p)
+                    }
                     Kind::Sheets => crate::files::book_view(ui, &vault.join(&rel), size, p),
                     Kind::Document | Kind::Slides => self.document_view(ui, &rel, &vault, p, acts),
                     Kind::Image => crate::files::image_view(ui, &vault.join(&rel), p),
@@ -622,11 +914,23 @@ impl App {
                 let mut outs = vec![];
                 let keys = self.keys_here;
                 if let Some((b, st)) = self.bases.get_mut(&rel) {
-                    egui::ScrollArea::both().id_salt(("base", &rel)).auto_shrink(false).show(ui, |ui| {
-                        egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 20, top: 6, bottom: 40 }).show(ui, |ui| {
-                            outs = bases::ui::show(ui, b, st, &ix, this, &folder, p, false, keys);
+                    egui::ScrollArea::both()
+                        .id_salt(("base", &rel))
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin {
+                                    left: 20,
+                                    right: 20,
+                                    top: 6,
+                                    bottom: 40,
+                                })
+                                .show(ui, |ui| {
+                                    outs = bases::ui::show(
+                                        ui, b, st, &ix, this, &folder, p, false, keys,
+                                    );
+                                });
                         });
-                    });
                 }
                 self.base_outs(outs, Some(&rel), acts);
             }
@@ -673,16 +977,29 @@ impl App {
     /// Both belong to the tab (`TabS::id`), not to where it is drawn: they stay with it when
     /// tabs around it close, when it is moved along the strip or into a window of its own.
     fn web_view(&mut self, ui: &mut egui::Ui, url: &str, p: &Pal) {
-        let Some(key) = self.core.ws.tabs.get(self.core.ws.active).map(|t| t.id) else { return };
+        let Some(key) = self.core.ws.tabs.get(self.core.ws.active).map(|t| t.id) else {
+            return;
+        };
         let engine = self.core.stored.engine();
         let buf = self.web_buf(key, url);
         let mut go = None;
         ui.horizontal(|ui| {
             ui.add_space(10.0);
-            icons::draw(ui.painter(), Rect::from_min_size(ui.cursor().min, Vec2::splat(24.0)), "globe", p.muted);
+            icons::draw(
+                ui.painter(),
+                Rect::from_min_size(ui.cursor().min, Vec2::splat(24.0)),
+                "globe",
+                p.muted,
+            );
             ui.add_space(28.0);
             // the field is the tab's as well: its cursor and undo are not those of the tab shown here before
-            let r = ui.add(egui::TextEdit::singleline(buf).id(Id::unique(("webaddr", key))).hint_text(crate::i18n::tr("Search or enter a web address")).desired_width(ui.available_width() - 120.0).margin(Vec2::new(8.0, 5.0)));
+            let r = ui.add(
+                egui::TextEdit::singleline(buf)
+                    .id(Id::unique(("webaddr", key)))
+                    .hint_text(crate::i18n::tr("Search or enter a web address"))
+                    .desired_width(ui.available_width() - 120.0)
+                    .margin(Vec2::new(8.0, 5.0)),
+            );
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 go = Some(buf.clone());
             }
@@ -703,7 +1020,15 @@ impl App {
             Tab::Web(u) => u,
             _ => return,
         };
-        let say = |t: &str| ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr(t), FontId::proportional(16.0), p.muted);
+        let say = |t: &str| {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                crate::i18n::tr(t),
+                FontId::proportional(16.0),
+                p.muted,
+            )
+        };
         if url.is_empty() {
             say("Enter an address above.");
         } else if !cfg!(any(target_os = "macos", target_os = "windows")) {
@@ -721,9 +1046,20 @@ impl App {
     /// A document of a word processor or a presentation: the Markdown made from it, at the
     /// width of a note.
     /// Its links are followed as a note's are.
-    fn document_view(&mut self, ui: &mut egui::Ui, rel: &Path, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
+    fn document_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        rel: &Path,
+        vault: &Path,
+        p: &Pal,
+        acts: &mut Vec<Act>,
+    ) {
         let avail = ui.available_width();
-        let width = if self.readable { 700.0f32.min(avail - 48.0) } else { avail - 80.0 };
+        let width = if self.readable {
+            700.0f32.min(avail - 48.0)
+        } else {
+            avail - 80.0
+        };
         let side = ((avail - width) / 2.0).max(16.0);
         let mut clicks = vec![];
         {
@@ -752,21 +1088,47 @@ impl App {
         let path = vault.join(rel);
         let lang = notes_core::content::Lang::Html;
         // ponytail: the native view is a child of the main window, as a web tab's is
-        let key = self.core.ws.tabs.get(self.core.ws.active).map(|t| t.id).filter(|_| PAGES && self.pane_key != POPOUT_PANE);
-        let Some(key) = key else { return crate::files::text_view(ui, &path, lang, size, p) };
+        let key = self
+            .core
+            .ws
+            .tabs
+            .get(self.core.ws.active)
+            .map(|t| t.id)
+            .filter(|_| PAGES && self.pane_key != POPOUT_PANE);
+        let Some(key) = key else {
+            return crate::files::text_view(ui, &path, lang, size, p);
+        };
         let raw = crate::files::is_raw(&path);
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             let tr = crate::i18n::tr;
-            if ui.add(egui::Button::selectable(!raw, RichText::new(tr("Page")).size(12.5))).clicked() {
+            if ui
+                .add(egui::Button::selectable(
+                    !raw,
+                    RichText::new(tr("Page")).size(12.5),
+                ))
+                .clicked()
+            {
                 crate::files::set_raw(&path, false);
             }
-            if ui.add(egui::Button::selectable(raw, RichText::new(tr("As in file")).size(12.5))).clicked() {
+            if ui
+                .add(egui::Button::selectable(
+                    raw,
+                    RichText::new(tr("As in file")).size(12.5),
+                ))
+                .clicked()
+            {
                 crate::files::set_raw(&path, true);
             }
             if !raw {
                 ui.add_space(8.0);
-                ui.label(RichText::new(tr("Scripts do not run, and nothing is loaded from the web.")).size(12.5).color(p.muted));
+                ui.label(
+                    RichText::new(tr(
+                        "Scripts do not run, and nothing is loaded from the web.",
+                    ))
+                    .size(12.5)
+                    .color(p.muted),
+                );
             }
         });
         if raw {
@@ -781,7 +1143,10 @@ impl App {
     /// The address being typed in the web tab `id`, which shows `url`. Text typed over
     /// another address than `url` is not this page's: the tab went on (back, forward).
     fn web_buf(&mut self, id: u64, url: &str) -> &mut String {
-        let b = self.web_bufs.entry(id).or_insert_with(|| (url.to_string(), url.to_string()));
+        let b = self
+            .web_bufs
+            .entry(id)
+            .or_insert_with(|| (url.to_string(), url.to_string()));
         if b.0 != url {
             *b = (url.to_string(), url.to_string());
         }
@@ -809,12 +1174,26 @@ impl App {
         // (an HTML file is shown by a native view as well: `html_view`)
         let page = |t: &Tab| match t {
             Tab::Web(_) => true,
-            Tab::File(rel) => notes_core::content::text_lang(rel) == Some(notes_core::content::Lang::Html),
+            Tab::File(rel) => {
+                notes_core::content::text_lang(rel) == Some(notes_core::content::Lang::Html)
+            }
             _ => false,
         };
-        let web = |tabs: &[TabS]| tabs.iter().filter(|t| page(&t.tab)).map(|t| t.id).collect::<Vec<_>>();
-        let main: HashSet<u64> = web(&self.core.ws.tabs).into_iter().chain(self.panes.iter().flat_map(|p| web(&p.tabs))).collect();
-        let all = main.iter().copied().chain(self.popouts.iter().flat_map(|w| web(&w.pane.tabs))).collect();
+        let web = |tabs: &[TabS]| {
+            tabs.iter()
+                .filter(|t| page(&t.tab))
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        let main: HashSet<u64> = web(&self.core.ws.tabs)
+            .into_iter()
+            .chain(self.panes.iter().flat_map(|p| web(&p.tabs)))
+            .collect();
+        let all = main
+            .iter()
+            .copied()
+            .chain(self.popouts.iter().flat_map(|w| web(&w.pane.tabs)))
+            .collect();
         (all, main)
     }
 
@@ -825,7 +1204,12 @@ impl App {
     // ponytail: hidden whole, wherever the thing on top stands; compare the rectangles if a
     // page should stay visible beside a small menu
     fn web_covered(&self, ctx: &egui::Context) -> bool {
-        self.modal_open() || self.devtools || self.peek.is_some() || self.error.is_some() || self.core.vault.watch_error().is_some() || egui::Popup::is_any_open(ctx)
+        self.modal_open()
+            || self.devtools
+            || self.peek.is_some()
+            || self.error.is_some()
+            || self.core.vault.watch_error().is_some()
+            || egui::Popup::is_any_open(ctx)
     }
 
     /// Whether something is open that takes the keys and stands before the window until
@@ -834,15 +1218,26 @@ impl App {
     /// has is named here, and only here: what must not open on top of another (a dialog
     /// that asks for something while the user types elsewhere) asks this.
     pub(crate) fn modal_open(&self) -> bool {
-        (self.core.vault.root.is_none() || self.manage || self.git_ui.clone.is_some()) || self.dialog_open()
+        (self.core.vault.root.is_none() || self.manage || self.git_ui.clone.is_some())
+            || self.dialog_open()
     }
 
     /// The same, but for the vault manager and the form a repository is cloned with: what
     /// a clone asks and says (to sign in, a problem) is shown over these two.
     pub(crate) fn dialog_open(&self) -> bool {
-        (self.settings || self.agent_ui.settings_shown() || self.help || self.release_notes || self.debug_info || self.quit_ask)
+        (self.settings
+            || self.agent_ui.settings_shown()
+            || self.help
+            || self.release_notes
+            || self.debug_info
+            || self.quit_ask)
             || (self.palette.is_some() || self.slides.is_some() || self.renaming.is_some())
-            || (self.confirm_delete.is_some() || self.git_ui.abort || self.git_ui.sign_in.is_some() || self.vault_prefs.is_some() || self.git_ui.problem.is_some() || self.git_ui.conflicts.is_some())
+            || (self.confirm_delete.is_some()
+                || self.git_ui.abort
+                || self.git_ui.sign_in.is_some()
+                || self.vault_prefs.is_some()
+                || self.git_ui.problem.is_some()
+                || self.git_ui.conflicts.is_some())
             || !(self.core.vault.conflicts().is_empty() && self.link_choices.is_empty())
     }
 
@@ -854,11 +1249,18 @@ impl App {
         let (all, main) = self.web_tabs();
         self.web_bufs.retain(|k, _| all.contains(k));
         let covered = self.web_covered(ctx);
-        self.web_shown = want.iter().map(|(k, _, _)| *k).filter(|k| !covered && main.contains(k)).collect();
+        self.web_shown = want
+            .iter()
+            .map(|(k, _, _)| *k)
+            .filter(|k| !covered && main.contains(k))
+            .collect();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let z = ctx.zoom_factor();
-            let bounds = |r: Rect| wry::Rect { position: wry::dpi::LogicalPosition::new(r.left() * z, r.top() * z).into(), size: wry::dpi::LogicalSize::new(r.width() * z, r.height() * z).into() };
+            let bounds = |r: Rect| wry::Rect {
+                position: wry::dpi::LogicalPosition::new(r.left() * z, r.top() * z).into(),
+                size: wry::dpi::LogicalSize::new(r.width() * z, r.height() * z).into(),
+            };
             // Closed tabs release their views immediately. Hidden pages retain the existing idle limit.
             self.webviews.retain(|k, _| main.contains(k));
             for (k, (wv, url, idle)) in self.webviews.iter_mut() {
@@ -884,7 +1286,10 @@ impl App {
                 if self.webviews.contains_key(&k) {
                     continue;
                 }
-                let mut b = wry::WebViewBuilder::new().with_url(&u).with_visible(!covered).with_bounds(bounds(r));
+                let mut b = wry::WebViewBuilder::new()
+                    .with_url(&u)
+                    .with_visible(!covered)
+                    .with_bounds(bounds(r));
                 if let (true, Some(vault)) = (u.starts_with(&page_base()), vault.clone()) {
                     // a file of the vault: it gets the files of the vault and nothing else, it
                     // runs no scripts, and it stays where it is (a link to the web opens in
@@ -892,7 +1297,9 @@ impl App {
                     let ctx = ctx.clone();
                     b = b
                         .with_javascript_disabled()
-                        .with_custom_protocol(PAGE_SCHEME.to_string(), move |_, req| page_response(&vault, req.uri().path()))
+                        .with_custom_protocol(PAGE_SCHEME.to_string(), move |_, req| {
+                            page_response(&vault, req.uri().path())
+                        })
                         .with_navigation_handler(move |to| {
                             let here = to.starts_with(&page_base()) || to == "about:blank";
                             if !here && (to.starts_with("http://") || to.starts_with("https://")) {
@@ -931,15 +1338,35 @@ const PAGE_POLICY: &str = "default-src 'none'; img-src 'self' nvfile: data: blob
 /// The address of the vault for a web view; the path of a file in the vault follows it.
 fn page_base() -> String {
     // (WebView2 knows a scheme of the app's own as a host)
-    if cfg!(target_os = "windows") { format!("http://{PAGE_SCHEME}.localhost/") } else { format!("{PAGE_SCHEME}://localhost/") }
+    if cfg!(target_os = "windows") {
+        format!("http://{PAGE_SCHEME}.localhost/")
+    } else {
+        format!("{PAGE_SCHEME}://localhost/")
+    }
 }
 
 /// The address of the HTML file `rel` of `vault`. It names the state of the file as well: a
 /// file that changed on disk has another address, and is loaded anew.
 // ponytail: asked of the file system in every frame that shows the page; let the watcher say it if that shows
 fn page_address(vault: &Path, rel: &Path) -> String {
-    let state = fs::metadata(vault.join(rel)).map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()))).unwrap_or_default();
-    format!("{}{}?v={}-{}", page_base(), notes_core::paths::pct_encode(&rel_str(rel)), state.0, state.1)
+    let state = fs::metadata(vault.join(rel))
+        .map(|m| {
+            (
+                m.len(),
+                m.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis()),
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{}{}?v={}-{}",
+        page_base(),
+        notes_core::paths::pct_encode(&rel_str(rel)),
+        state.0,
+        state.1
+    )
 }
 
 /// What a page gets for the path `path` of an address in the vault: the file there and its
@@ -947,7 +1374,11 @@ fn page_address(vault: &Path, rel: &Path) -> String {
 // (only a system with a web view serves pages: see `PAGES`)
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn page_file(vault: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
-    let path = path.split(['?', '#']).next().unwrap_or_default().trim_start_matches('/');
+    let path = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('/');
     // (a `+` in an address path is a plus)
     let rel = PathBuf::from(notes_core::paths::pct_decode(&path.replace('+', "%2B")));
     if !notes_core::paths::inside(&rel) {
@@ -960,9 +1391,14 @@ fn page_file(vault: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
 /// The answer to a web view that asks for `path`: the file with what it may do, or nothing.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn page_response(vault: &Path, path: &str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
-    let b = wry::http::Response::builder().header("Content-Security-Policy", PAGE_POLICY).header("Cache-Control", "no-store");
+    let b = wry::http::Response::builder()
+        .header("Content-Security-Policy", PAGE_POLICY)
+        .header("Cache-Control", "no-store");
     match page_file(vault, path) {
-        Some((mime, bytes)) => b.status(200).header("Content-Type", mime).body(bytes.into()),
+        Some((mime, bytes)) => b
+            .status(200)
+            .header("Content-Type", mime)
+            .body(bytes.into()),
         None => b.status(404).body(Vec::new().into()),
     }
     .unwrap_or_default()
@@ -992,18 +1428,49 @@ mod tests {
         let rel = Path::new("Saved pages/a+b ü.html");
         let at = page_address(&vault, rel);
         let path = at.strip_prefix(&page_base()).unwrap();
-        assert!(path.starts_with("Saved%20pages/a%2Bb%20%C3%BC.html?v=9-"), "{path}");
-        assert_eq!(page_file(&vault, &format!("/{path}")), Some(("text/html", b"<p>hi</p>".to_vec())));
-        assert_eq!(page_file(&vault, "/Saved%20pages/s.css#top"), Some(("text/css", b"p{}".to_vec())));
-        assert_eq!(page_file(&vault, "/Saved pages/a+b ü.html").map(|f| f.0), Some("text/html"));
-        for out in ["/../secret.txt", "/Saved%20pages/../../secret.txt", "/%2e%2e/secret.txt", "/..%5Csecret.txt", "/", "", "/none.html", "/Saved%20pages"] {
+        assert!(
+            path.starts_with("Saved%20pages/a%2Bb%20%C3%BC.html?v=9-"),
+            "{path}"
+        );
+        assert_eq!(
+            page_file(&vault, &format!("/{path}")),
+            Some(("text/html", b"<p>hi</p>".to_vec()))
+        );
+        assert_eq!(
+            page_file(&vault, "/Saved%20pages/s.css#top"),
+            Some(("text/css", b"p{}".to_vec()))
+        );
+        assert_eq!(
+            page_file(&vault, "/Saved pages/a+b ü.html").map(|f| f.0),
+            Some("text/html")
+        );
+        for out in [
+            "/../secret.txt",
+            "/Saved%20pages/../../secret.txt",
+            "/%2e%2e/secret.txt",
+            "/..%5Csecret.txt",
+            "/",
+            "",
+            "/none.html",
+            "/Saved%20pages",
+        ] {
             assert_eq!(page_file(&vault, out), None, "{out}");
         }
         let abs = dir.join("secret.txt");
-        assert_eq!(page_file(&vault, &format!("/{}", notes_core::paths::pct_encode(&abs.to_string_lossy()))), None);
+        assert_eq!(
+            page_file(
+                &vault,
+                &format!("/{}", notes_core::paths::pct_encode(&abs.to_string_lossy()))
+            ),
+            None
+        );
         fs::write(vault.join(rel), "<p>changed</p>").unwrap();
         assert_ne!(page_address(&vault, rel), at);
-        assert!(PAGE_POLICY.contains("default-src 'none'") && !PAGE_POLICY.contains("script-src") && !PAGE_POLICY.contains("http"));
+        assert!(
+            PAGE_POLICY.contains("default-src 'none'")
+                && !PAGE_POLICY.contains("script-src")
+                && !PAGE_POLICY.contains("http")
+        );
 
         // its tab is among those a native view is kept for
         let mut app = App::new();
@@ -1041,7 +1508,10 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
 
         let renamed = Tab::Note("New.md".into());
-        assert_eq!([focused, unfocused, popped, back], [renamed.clone(), renamed.clone(), renamed.clone(), renamed]);
+        assert_eq!(
+            [focused, unfocused, popped, back],
+            [renamed.clone(), renamed.clone(), renamed.clone(), renamed]
+        );
     }
 
     #[test]
@@ -1065,10 +1535,16 @@ mod tests {
         assert_eq!((app.panes.len(), app.focus), (1, 0));
         assert_eq!(app.tab(), Tab::Note(PathBuf::from("a.md")));
         assert_eq!(app.web_address("example.org"), "https://example.org");
-        assert_eq!(app.web_address("rust egui"), "https://html.duckduckgo.com/html/?q=rust%20egui");
+        assert_eq!(
+            app.web_address("rust egui"),
+            "https://html.duckduckgo.com/html/?q=rust%20egui"
+        );
         // (the engine of the settings is the one searched with)
         app.core.stored.web_engine = "Wikipedia".into();
-        assert_eq!(app.web_address("rust egui"), "https://en.wikipedia.org/w/index.php?search=rust%20egui");
+        assert_eq!(
+            app.web_address("rust egui"),
+            "https://en.wikipedia.org/w/index.php?search=rust%20egui"
+        );
     }
 
     #[test]
@@ -1083,25 +1559,56 @@ mod tests {
         app.open(PathBuf::from("a.md"), false);
         app.open(PathBuf::from("b.md"), true);
         app.open(PathBuf::from("c.md"), true);
-        let order = |app: &App| app.core.ws.tabs.iter().map(|t| tab_title(&t.tab)).collect::<Vec<_>>();
-        assert_eq!((order(&app), app.core.ws.active), (vec!["a".to_string(), "b".into(), "c".into()], 2));
+        let order = |app: &App| {
+            app.core
+                .ws
+                .tabs
+                .iter()
+                .map(|t| tab_title(&t.tab))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (order(&app), app.core.ws.active),
+            (vec!["a".to_string(), "b".into(), "c".into()], 2)
+        );
         // the active tab moves to the front and stays active
         app.move_tab(2, 0);
-        assert_eq!((order(&app), app.core.ws.active), (vec!["c".to_string(), "a".into(), "b".into()], 0));
+        assert_eq!(
+            (order(&app), app.core.ws.active),
+            (vec!["c".to_string(), "a".into(), "b".into()], 0)
+        );
         // another tab moves past the active one, which keeps its identity
         app.move_tab(1, 3);
-        assert_eq!((order(&app), app.tab()), (vec!["c".to_string(), "b".into(), "a".into()], Tab::Note(PathBuf::from("c.md"))));
+        assert_eq!(
+            (order(&app), app.tab()),
+            (
+                vec!["c".to_string(), "b".into(), "a".into()],
+                Tab::Note(PathBuf::from("c.md"))
+            )
+        );
         app.core.ws.active = 2;
         app.move_tab(0, 2);
-        assert_eq!((order(&app), app.tab()), (vec!["b".to_string(), "c".into(), "a".into()], Tab::Note(PathBuf::from("a.md"))));
+        assert_eq!(
+            (order(&app), app.tab()),
+            (
+                vec!["b".to_string(), "c".into(), "a".into()],
+                Tab::Note(PathBuf::from("a.md"))
+            )
+        );
         // dropping on its own slot or out of range changes nothing
         app.move_tab(1, 1);
         app.move_tab(1, 2);
         app.move_tab(7, 0);
-        assert_eq!((order(&app), app.core.ws.active), (vec!["b".to_string(), "c".into(), "a".into()], 2));
+        assert_eq!(
+            (order(&app), app.core.ws.active),
+            (vec!["b".to_string(), "c".into(), "a".into()], 2)
+        );
         // the saved session carries the new order
         let session = app.session();
-        let lines: Vec<&str> = session.lines().map(|l| l.split('\t').next_back().unwrap_or("")).collect();
+        let lines: Vec<&str> = session
+            .lines()
+            .map(|l| l.split('\t').next_back().unwrap_or(""))
+            .collect();
         assert_eq!(lines, ["2", "b.md", "c.md", "a.md"]);
     }
 
@@ -1111,7 +1618,9 @@ mod tests {
     const LIST: &str = "views:\n  - type: table\n    name: T\n";
 
     fn card(t: &str) -> String {
-        format!("{{\"nodes\":[{{\"id\":\"1\",\"type\":\"text\",\"text\":\"{t}\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}}],\"edges\":[]}}")
+        format!(
+            "{{\"nodes\":[{{\"id\":\"1\",\"type\":\"text\",\"text\":\"{t}\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}}],\"edges\":[]}}"
+        )
     }
 
     /// A vault with two notes, a canvas and a base, and the app on the note A.
@@ -1119,7 +1628,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nv-pane-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        for (f, t) in [("A.md", "note"), ("B.md", "other"), ("C.canvas", BOARD), ("L.base", LIST)] {
+        for (f, t) in [
+            ("A.md", "note"),
+            ("B.md", "other"),
+            ("C.canvas", BOARD),
+            ("L.base", LIST),
+        ] {
             fs::write(dir.join(f), t).unwrap();
         }
         let mut app = App::new();
@@ -1131,16 +1645,29 @@ mod tests {
 
     /// How many canvases, bases, known file texts and saved copies are held.
     fn held(app: &App) -> [usize; 4] {
-        [app.canvases.len(), app.bases.len(), app.core.vault.known().len(), app.core.vault.written().len()]
+        [
+            app.canvases.len(),
+            app.bases.len(),
+            app.core.vault.known().len(),
+            app.core.vault.written().len(),
+        ]
     }
 
     fn cards(app: &App) -> Vec<String> {
-        app.canvases[Path::new("C.canvas")].doc.nodes.iter().filter_map(|n| n.text.clone()).collect()
+        app.canvases[Path::new("C.canvas")]
+            .doc
+            .nodes
+            .iter()
+            .filter_map(|n| n.text.clone())
+            .collect()
     }
 
     fn add_card(app: &mut App, t: &str) {
         let view = app.canvases.get_mut(Path::new("C.canvas")).unwrap();
-        view.doc.nodes.push(canvas::Node { text: Some(t.into()), ..canvas::Node::new("text", Vec2::ZERO, Vec2::splat(50.0)) });
+        view.doc.nodes.push(canvas::Node {
+            text: Some(t.into()),
+            ..canvas::Node::new("text", Vec2::ZERO, Vec2::splat(50.0))
+        });
         view.dirty = true;
     }
 
@@ -1153,10 +1680,25 @@ mod tests {
     /// One frame of the whole app. Returns the addresses it asked the system to open.
     fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<String> {
         let mut frame = eframe::Frame::_new_kittest();
-        let input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), events, ..Default::default() };
+        let input = egui::RawInput {
+            focused: true,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
         let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
         out.textures_delta.clear();
-        out.platform_output.commands.iter().filter_map(|c| if let egui::OutputCommand::OpenUrl(u) = c { Some(u.url.clone()) } else { None }).collect()
+        out.platform_output
+            .commands
+            .iter()
+            .filter_map(|c| {
+                if let egui::OutputCommand::OpenUrl(u) = c {
+                    Some(u.url.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -1180,12 +1722,18 @@ mod tests {
 
         // another file takes the place of the base in its tab, and history brings the canvas back
         app.open(c.clone(), false);
-        assert_eq!((held(&app), cards(&app)), ([1, 0, 1, 0], vec!["disk".to_string()]));
+        assert_eq!(
+            (held(&app), cards(&app)),
+            ([1, 0, 1, 0], vec!["disk".to_string()])
+        );
         app.open("B.md".into(), false);
         assert_eq!(held(&app), [0, 0, 0, 0]);
         fs::write(dir.join(&c), card("later")).unwrap();
         app.apply(Act::Back, &ctx);
-        assert_eq!((app.tab(), cards(&app)), (Tab::Canvas(c.clone()), vec!["later".to_string()]));
+        assert_eq!(
+            (app.tab(), cards(&app)),
+            (Tab::Canvas(c.clone()), vec!["later".to_string()])
+        );
 
         // shown in another pane or in a window of its own, it stays: with its view
         app.canvases.get_mut(&c).unwrap().zoom = 3.0;
@@ -1193,7 +1741,10 @@ mod tests {
         app.close_tab(usize::MAX);
         assert_eq!((app.panes.len(), app.canvases[&c].zoom), (1, 3.0));
         app.pop_out();
-        assert_eq!((app.tab(), app.canvases[&c].zoom), (Tab::Note("A.md".into()), 3.0));
+        assert_eq!(
+            (app.tab(), app.canvases[&c].zoom),
+            (Tab::Note("A.md".into()), 3.0)
+        );
         frame(&mut app, &ctx, vec![]);
         assert_eq!(held(&app), [1, 0, 1, 0]);
         // the window closes: the frame that takes it away lets the canvas go
@@ -1227,7 +1778,10 @@ mod tests {
         add_card(&mut app, "unflushed");
         app.popouts.clear();
         app.release_closed();
-        assert_eq!((held(&app), cards(&app)), ([1, 0, 1, 0], vec!["unflushed".to_string()]));
+        assert_eq!(
+            (held(&app), cards(&app)),
+            ([1, 0, 1, 0], vec!["unflushed".to_string()])
+        );
         // the next save writes it, and then it goes
         frame(&mut app, &ctx, vec![]);
         app.flush();
@@ -1241,14 +1795,20 @@ mod tests {
         read_only(&dir.join(&c), true);
         read_only(&dir.join(&l), true);
         app.bases.get_mut(&l).unwrap().0.edit(|h| {
-            h.insert(yaml_rust2::Yaml::String("mine".into()), yaml_rust2::Yaml::Boolean(true));
+            h.insert(
+                yaml_rust2::Yaml::String("mine".into()),
+                yaml_rust2::Yaml::Boolean(true),
+            );
         });
         app.base_outs(vec![bases::ui::Out::Save], Some(&l), &mut vec![]);
         app.close_tab(usize::MAX);
         add_card(&mut app, "mine");
         app.close_tab(usize::MAX);
         assert!(app.error.take().is_some());
-        assert_eq!((app.tab(), held(&app)), (Tab::Note("A.md".into()), [1, 1, 2, 0]));
+        assert_eq!(
+            (app.tab(), held(&app)),
+            (Tab::Note("A.md".into()), [1, 1, 2, 0])
+        );
         for _ in 0..2 {
             app.flush();
             app.release_closed();
@@ -1278,7 +1838,8 @@ mod tests {
 
         // text typed into a cell of a base that left the view is not dropped with the tab
         app.open(l.clone(), true);
-        app.bases.get_mut(&l).unwrap().1.draft = Some(("A.md".into(), "status".into(), "typed".into()));
+        app.bases.get_mut(&l).unwrap().1.draft =
+            Some(("A.md".into(), "status".into(), "typed".into()));
         app.close_tab(usize::MAX);
         assert_eq!(held(&app), [0, 1, 1, 0]);
         app.bases.get_mut(&l).unwrap().1.draft = None;
@@ -1375,7 +1936,10 @@ mod tests {
         let n = walks();
         app.open("B.md".into(), true);
         app.close_tab(usize::MAX);
-        assert_eq!((walks(), held(&app), app.tab()), (n, [1, 1, 2, 0], Tab::Base(l.clone())));
+        assert_eq!(
+            (walks(), held(&app), app.tab()),
+            (n, [1, 1, 2, 0], Tab::Base(l.clone()))
+        );
         app.swap_with(&mut windows[0].pane);
         app.pane_key = 1;
         app.popouts = windows;
@@ -1405,13 +1969,20 @@ mod tests {
         app.save_workspace("all");
         app.canvases.get_mut(&c).unwrap().zoom = 3.0;
 
-        app.bases.get_mut(&l).unwrap().1.draft = Some(("A.md".into(), "status".into(), "pending".into()));
+        app.bases.get_mut(&l).unwrap().1.draft =
+            Some(("A.md".into(), "status".into(), "pending".into()));
         // File > Reload reads every shown tab's file again, not the active one alone
         fs::write(dir.join(&c), card("reloaded")).unwrap();
         app.menu_command("reload", &egui::Context::default(), &mut vec![]);
-        assert_eq!((held(&app), cards(&app)), ([1, 1, 2, 0], vec!["reloaded".to_string()]));
+        assert_eq!(
+            (held(&app), cards(&app)),
+            ([1, 1, 2, 0], vec!["reloaded".to_string()])
+        );
 
-        assert_eq!(app.bases.get_mut(&l).unwrap().1.draft.take().unwrap().2, "pending");
+        assert_eq!(
+            app.bases.get_mut(&l).unwrap().1.draft.take().unwrap().2,
+            "pending"
+        );
         // a layout with the same files keeps their views; one without them lets them go
         app.canvases.get_mut(&c).unwrap().zoom = 3.0;
         app.load_workspace("all");
@@ -1445,24 +2016,60 @@ mod tests {
     fn type_address(app: &mut App, ctx: &egui::Context, text: &str) {
         frame(app, ctx, vec![]);
         let id = app.core.ws.tabs[app.core.ws.active].id;
-        let pos = ctx.read_response(Id::unique(("webaddr", id))).expect("the address field of the tab").rect.center();
-        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let pos = ctx
+            .read_response(Id::unique(("webaddr", id)))
+            .expect("the address field of the tab")
+            .rect
+            .center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
         frame(app, ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
         frame(app, ctx, vec![click(false)]);
-        let all = egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+        let all = egui::Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
         frame(app, ctx, vec![all, egui::Event::Text(text.into())]);
     }
 
     fn enter(app: &mut App, ctx: &egui::Context) {
-        frame(app, ctx, vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        frame(
+            app,
+            ctx,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
     }
 
     /// Click "Open in browser" of the shown web tab; what the system was asked to open.
     fn open_in_browser(app: &mut App, ctx: &egui::Context) -> Vec<String> {
         frame(app, ctx, vec![]);
-        let field = ctx.read_response(Id::unique(("webaddr", app.core.ws.tabs[app.core.ws.active].id))).unwrap().rect;
+        let field = ctx
+            .read_response(Id::unique((
+                "webaddr",
+                app.core.ws.tabs[app.core.ws.active].id,
+            )))
+            .unwrap()
+            .rect;
         let pos = Pos2::new(field.right() + 40.0, field.center().y);
-        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
         frame(app, ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
         frame(app, ctx, vec![click(false)])
     }
@@ -1482,7 +2089,19 @@ mod tests {
             type_address(&mut app, &ctx, "example.org");
             enter(&mut app, &ctx);
         }
-        assert_eq!(app.core.ws.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("A.md".into()), Tab::Web(page.clone()), Tab::Web(page.clone())]);
+        assert_eq!(
+            app.core
+                .ws
+                .tabs
+                .iter()
+                .map(|t| t.tab.clone())
+                .collect::<Vec<_>>(),
+            [
+                Tab::Note("A.md".into()),
+                Tab::Web(page.clone()),
+                Tab::Web(page.clone())
+            ]
+        );
         let mut restored = App::new();
         restored.core.vault.root = app.core.vault.root.clone();
         restored.restore_session(&app.session());
@@ -1497,7 +2116,10 @@ mod tests {
         type_address(&mut app, &ctx, "two.example");
         app.apply(Act::SelectTab(1), &ctx);
         type_address(&mut app, &ctx, "one.example");
-        assert_eq!((typed(&app, one), typed(&app, two)), (Some("one.example"), Some("two.example")));
+        assert_eq!(
+            (typed(&app, one), typed(&app, two)),
+            (Some("one.example"), Some("two.example"))
+        );
         // "Open in browser" opens the address in the field of the tab that is shown
         assert_eq!(open_in_browser(&mut app, &ctx), ["https://one.example"]);
         app.apply(Act::SelectTab(2), &ctx);
@@ -1506,7 +2128,10 @@ mod tests {
         // moved along the strip, each is still itself
         app.move_tab(2, 0);
         frame(&mut app, &ctx, vec![]);
-        assert_eq!((app.core.ws.tabs[0].id, typed(&app, two), typed(&app, one)), (two, Some("two.example"), Some("one.example")));
+        assert_eq!(
+            (app.core.ws.tabs[0].id, typed(&app, two), typed(&app, one)),
+            (two, Some("two.example"), Some("one.example"))
+        );
         assert_eq!(open_in_browser(&mut app, &ctx), ["https://two.example"]);
 
         // the tab before the other closes: the other moves into its slot with its own text,
@@ -1514,9 +2139,15 @@ mod tests {
         app.close_tab(0);
         app.apply(Act::SelectTab(1), &ctx);
         frame(&mut app, &ctx, vec![]);
-        assert_eq!((app.core.ws.tabs[1].id, typed(&app, one), typed(&app, two)), (one, Some("one.example"), None));
+        assert_eq!(
+            (app.core.ws.tabs[1].id, typed(&app, one), typed(&app, two)),
+            (one, Some("one.example"), None)
+        );
         let (all, main) = app.web_tabs();
-        assert_eq!((all.clone(), main), (HashSet::from([one]), HashSet::from([one])));
+        assert_eq!(
+            (all.clone(), main),
+            (HashSet::from([one]), HashSet::from([one]))
+        );
 
         // a tab opened in the freed slot starts from its own address, not from the old text
         app.apply(Act::OpenWeb("rust-lang.org".into()), &ctx);
@@ -1528,13 +2159,29 @@ mod tests {
         enter(&mut app, &ctx); // the field is not focused: nothing is entered
         type_address(&mut app, &ctx, "one.example");
         enter(&mut app, &ctx);
-        assert_eq!((app.core.ws.tabs[1].tab.clone(), app.core.ws.tabs[2].tab.clone()), (Tab::Web("https://one.example".into()), Tab::Web("https://rust-lang.org".into())));
+        assert_eq!(
+            (
+                app.core.ws.tabs[1].tab.clone(),
+                app.core.ws.tabs[2].tab.clone()
+            ),
+            (
+                Tab::Web("https://one.example".into()),
+                Tab::Web("https://rust-lang.org".into())
+            )
+        );
 
         // back in the history the tab shows the page before, and the field that page's address
         type_address(&mut app, &ctx, "never entered");
         app.apply(Act::Back, &ctx);
         frame(&mut app, &ctx, vec![]);
-        assert_eq!((app.core.ws.tabs[1].id, app.core.ws.tabs[1].tab.clone(), typed(&app, one)), (one, Tab::Web(String::new()), Some("")));
+        assert_eq!(
+            (
+                app.core.ws.tabs[1].id,
+                app.core.ws.tabs[1].tab.clone(),
+                typed(&app, one)
+            ),
+            (one, Tab::Web(String::new()), Some(""))
+        );
         // a note takes the place of the page: nothing of the page is kept for the tab
         app.open("B.md".into(), false);
         frame(&mut app, &ctx, vec![]);
@@ -1571,7 +2218,11 @@ mod tests {
         app.apply(Act::OpenWeb("example.org".into()), &ctx);
         let id = app.core.ws.tabs[app.core.ws.active].id;
         let native = cfg!(any(target_os = "macos", target_os = "windows"));
-        let page = if native { HashSet::from([id]) } else { HashSet::new() };
+        let page = if native {
+            HashSet::from([id])
+        } else {
+            HashSet::new()
+        };
         let shown = |app: &mut App| {
             frame(app, &ctx, vec![]);
             app.web_shown.clone()
@@ -1586,13 +2237,31 @@ mod tests {
             ("release notes", |a, on| a.release_notes = on),
             ("debug info", |a, on| a.debug_info = on),
             ("developer tools", |a, on| a.devtools = on),
-            ("picker", |a, on| a.palette = on.then(|| (PKind::Commands, String::new(), 0))),
-            ("presentation", |a, on| a.slides = on.then(|| ("A.md".into(), 0))),
-            ("delete question", |a, on| a.confirm_delete = on.then(|| "B.md".into())),
-            ("message", |a, on| a.error = on.then(|| ("said".into(), None))),
-            ("watcher unavailable", |a, on| *a.core.vault.watch_error_mut() = on.then(|| "Reload".into())),
-            ("changed elsewhere", |a, on| *a.core.vault.conflicts_mut() = if on { vec!["A.md".into()] } else { vec![] }),
-            ("which vault", |a, on| a.link_choices = if on { vec![("notesvault://open?vault=x".into(), vec![])] } else { vec![] }),
+            ("picker", |a, on| {
+                a.palette = on.then(|| (PKind::Commands, String::new(), 0))
+            }),
+            ("presentation", |a, on| {
+                a.slides = on.then(|| ("A.md".into(), 0))
+            }),
+            ("delete question", |a, on| {
+                a.confirm_delete = on.then(|| "B.md".into())
+            }),
+            ("message", |a, on| {
+                a.error = on.then(|| ("said".into(), None))
+            }),
+            ("watcher unavailable", |a, on| {
+                *a.core.vault.watch_error_mut() = on.then(|| "Reload".into())
+            }),
+            ("changed elsewhere", |a, on| {
+                *a.core.vault.conflicts_mut() = if on { vec!["A.md".into()] } else { vec![] }
+            }),
+            ("which vault", |a, on| {
+                a.link_choices = if on {
+                    vec![("notesvault://open?vault=x".into(), vec![])]
+                } else {
+                    vec![]
+                }
+            }),
         ];
         for (what, set) in covers {
             set(&mut app, true);
@@ -1642,11 +2311,24 @@ mod tests {
         app.split(false);
         let mut ids = vec![];
         app.each_shown_tab(&mut |t| ids.push(t.clone()));
-        assert_eq!(ids.iter().filter(|t| **t == Tab::Web("https://example.org".into())).count(), 2);
+        assert_eq!(
+            ids.iter()
+                .filter(|t| **t == Tab::Web("https://example.org".into()))
+                .count(),
+            2
+        );
         let pal = crate::md::pal(false);
         let draw = |app: &mut App| {
             app.web_want.clear();
-            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), ..Default::default() }, |ui| app.panes_ui(ui, &mut vec![], &pal)).textures_delta.clear();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| app.panes_ui(ui, &mut vec![], &pal),
+            )
+            .textures_delta
+            .clear();
             app.web_want.clone()
         };
         let want = draw(&mut app);
@@ -1654,17 +2336,28 @@ mod tests {
         assert_eq!(want.len(), if native { 2 } else { 0 });
         if native {
             let right = app.core.ws.tabs[app.core.ws.active].id;
-            assert!(want[0].0 != want[1].0 && want[1].0 == right && want[0].2.left() < want[1].2.left());
+            assert!(
+                want[0].0 != want[1].0 && want[1].0 == right && want[0].2.left() < want[1].2.left()
+            );
             // the left pane closes: the page of the right one is still that tab's, in the left place now
             app.focus_pane(0);
             app.close_tab(usize::MAX);
             let want = draw(&mut app);
-            assert_eq!((want.len(), want[0].0, want[0].1.as_str()), (1, right, "https://example.org"));
+            assert_eq!(
+                (want.len(), want[0].0, want[0].1.as_str()),
+                (1, right, "https://example.org")
+            );
             assert_eq!(app.web_tabs().1, HashSet::from([right]));
         }
         let engine = app.core.stored.engine();
-        assert_eq!(browser_address("  ", "https://example.org", &engine), "https://example.org");
-        assert_eq!(browser_address("rust egui", "https://example.org", &engine), app.web_address("rust egui"));
+        assert_eq!(
+            browser_address("  ", "https://example.org", &engine),
+            "https://example.org"
+        );
+        assert_eq!(
+            browser_address("rust egui", "https://example.org", &engine),
+            app.web_address("rust egui")
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

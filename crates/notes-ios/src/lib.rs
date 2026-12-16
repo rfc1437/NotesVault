@@ -37,16 +37,42 @@ mod tests;
 mod thread;
 
 pub use app::NotesApp;
-pub use base::{BaseCell, BaseColumn, BaseCover, BaseDraft, BaseEditing, BaseFilterKind, BaseFilterOp, BaseFilterRow, BaseFormula, BaseGroup, BaseKey, BaseLayout, BaseLook, BaseMap, BaseOp, BaseOptions, BasePin, BaseProp, BaseRow, BaseSelection, BaseSetup, BaseSort, BaseTab, BaseValueKind, BaseView, LatLon, base_filter_ops};
-pub use canvas::{canvas_colors, canvas_min_size, CanvasView, CanvasArrow, CanvasCard, CanvasOp, Card, Frame, Linking, Point, Rgb, Side};
+pub use base::{
+    BaseCell, BaseColumn, BaseCover, BaseDraft, BaseEditing, BaseFilterKind, BaseFilterOp,
+    BaseFilterRow, BaseFormula, BaseGroup, BaseKey, BaseLayout, BaseLook, BaseMap, BaseOp,
+    BaseOptions, BasePin, BaseProp, BaseRow, BaseSelection, BaseSetup, BaseSort, BaseTab,
+    BaseValueKind, BaseView, LatLon, base_filter_ops,
+};
+pub use canvas::{
+    CanvasArrow, CanvasCard, CanvasOp, CanvasView, Card, Frame, Linking, Point, Rgb, Side,
+    canvas_colors, canvas_min_size,
+};
 pub use command::{Command, Effect, Mode, Pref, PropertyKind, PropertyType, property_kinds};
-pub use content::{FileKind, Picture, TextDoc, TextFile, TextMark, TextTable, TextToken, TextViews, file_kind};
-pub use graph::{Graph, GraphEdge, GraphNode};
-pub use live::{LiveBlock, LiveEdge, LiveEdit, LiveFollow, LiveGrown, LiveTo, LiveTyped, TextRange, find, find_replace, find_step, live_append, live_at, live_below, live_block, live_edge, live_follow, live_grow, live_step, live_tap, live_typed};
-pub use mermaid::{MermaidBox, MermaidChart, MermaidEdge, MermaidLayout, MermaidLine, MermaidNode, MermaidShape, Size, mermaid_chart, mermaid_layout};
-pub use data::{Ask, Backlink, Block, BlockKind, Candidate, CanvasAct, Embedded, Fold, FrontRow, Heading, MarkKind, ListMarker, LinkTo, Note, NoteEmbed, Outgoing, PaletteAct, PaletteRow, Pool, Property, SearchHit, SearchLine, Prefs, Snapshot, SourceMark, Span, TagCount, TabKind, TabRow, Tabs, TreeRow, VaultRow};
+pub use content::{
+    FileKind, Picture, TextDoc, TextFile, TextMark, TextTable, TextToken, TextViews, file_kind,
+};
+pub use data::{
+    Ask, Backlink, Block, BlockKind, Candidate, CanvasAct, Embedded, Fold, FrontRow, Heading,
+    LinkTo, ListMarker, MarkKind, Note, NoteEmbed, Outgoing, PaletteAct, PaletteRow, Pool, Prefs,
+    Property, SearchHit, SearchLine, Snapshot, SourceMark, Span, TabKind, TabRow, Tabs, TagCount,
+    TreeRow, VaultRow,
+};
 pub use edit::{EditAct, EditCommand, EditMenu, EditOp, Edited, Key, LineOp, Offer, edit_commands};
-pub use git::{GitChange, GitCommit, GitConflicts, GitDiff, GitDiffLine, GitDiffPair, GitDiffRow, GitDoing, GitGroup, GitKind, GitLine, GitLog, GitMark, GitOutcome, GitProgress, GitSide, GitSignIn, GitStanding, GitStatus, GitTone, GitUpstream, GitView, Password, git_mark, keychain_check};
+pub use git::{
+    GitChange, GitCommit, GitConflicts, GitDiff, GitDiffLine, GitDiffPair, GitDiffRow, GitDoing,
+    GitGroup, GitKind, GitLine, GitLog, GitMark, GitOutcome, GitProgress, GitSide, GitSignIn,
+    GitStanding, GitStatus, GitTone, GitUpstream, GitView, Password, git_mark, keychain_check,
+};
+pub use graph::{Graph, GraphEdge, GraphNode};
+pub use live::{
+    LiveBlock, LiveEdge, LiveEdit, LiveFollow, LiveGrown, LiveTo, LiveTyped, TextRange, find,
+    find_replace, find_step, live_append, live_at, live_below, live_block, live_edge, live_follow,
+    live_grow, live_step, live_tap, live_typed,
+};
+pub use mermaid::{
+    MermaidBox, MermaidChart, MermaidEdge, MermaidLayout, MermaidLine, MermaidNode, MermaidShape,
+    Size, mermaid_chart, mermaid_layout,
+};
 pub use thread::Listener;
 
 use std::sync::OnceLock;

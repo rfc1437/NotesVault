@@ -14,10 +14,10 @@ use crate::thread::Host;
 use notes_core::bases::shown::LAYOUTS;
 use notes_core::command::{self, Pool as CorePool};
 use notes_core::i18n;
-use notes_core::vault::Effect as CoreEffect;
 use notes_core::md::{self, doc};
 use notes_core::paths::{rel_str, vault_name};
 use notes_core::props;
+use notes_core::vault::Effect as CoreEffect;
 use notes_core::vault::Vault;
 use notes_core::workspace::{Tab, tab_title};
 use std::cell::RefCell;
@@ -48,21 +48,57 @@ pub struct TreeRow {
 /// window shows them (`Vault::tree`).
 pub(crate) fn tree(host: &Host) -> Vec<TreeRow> {
     // depth first: a folder's own folders, then its notes and files
-    fn walk(tree: &HashMap<PathBuf, notes_core::note::Folder>, collapsed: &BTreeSet<PathBuf>, changes: Option<&notes_core::git::Changes>, folder: &Path, depth: u32, out: &mut Vec<TreeRow>) {
+    fn walk(
+        tree: &HashMap<PathBuf, notes_core::note::Folder>,
+        collapsed: &BTreeSet<PathBuf>,
+        changes: Option<&notes_core::git::Changes>,
+        folder: &Path,
+        depth: u32,
+        out: &mut Vec<TreeRow>,
+    ) {
         let Some(held) = tree.get(folder) else { return };
         for f in &held.folders {
             let open = !collapsed.contains(f);
-            out.push(TreeRow { rel: rel_str(f), name: f.file_name().unwrap_or_default().to_string_lossy().into_owned(), badge: String::new(), depth, folder: true, open, change: None, changed: changes.is_some_and(|c| c.within(f)) });
+            out.push(TreeRow {
+                rel: rel_str(f),
+                name: f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                badge: String::new(),
+                depth,
+                folder: true,
+                open,
+                change: None,
+                changed: changes.is_some_and(|c| c.within(f)),
+            });
             if open {
                 walk(tree, collapsed, changes, f, depth + 1, out);
             }
         }
         for (name, rel, badge) in &held.items {
-            out.push(TreeRow { rel: rel_str(rel), name: name.clone(), badge: badge.clone(), depth, folder: false, open: false, change: changes.and_then(|c| c.kind(rel)).map(GitKind::from), changed: false });
+            out.push(TreeRow {
+                rel: rel_str(rel),
+                name: name.clone(),
+                badge: badge.clone(),
+                depth,
+                folder: false,
+                open: false,
+                change: changes.and_then(|c| c.kind(rel)).map(GitKind::from),
+                changed: false,
+            });
         }
     }
     let mut out = vec![];
-    walk(&host.core.vault.tree(), &host.core.ws.collapsed, host.core.git_changes(), Path::new(""), 0, &mut out);
+    walk(
+        &host.core.vault.tree(),
+        &host.core.ws.collapsed,
+        host.core.git_changes(),
+        Path::new(""),
+        0,
+        &mut out,
+    );
     out
 }
 
@@ -125,9 +161,21 @@ pub(crate) fn tabs(host: &Host) -> Tabs {
             Tab::Diff { rel, rev } => (Some(rel_str(rel)), rev.clone()),
             tab => (tab.file().map(|p| rel_str(p)), None),
         };
-        TabRow { id: t.id, title: tab_title(&t.tab), kind, rel, rev, mode: t.mode.into() }
+        TabRow {
+            id: t.id,
+            title: tab_title(&t.tab),
+            kind,
+            rel,
+            rev,
+            mode: t.mode.into(),
+        }
     };
-    Tabs { tabs: ws.tabs.iter().map(row).collect(), active: ws.active as u32, can_back: ws.hist_pos > 0, can_forward: ws.hist_pos + 1 < ws.hist.len() }
+    Tabs {
+        tabs: ws.tabs.iter().map(row).collect(),
+        active: ws.active as u32,
+        can_back: ws.hist_pos > 0,
+        can_forward: ws.hist_pos + 1 < ws.hist.len(),
+    }
 }
 
 /// What the app asks or shows before anything is run: the rows of the palette that are
@@ -247,7 +295,9 @@ pub enum CanvasAct {
     /// the selected card goes, or the selected arrow
     Delete,
     /// the selected card gets this color (a preset `1` to `6`), or none
-    Color { color: Option<String> },
+    Color {
+        color: Option<String>,
+    },
 }
 
 /// What the bar of a canvas does, as the palette names it (without `Canvas: ` before it).
@@ -272,7 +322,14 @@ pub(crate) fn canvas_acts() -> Vec<(String, CanvasAct)> {
     .into_iter()
     .map(|(name, act)| (tr(name).to_string(), act))
     .collect();
-    rows.extend((1..=6).map(|n| (format!("{} {n}", tr("Color")), CanvasAct::Color { color: Some(n.to_string()) })));
+    rows.extend((1..=6).map(|n| {
+        (
+            format!("{} {n}", tr("Color")),
+            CanvasAct::Color {
+                color: Some(n.to_string()),
+            },
+        )
+    }));
     rows
 }
 
@@ -298,7 +355,11 @@ pub struct Shortcut {
 }
 
 /// The keys of the app's own rows, as the window has them: the name, the letter, with Shift.
-const OWN_KEYS: [(&str, &str, bool, Ask); 3] = [("Open command palette", "P", false, Ask::Palette), ("Open quick switcher", "O", false, Ask::Switcher), ("Search in all files", "F", true, Ask::Search)];
+const OWN_KEYS: [(&str, &str, bool, Ask); 3] = [
+    ("Open command palette", "P", false, Ask::Palette),
+    ("Open quick switcher", "O", false, Ask::Switcher),
+    ("Search in all files", "F", true, Ask::Search),
+];
 
 /// Keys as they are shown (`command::key_hint`), with Shift and the option key.
 fn keys_shown(key: &str, shift: bool, alt: bool) -> String {
@@ -307,8 +368,20 @@ fn keys_shown(key: &str, shift: bool, alt: bool) -> String {
     }
     let hint = command::key_hint(&key.to_uppercase());
     match hint.strip_prefix('⌘') {
-        Some(key) => format!("{}{}⌘{key}", if alt { "⌥" } else { "" }, if shift { "⇧" } else { "" }),
-        None => hint.replacen('+', &format!("+{}{}", if alt { "Alt+" } else { "" }, if shift { "Shift+" } else { "" }), 1),
+        Some(key) => format!(
+            "{}{}⌘{key}",
+            if alt { "⌥" } else { "" },
+            if shift { "⇧" } else { "" }
+        ),
+        None => hint.replacen(
+            '+',
+            &format!(
+                "+{}{}",
+                if alt { "Alt+" } else { "" },
+                if shift { "Shift+" } else { "" }
+            ),
+            1,
+        ),
     }
 }
 
@@ -318,9 +391,23 @@ fn keys_shown(key: &str, shift: bool, alt: bool) -> String {
 pub(crate) fn shortcuts() -> Vec<Shortcut> {
     let listed = command::catalogue().into_iter().filter_map(|e| {
         let key = e.keys.chars().last()?.to_lowercase().to_string();
-        Some(Shortcut { name: i18n::tr(e.name).to_string(), key, shift: false, act: PaletteAct::Run { command: Command::listed(&e.command)? } })
+        Some(Shortcut {
+            name: i18n::tr(e.name).to_string(),
+            key,
+            shift: false,
+            act: PaletteAct::Run {
+                command: Command::listed(&e.command)?,
+            },
+        })
     });
-    let own = OWN_KEYS.into_iter().map(|(name, key, shift, ask)| Shortcut { name: i18n::tr(name).to_string(), key: key.to_lowercase(), shift, act: PaletteAct::Ask { ask } });
+    let own = OWN_KEYS
+        .into_iter()
+        .map(|(name, key, shift, ask)| Shortcut {
+            name: i18n::tr(name).to_string(),
+            key: key.to_lowercase(),
+            shift,
+            act: PaletteAct::Ask { ask },
+        });
     listed.chain(own).collect()
 }
 
@@ -332,10 +419,18 @@ pub(crate) fn shortcuts() -> Vec<Shortcut> {
 pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
     let run = |command| PaletteAct::Run { command };
     let ask = |ask| PaletteAct::Ask { ask };
-    let mut entries: Vec<(&'static str, String, PaletteAct)> = command::catalogue().into_iter().filter_map(|e| Command::listed(&e.command).map(|c| (e.name, e.keys, run(c)))).collect();
+    let mut entries: Vec<(&'static str, String, PaletteAct)> = command::catalogue()
+        .into_iter()
+        .filter_map(|e| Command::listed(&e.command).map(|c| (e.name, e.keys, run(c))))
+        .collect();
     let mut own = vec![
         ("Open quick switcher", ask(Ask::Switcher)),
-        ("Create new folder", run(Command::NewFolder { parent: String::new() })),
+        (
+            "Create new folder",
+            run(Command::NewFolder {
+                parent: String::new(),
+            }),
+        ),
         ("Read the vault again", run(Command::Reload)),
         ("Manage vaults", ask(Ask::Vaults)),
         ("Open settings", ask(Ask::Settings)),
@@ -353,7 +448,21 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
         own.push(("Git: Show file history", ask(Ask::GitHistory)));
     }
     if let Some(shown) = host.core.ws.current() {
-        own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash)), ("Share", ask(Ask::Share)), ("Quick Look", ask(Ask::QuickLook)), ("Copy NotesVault URL", ask(Ask::CopyLink))]);
+        own.extend([
+            (
+                "Open in new tab",
+                run(Command::Open {
+                    rel: rel_str(&shown),
+                    new_tab: true,
+                }),
+            ),
+            ("Rename file", ask(Ask::Rename)),
+            ("Move file to…", ask(Ask::Move)),
+            ("Delete current file", ask(Ask::Trash)),
+            ("Share", ask(Ask::Share)),
+            ("Quick Look", ask(Ask::QuickLook)),
+            ("Copy NotesVault URL", ask(Ask::CopyLink)),
+        ]);
         if FileKind::of(&shown) == FileKind::Text {
             own.push(("Load the whole file", ask(Ask::LoadWhole)));
         }
@@ -362,21 +471,36 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
     // folds); edited, the commands of its editor, which the window has in its menus
     let ws = &host.core.ws;
     let mut more: Vec<(String, String, PaletteAct)> = vec![];
-    if let Some(mode) = ws.tabs.get(ws.active).filter(|t| matches!(t.tab, Tab::Note(_))).map(|t| t.mode) {
+    if let Some(mode) = ws
+        .tabs
+        .get(ws.active)
+        .filter(|t| matches!(t.tab, Tab::Note(_)))
+        .map(|t| t.mode)
+    {
         own.extend([
             ("Add file property", ask(Ask::AddProperty)),
             ("Toggle right sidebar", ask(Ask::Inspector)),
             ("Insert template", ask(Ask::Template)),
-            ("Note composer: Merge current file with another file…", ask(Ask::Merge)),
+            (
+                "Note composer: Merge current file with another file…",
+                ask(Ask::Merge),
+            ),
             ("File recovery: Open saved snapshots", ask(Ask::Recovery)),
             ("Insert Attachment…", ask(Ask::Attach)),
             ("Insert Photo…", ask(Ask::Photo)),
         ]);
         if mode == notes_core::workspace::Mode::Reading {
-            own.extend([("Outline", ask(Ask::Outline)), ("Fold all headings and lists", ask(Ask::FoldAll)), ("Unfold all headings and lists", ask(Ask::UnfoldAll))]);
+            own.extend([
+                ("Outline", ask(Ask::Outline)),
+                ("Fold all headings and lists", ask(Ask::FoldAll)),
+                ("Unfold all headings and lists", ask(Ask::UnfoldAll)),
+            ]);
         } else {
             // (what is selected is the editor's to say)
-            own.push(("Note composer: Extract current selection", ask(Ask::Extract)));
+            own.push((
+                "Note composer: Extract current selection",
+                ask(Ask::Extract),
+            ));
             more.extend(crate::edit::edit_commands().into_iter().map(|c| {
                 let menu = match c.menu {
                     EditMenu::Edit => "Edit",
@@ -389,47 +513,130 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
                     EditAct::Replace => i18n::tr("Search and replace in current file").to_string(),
                     _ => format!("{}: {}", i18n::tr(menu), c.name),
                 };
-                let keys = if c.key.is_empty() { String::new() } else { keys_shown(&c.key, c.shift, c.alt) };
+                let keys = if c.key.is_empty() {
+                    String::new()
+                } else {
+                    keys_shown(&c.key, c.shift, c.alt)
+                };
                 (name, keys, PaletteAct::Edit { act: c.act })
             }));
         }
     }
     // a base that can be read: what its bar does and shows, as the bar names it
     if let Some(Tab::Base(rel)) = ws.tabs.get(ws.active).map(|t| &t.tab)
-        && host.docs.bases.get(rel).is_some_and(|(base, _)| base.error.is_none())
+        && host
+            .docs
+            .bases
+            .get(rel)
+            .is_some_and(|(base, _)| base.error.is_none())
         && !crate::canvas::unreadable(host, rel)
     {
         let tr = i18n::tr;
         let mut rows = vec![
-            (tr("Undo").to_string(), PaletteAct::Base { op: BaseOp::Undo { redo: false } }),
-            (tr("Redo").to_string(), PaletteAct::Base { op: BaseOp::Undo { redo: true } }),
-            (tr("New note").to_string(), PaletteAct::Base { op: BaseOp::NewNote }),
-            (tr("Search…").to_string(), PaletteAct::Base { op: BaseOp::Search { text: Some(String::new()) } }),
-            (tr("Delete view").to_string(), PaletteAct::Base { op: BaseOp::DeleteView }),
+            (
+                tr("Undo").to_string(),
+                PaletteAct::Base {
+                    op: BaseOp::Undo { redo: false },
+                },
+            ),
+            (
+                tr("Redo").to_string(),
+                PaletteAct::Base {
+                    op: BaseOp::Undo { redo: true },
+                },
+            ),
+            (
+                tr("New note").to_string(),
+                PaletteAct::Base {
+                    op: BaseOp::NewNote,
+                },
+            ),
+            (
+                tr("Search…").to_string(),
+                PaletteAct::Base {
+                    op: BaseOp::Search {
+                        text: Some(String::new()),
+                    },
+                },
+            ),
+            (
+                tr("Delete view").to_string(),
+                PaletteAct::Base {
+                    op: BaseOp::DeleteView,
+                },
+            ),
             (tr("Filter").to_string(), ask(Ask::BaseFilter)),
             (tr("Sort").to_string(), ask(Ask::BaseSort)),
             (tr("Group by").to_string(), ask(Ask::BaseSort)),
             (tr("Properties").to_string(), ask(Ask::BaseProperties)),
             (tr("View settings").to_string(), ask(Ask::BaseSettings)),
             (tr("Export CSV").to_string(), ask(Ask::BaseExport)),
-            (tr("Export Markdown").to_string(), ask(Ask::BaseExportMarkdown)),
+            (
+                tr("Export Markdown").to_string(),
+                ask(Ask::BaseExportMarkdown),
+            ),
         ];
-        for (layout, (_, name)) in [BaseLayout::Table, BaseLayout::Cards, BaseLayout::List, BaseLayout::Kanban, BaseLayout::Map].into_iter().zip(LAYOUTS) {
-            rows.push((format!("{}: {}", tr("Layout"), tr(name)), PaletteAct::Base { op: BaseOp::Layout { layout } }));
-            rows.push((format!("{}: {}", tr("Add view"), tr(name)), PaletteAct::Base { op: BaseOp::AddView { layout } }));
+        for (layout, (_, name)) in [
+            BaseLayout::Table,
+            BaseLayout::Cards,
+            BaseLayout::List,
+            BaseLayout::Kanban,
+            BaseLayout::Map,
+        ]
+        .into_iter()
+        .zip(LAYOUTS)
+        {
+            rows.push((
+                format!("{}: {}", tr("Layout"), tr(name)),
+                PaletteAct::Base {
+                    op: BaseOp::Layout { layout },
+                },
+            ));
+            rows.push((
+                format!("{}: {}", tr("Add view"), tr(name)),
+                PaletteAct::Base {
+                    op: BaseOp::AddView { layout },
+                },
+            ));
         }
-        more.extend(rows.into_iter().map(|(name, act)| (format!("Bases: {name}"), String::new(), act)));
+        more.extend(
+            rows.into_iter()
+                .map(|(name, act)| (format!("Bases: {name}"), String::new(), act)),
+        );
     }
     // a canvas that can be read: what its bar and the menu of a card do
     if let Some(Tab::Canvas(rel)) = ws.tabs.get(ws.active).map(|t| &t.tab)
         && host.docs.canvases.contains_key(rel)
         && !crate::canvas::unreadable(host, rel)
     {
-        more.extend(canvas_acts().into_iter().map(|(name, act)| (format!("{}: {name}", i18n::tr("Canvas")), String::new(), PaletteAct::Canvas { act })));
+        more.extend(canvas_acts().into_iter().map(|(name, act)| {
+            (
+                format!("{}: {name}", i18n::tr("Canvas")),
+                String::new(),
+                PaletteAct::Canvas { act },
+            )
+        }));
     }
-    entries.extend(own.into_iter().map(|(name, act)| (name, OWN_KEYS.iter().find(|own| own.0 == name).map(|own| keys_shown(own.1, own.2, false)).unwrap_or_default(), act)));
-    more.extend(command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))));
-    command::rank(entries, more, query).into_iter().map(|(name, keys, act)| PaletteRow { name, keys, act }).collect()
+    entries.extend(own.into_iter().map(|(name, act)| {
+        (
+            name,
+            OWN_KEYS
+                .iter()
+                .find(|own| own.0 == name)
+                .map(|own| keys_shown(own.1, own.2, false))
+                .unwrap_or_default(),
+            act,
+        )
+    }));
+    more.extend(
+        command::git(&host.core)
+            .into_iter()
+            .filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))),
+    );
+    command::rank(entries, more, query)
+        .into_iter()
+        .map(|(name, keys, act)| PaletteRow { name, keys, act })
+        .collect()
 }
 
 /// Follow a `notesvault://` link as the window does (`open`, `new`, `search`, `daily`): the
@@ -439,14 +646,23 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
 pub(crate) fn follow_link(host: &mut Host, uri: &str) -> Option<String> {
     use notes_core::vaults::{Link, LinkVault};
     let link = Link::parse(uri)?;
-    let tell = |host: &mut Host, text: &str, named: &str| host.take_in(vec![CoreEffect::Error { msg: i18n::tr(text).replace("{}", named), file: None }]);
+    let tell = |host: &mut Host, text: &str, named: &str| {
+        host.take_in(vec![CoreEffect::Error {
+            msg: i18n::tr(text).replace("{}", named),
+            file: None,
+        }])
+    };
     const MISSING: &str = "The link leads to a vault that is not available: “{}”.";
     let (vault, file) = host.core.link_vault(&link, None);
     match vault {
         LinkVault::Open => {}
         // (the vaults are the folders of Documents: no two have one name)
         LinkVault::Ask(_) => {
-            tell(host, MISSING, link.params.get("vault").map_or("", String::as_str));
+            tell(
+                host,
+                MISSING,
+                link.params.get("vault").map_or("", String::as_str),
+            );
             return None;
         }
         LinkVault::Missing(named) => {
@@ -468,7 +684,11 @@ pub(crate) fn follow_link(host: &mut Host, uri: &str) -> Option<String> {
         }
     }
     if host.core.vault.root.is_none() {
-        tell(host, "The link names no vault, and none is open. Open a vault, then follow the link again.", "");
+        tell(
+            host,
+            "The link names no vault, and none is open. Open a vault, then follow the link again.",
+            "",
+        );
         return None;
     }
     let params = &link.params;
@@ -479,16 +699,33 @@ pub(crate) fn follow_link(host: &mut Host, uri: &str) -> Option<String> {
                 let fx = host.core.settle(fx, &mut host.docs);
                 host.take_in(fx);
                 match rel {
-                    Some(rel) => host.run(Command::Open { rel: rel_str(&rel), new_tab: false }),
-                    None => tell(host, "The link leads to a file that is not in the vault: “{}”.", exact),
+                    Some(rel) => host.run(Command::Open {
+                        rel: rel_str(&rel),
+                        new_tab: false,
+                    }),
+                    None => tell(
+                        host,
+                        "The link leads to a file that is not in the vault: “{}”.",
+                        exact,
+                    ),
                 }
             } else if let Some(file) = file {
-                host.run(Command::OpenLink { target: file.trim_end_matches(".md").to_string() });
+                host.run(Command::OpenLink {
+                    target: file.trim_end_matches(".md").to_string(),
+                });
             }
         }
         "new" => {
-            let name = params.get("name").or(file.as_ref()).cloned().unwrap_or_else(|| "Untitled".into());
-            let fx = host.core.vault.new_named(&name, params.get("content").map_or("", String::as_str), &mut host.docs);
+            let name = params
+                .get("name")
+                .or(file.as_ref())
+                .cloned()
+                .unwrap_or_else(|| "Untitled".into());
+            let fx = host.core.vault.new_named(
+                &name,
+                params.get("content").map_or("", String::as_str),
+                &mut host.docs,
+            );
             // (the core shows what was made: `Effect::Created`)
             let fx = host.core.settle(fx, &mut host.docs);
             host.take_in(fx);
@@ -504,7 +741,13 @@ pub(crate) fn follow_link(host: &mut Host, uri: &str) -> Option<String> {
 /// (`command::move_targets`): the name shown (the vault's own folder as `/`), and the
 /// folder as `Command::Move` takes it.
 pub(crate) fn move_targets(host: &Host, from: &Path, query: &str) -> Vec<Candidate> {
-    command::move_targets(&host.core.vault, from, query).into_iter().map(|(name, folder)| Candidate { name, rel: rel_str(&folder) }).collect()
+    command::move_targets(&host.core.vault, from, query)
+        .into_iter()
+        .map(|(name, folder)| Candidate {
+            name,
+            rel: rel_str(&folder),
+        })
+        .collect()
 }
 
 /// The files a picker offers (`notes_core::command::Pool`).
@@ -535,7 +778,13 @@ pub(crate) fn candidates(host: &Host, pool: Pool, query: &str) -> Vec<Candidate>
         Pool::Templates => CorePool::Templates,
         Pool::Notes => CorePool::Notes,
     };
-    command::candidates(&host.core.vault, pool, query).into_iter().map(|(name, rel)| Candidate { name, rel: rel_str(&rel) }).collect()
+    command::candidates(&host.core.vault, pool, query)
+        .into_iter()
+        .map(|(name, rel)| Candidate {
+            name,
+            rel: rel_str(&rel),
+        })
+        .collect()
 }
 
 /// A line of a note that a search found.
@@ -568,7 +817,17 @@ pub(crate) fn search(host: &Host, query: &str) -> Vec<SearchHit> {
         .iter()
         .map(|(i, hits)| {
             let n = &vault.notes()[*i];
-            SearchHit { rel: rel_str(&n.rel), name: n.name.clone(), lines: hits.iter().map(|(line, text)| SearchLine { line: *line as u32, text: text.clone() }).collect() }
+            SearchHit {
+                rel: rel_str(&n.rel),
+                name: n.name.clone(),
+                lines: hits
+                    .iter()
+                    .map(|(line, text)| SearchLine {
+                        line: *line as u32,
+                        text: text.clone(),
+                    })
+                    .collect(),
+            }
         })
         .collect()
 }
@@ -579,11 +838,29 @@ pub(crate) fn search(host: &Host, query: &str) -> Vec<SearchHit> {
 pub(crate) fn tagged(host: &Host, tag: &str) -> Vec<SearchHit> {
     let tag = tag.to_lowercase();
     let carries = |t: &String| t.to_lowercase() == tag;
-    let notes = host.core.vault.notes().iter().filter(|n| n.tags.iter().any(carries));
+    let notes = host
+        .core
+        .vault
+        .notes()
+        .iter()
+        .filter(|n| n.tags.iter().any(carries));
     notes
         .map(|n| {
-            let lines = n.text.split('\n').enumerate().filter(|(_, l)| md::tags_in(l).iter().any(carries)).map(|(k, l)| SearchLine { line: k as u32, text: l.trim().chars().take(140).collect() }).collect();
-            SearchHit { rel: rel_str(&n.rel), name: n.name.clone(), lines }
+            let lines = n
+                .text
+                .split('\n')
+                .enumerate()
+                .filter(|(_, l)| md::tags_in(l).iter().any(carries))
+                .map(|(k, l)| SearchLine {
+                    line: k as u32,
+                    text: l.trim().chars().take(140).collect(),
+                })
+                .collect();
+            SearchHit {
+                rel: rel_str(&n.rel),
+                name: n.name.clone(),
+                lines,
+            }
         })
         .collect()
 }
@@ -592,37 +869,79 @@ pub(crate) fn tagged(host: &Host, tag: &str) -> Vec<SearchHit> {
 /// every note is read for it, so it is asked for by itself, where it is shown).
 pub(crate) fn mentions(host: &Host, rel: &Path) -> Vec<Candidate> {
     let vault = &host.core.vault;
-    let Some(n) = vault.note(rel) else { return vec![] };
-    vault.unlinked_mentions(rel, &n.name).iter().map(|i| &vault.notes()[*i]).map(|from| Candidate { name: from.name.clone(), rel: rel_str(&from.rel) }).collect()
+    let Some(n) = vault.note(rel) else {
+        return vec![];
+    };
+    vault
+        .unlinked_mentions(rel, &n.name)
+        .iter()
+        .map(|i| &vault.notes()[*i])
+        .map(|from| Candidate {
+            name: from.name.clone(),
+            rel: rel_str(&from.rel),
+        })
+        .collect()
 }
 
 /// A piece of one line of inline Markdown (`notes_core::md::Span`).
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum Span {
-    Text { text: String },
-    Bold { text: String },
-    Italic { text: String },
-    Code { text: String },
-    Strike { text: String },
-    Highlight { text: String },
+    Text {
+        text: String,
+    },
+    Bold {
+        text: String,
+    },
+    Italic {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    Strike {
+        text: String,
+    },
+    Highlight {
+        text: String,
+    },
     /// A wiki link: what `Command::OpenLink` follows (as written; `[[#Heading]]` of a
     /// note shown inside another names that note), the text shown, and the file it means
     /// (none: none yet, following it makes the note).
-    Wiki { target: String, label: String, rel: Option<String> },
+    Wiki {
+        target: String,
+        label: String,
+        rel: Option<String>,
+    },
     /// A Markdown link `[label](url)`. `link`: it means a file of the vault
     /// (`Vault::url_link`) or a section of the note itself (`#Heading`), and this is what
     /// `Command::OpenLink` follows to it; none: an address for the system to open.
-    Url { label: String, url: String, link: Option<String> },
+    Url {
+        label: String,
+        url: String,
+        link: Option<String>,
+    },
     /// a tag, with its `#`
-    Tag { tag: String },
+    Tag {
+        tag: String,
+    },
     /// inline math: its source, and as readable text (`mathtext::to_text`)
-    Math { source: String, text: String },
+    Math {
+        source: String,
+        text: String,
+    },
     /// `[^id]`: a reference to the footnote `id`, its number (0: nothing counts it), and
     /// the text of the footnote as it is written (none: the note has no such footnote)
-    Footnote { id: String, number: u32, text: Option<String> },
+    Footnote {
+        id: String,
+        number: u32,
+        text: Option<String>,
+    },
     /// `^[text]`: a footnote written in place, and its number among all footnotes of the
     /// note, in the order they are referred to (`md::footnote_num`)
-    InlineNote { text: String, number: u32 },
+    InlineNote {
+        text: String,
+        number: u32,
+    },
 }
 
 /// Where in the text of a note what is shown of it is written: for a tap on drawn text,
@@ -640,13 +959,20 @@ struct Places<'a> {
 
 impl<'a> Places<'a> {
     fn new(text: &'a str, lines: &[&str]) -> Self {
-        Places { text, bytes: md::live::line_starts(lines), units: line_starts(text), found: RefCell::new(vec![]) }
+        Places {
+            text,
+            bytes: md::live::line_starts(lines),
+            units: line_starts(text),
+            found: RefCell::new(vec![]),
+        }
     }
 
     /// Where `shown` begins in the text, in UTF-16 units; none for what is no piece of it
     /// (a copy, another text).
     fn of(&self, shown: &str) -> Option<u32> {
-        let at = md::live::Piece::of(shown).offset(self.text).filter(|at| at + shown.len() <= self.text.len())?;
+        let at = md::live::Piece::of(shown)
+            .offset(self.text)
+            .filter(|at| at + shown.len() <= self.text.len())?;
         let line = self.bytes.partition_point(|start| *start <= at) - 1;
         Some(self.units[line] + self.text[self.bytes[line]..at].encode_utf16().count() as u32)
     }
@@ -660,9 +986,22 @@ impl<'a> Places<'a> {
 /// each is written is noted in `places`, one for each piece, in their order. `inner`: the
 /// note is shown inside another, so a link to a section of the note itself names the note
 /// (followed, it would else be looked for in the note the tab shows).
-fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str, places: &Places, inner: bool) -> Vec<Span> {
+fn spans(
+    vault: &Vault,
+    rel: &Path,
+    all: &[&str],
+    s: &str,
+    places: &Places,
+    inner: bool,
+) -> Vec<Span> {
     let t = |s: &str| s.to_string();
-    let here = |section: &str| if inner { format!("{}{section}", notes_core::paths::exact_link(rel)) } else { t(section) };
+    let here = |section: &str| {
+        if inner {
+            format!("{}{section}", notes_core::paths::exact_link(rel))
+        } else {
+            t(section)
+        }
+    };
     md::spans(s)
         .into_iter()
         .filter_map(|span| {
@@ -670,7 +1009,14 @@ fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str, places: &Places, inne
             // (the name a link leads to, math, the number of a footnote)
             places.note(match &span {
                 md::Span::Text("") => return None,
-                md::Span::Text(x) | md::Span::Bold(x) | md::Span::Italic(x) | md::Span::Code(x) | md::Span::Strike(x) | md::Span::Mark(x) | md::Span::Tag(x) | md::Span::Url(x, _) => Some(*x).filter(|x| !x.is_empty()),
+                md::Span::Text(x)
+                | md::Span::Bold(x)
+                | md::Span::Italic(x)
+                | md::Span::Code(x)
+                | md::Span::Strike(x)
+                | md::Span::Mark(x)
+                | md::Span::Tag(x)
+                | md::Span::Url(x, _) => Some(*x).filter(|x| !x.is_empty()),
                 md::Span::Wiki(..) | md::Span::Math(_) | md::Span::Foot(_) => None,
             });
             Some(match span {
@@ -684,22 +1030,53 @@ fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str, places: &Places, inne
                 md::Span::Mark(x) => Span::Highlight { text: t(x) },
                 md::Span::Wiki(target, label) => {
                     // (`[[#Heading]]` is of this note)
-                    let file = target.split_once('#').map_or(target.as_str(), |(file, _)| file);
+                    let file = target
+                        .split_once('#')
+                        .map_or(target.as_str(), |(file, _)| file);
                     let own = file.trim().is_empty();
-                    let to = if own { Some(rel.to_path_buf()) } else { vault.resolve(file) };
-                    Span::Wiki { rel: to.as_deref().map(rel_str), target: if own { here(&target) } else { target }, label }
+                    let to = if own {
+                        Some(rel.to_path_buf())
+                    } else {
+                        vault.resolve(file)
+                    };
+                    Span::Wiki {
+                        rel: to.as_deref().map(rel_str),
+                        target: if own { here(&target) } else { target },
+                        label,
+                    }
                 }
                 md::Span::Url(label, url) => {
                     // (`[label](#Heading)` is of this note)
-                    let section = || url.trim().strip_prefix('#').map(|f| here(&format!("#{}", notes_core::paths::pct_decode_path(f))));
-                    Span::Url { label: t(label), link: vault.url_link(rel, url).or_else(section), url: t(url) }
+                    let section = || {
+                        url.trim()
+                            .strip_prefix('#')
+                            .map(|f| here(&format!("#{}", notes_core::paths::pct_decode_path(f))))
+                    };
+                    Span::Url {
+                        label: t(label),
+                        link: vault.url_link(rel, url).or_else(section),
+                        url: t(url),
+                    }
                 }
                 md::Span::Tag(x) => Span::Tag { tag: t(x) },
-                md::Span::Math(x) => Span::Math { source: t(x), text: notes_core::mathtext::to_text(x) },
+                md::Span::Math(x) => Span::Math {
+                    source: t(x),
+                    text: notes_core::mathtext::to_text(x),
+                },
                 md::Span::Foot(id) => match id.strip_prefix('\u{1}') {
                     // (counted with the others, as the window numbers it)
-                    Some(text) => Span::InlineNote { text: t(text), number: md::footnote_num(all, &format!("^{}", md::inline_note_index(all, text))) as u32 },
-                    None => Span::Footnote { number: md::footnote_num(all, &id) as u32, text: md::footnote_def(all, &id).map(t), id },
+                    Some(text) => Span::InlineNote {
+                        text: t(text),
+                        number: md::footnote_num(
+                            all,
+                            &format!("^{}", md::inline_note_index(all, text)),
+                        ) as u32,
+                    },
+                    None => Span::Footnote {
+                        number: md::footnote_num(all, &id) as u32,
+                        text: md::footnote_def(all, &id).map(t),
+                        id,
+                    },
                 },
             })
         })
@@ -711,9 +1088,13 @@ fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str, places: &Places, inne
 pub enum ListMarker {
     Bullet,
     /// `1.`, as written
-    Ordered { label: String },
+    Ordered {
+        label: String,
+    },
     /// a task: done or not (`Command::ToggleTask` with the line of its block)
-    Task { done: bool },
+    Task {
+        done: bool,
+    },
 }
 
 /// What an embed shows, by the file its target means (`notes_core::md::doc::Embedded`).
@@ -750,37 +1131,78 @@ pub struct FrontRow {
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum BlockKind {
     /// The front matter as its lines show it; what it means is `Note::properties`.
-    FrontMatter { rows: Vec<FrontRow> },
+    FrontMatter {
+        rows: Vec<FrontRow>,
+    },
     /// A fenced code block: its language (may be empty) and its text.
-    Code { lang: String, text: String },
+    Code {
+        lang: String,
+        text: String,
+    },
     /// A ```` ```base ```` block: the YAML of a base embedded in the note.
-    Base { source: String },
+    Base {
+        source: String,
+    },
     /// A ```` ```mermaid ```` block that parses.
-    Mermaid { source: String },
+    Mermaid {
+        source: String,
+    },
     /// Display math: its source, and as readable text.
-    Math { source: String, text: String },
-    Heading { level: u8, spans: Vec<Span> },
+    Math {
+        source: String,
+        text: String,
+    },
+    Heading {
+        level: u8,
+        spans: Vec<Span>,
+    },
     Rule,
     /// `[^id]: text`, and its number (0: nothing refers to it)
-    Footnote { id: String, number: u32, spans: Vec<Span> },
+    Footnote {
+        id: String,
+        number: u32,
+        spans: Vec<Span>,
+    },
     /// An embed on a line of its own: its target as written, what that shows, the file it
     /// means and which view shows a file of its kind (a picture from its file or from its
     /// pixels, a PDF, a sound, a text file…), the section named after a `#`, and the width
     /// asked for.
-    Embed { target: String, shows: Embedded, rel: Option<String>, kind: Option<FileKind>, fragment: Option<String>, width: Option<f32> },
+    Embed {
+        target: String,
+        shows: Embedded,
+        rel: Option<String>,
+        kind: Option<FileKind>,
+        fragment: Option<String>,
+        width: Option<f32>,
+    },
     /// The rows of a table, the header first, each cell as its spans.
-    Table { rows: Vec<Vec<Vec<Span>>> },
+    Table {
+        rows: Vec<Vec<Vec<Span>>>,
+    },
     /// A callout: its kind, its title, whether it is shown closed (as written, turned by a
     /// fold on its line: `NotesApp::toggle_fold`), and the lines below it.
-    Callout { kind: String, title: Vec<Span>, folded: bool, body: Vec<Vec<Span>> },
+    Callout {
+        kind: String,
+        title: Vec<Span>,
+        folded: bool,
+        body: Vec<Vec<Span>>,
+    },
     /// one line of a quote
-    Quote { spans: Vec<Span> },
+    Quote {
+        spans: Vec<Span>,
+    },
     /// A list item: its nesting level, what it begins with, and its text.
-    Item { level: u32, marker: ListMarker, spans: Vec<Span> },
+    Item {
+        level: u32,
+        marker: ListMarker,
+        spans: Vec<Span>,
+    },
     /// an empty line: space between blocks
     Blank,
     /// any other line (each line its own paragraph)
-    Text { spans: Vec<Span> },
+    Text {
+        spans: Vec<Span>,
+    },
 }
 
 /// One block of a note, and the line of the note it starts on: what a link to a heading,
@@ -803,7 +1225,15 @@ pub struct Block {
 
 /// The blocks of the lines `part` of the note at `rel`, whose text is `text` and whose
 /// lines are `lines` (`doc::parse`). `inner`: the note is shown inside another (`spans`).
-pub(crate) fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], part: std::ops::Range<usize>, folds: &[usize], inner: bool) -> Vec<Block> {
+pub(crate) fn blocks(
+    vault: &Vault,
+    rel: &Path,
+    text: &str,
+    lines: &[&str],
+    part: std::ops::Range<usize>,
+    folds: &[usize],
+    inner: bool,
+) -> Vec<Block> {
     let places = Places::new(text, lines);
     let sp = |s: &str| spans(vault, rel, lines, s, &places, inner);
     let t = |s: &str| s.to_string();
@@ -811,21 +1241,51 @@ pub(crate) fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], part
         .into_iter()
         .map(|b| {
             let kind = match b.kind {
-                doc::Kind::FrontMatter(rows) => BlockKind::FrontMatter { rows: rows.into_iter().map(|(key, value)| FrontRow { key, value: t(value) }).collect() },
+                doc::Kind::FrontMatter(rows) => BlockKind::FrontMatter {
+                    rows: rows
+                        .into_iter()
+                        .map(|(key, value)| FrontRow {
+                            key,
+                            value: t(value),
+                        })
+                        .collect(),
+                },
                 doc::Kind::Code { lang, lines } => {
                     // (its lines follow each other in the note: its text is written there as it is shown)
                     places.note(lines.first().copied());
-                    BlockKind::Code { lang: t(lang), text: lines.join("\n") }
+                    BlockKind::Code {
+                        lang: t(lang),
+                        text: lines.join("\n"),
+                    }
                 }
                 doc::Kind::Base(source) => BlockKind::Base { source },
                 doc::Kind::Mermaid(source) => BlockKind::Mermaid { source },
-                doc::Kind::Math(source) => BlockKind::Math { text: notes_core::mathtext::to_text(&source), source },
-                doc::Kind::Heading { level, text } => BlockKind::Heading { level: level as u8, spans: sp(text) },
+                doc::Kind::Math(source) => BlockKind::Math {
+                    text: notes_core::mathtext::to_text(&source),
+                    source,
+                },
+                doc::Kind::Heading { level, text } => BlockKind::Heading {
+                    level: level as u8,
+                    spans: sp(text),
+                },
                 doc::Kind::Rule => BlockKind::Rule,
-                doc::Kind::Footnote { id, text } => BlockKind::Footnote { id: t(id), number: md::footnote_num(lines, id) as u32, spans: sp(text) },
-                doc::Kind::Embed { target, file, frag, width } => {
+                doc::Kind::Footnote { id, text } => BlockKind::Footnote {
+                    id: t(id),
+                    number: md::footnote_num(lines, id) as u32,
+                    spans: sp(text),
+                },
+                doc::Kind::Embed {
+                    target,
+                    file,
+                    frag,
+                    width,
+                } => {
                     // (`![[#Heading]]`, `![[#^block]]`: a section of this note)
-                    let to = if file.trim().is_empty() && frag.is_some() { Some(rel.to_path_buf()) } else { vault.resolve(&file) };
+                    let to = if file.trim().is_empty() && frag.is_some() {
+                        Some(rel.to_path_buf())
+                    } else {
+                        vault.resolve(&file)
+                    };
                     let shows = match doc::embedded(&file, to.as_deref()) {
                         doc::Embedded::Base => Embedded::Base,
                         doc::Embedded::Image => Embedded::Image,
@@ -839,24 +1299,58 @@ pub(crate) fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], part
                         doc::Embedded::Other => Embedded::Other,
                         doc::Embedded::Missing => Embedded::Missing,
                     };
-                    BlockKind::Embed { target, shows, rel: to.as_deref().map(rel_str), kind: to.as_deref().map(FileKind::of), fragment: frag, width }
+                    BlockKind::Embed {
+                        target,
+                        shows,
+                        rel: to.as_deref().map(rel_str),
+                        kind: to.as_deref().map(FileKind::of),
+                        fragment: frag,
+                        width,
+                    }
                 }
-                doc::Kind::Table(rows) => BlockKind::Table { rows: rows.iter().map(|row| row.iter().map(|cell| sp(cell)).collect()).collect() },
+                doc::Kind::Table(rows) => BlockKind::Table {
+                    rows: rows
+                        .iter()
+                        .map(|row| row.iter().map(|cell| sp(cell)).collect())
+                        .collect(),
+                },
                 // (its line among the folds turns it the other way, as in the window)
-                doc::Kind::Callout { kind, title, folded, body } => BlockKind::Callout { kind: t(kind), title: sp(&title), folded: folded != folds.contains(&b.line), body: body.into_iter().map(sp).collect() },
+                doc::Kind::Callout {
+                    kind,
+                    title,
+                    folded,
+                    body,
+                } => BlockKind::Callout {
+                    kind: t(kind),
+                    title: sp(&title),
+                    folded: folded != folds.contains(&b.line),
+                    body: body.into_iter().map(sp).collect(),
+                },
                 doc::Kind::Quote(q) => BlockKind::Quote { spans: sp(q) },
-                doc::Kind::Item { level, marker, text } => {
+                doc::Kind::Item {
+                    level,
+                    marker,
+                    text,
+                } => {
                     let marker = match marker {
                         doc::Marker::Bullet => ListMarker::Bullet,
                         doc::Marker::Ordered(label) => ListMarker::Ordered { label: t(label) },
                         doc::Marker::Task(done) => ListMarker::Task { done },
                     };
-                    BlockKind::Item { level: level as u32, marker, spans: sp(text) }
+                    BlockKind::Item {
+                        level: level as u32,
+                        marker,
+                        spans: sp(text),
+                    }
                 }
                 doc::Kind::Blank => BlockKind::Blank,
                 doc::Kind::Text(line) => BlockKind::Text { spans: sp(line) },
             };
-            Block { line: b.line as u32, kind, places: places.found.take() }
+            Block {
+                line: b.line as u32,
+                kind,
+                places: places.found.take(),
+            }
         })
         .collect()
 }
@@ -874,12 +1368,26 @@ pub struct Property {
 }
 
 fn properties(text: &str) -> Vec<Property> {
-    let Some((held, _)) = props::parse(text) else { return vec![] };
+    let Some((held, _)) = props::parse(text) else {
+        return vec![];
+    };
     held.into_iter()
         .map(|p| {
             let kind = props::kind(&p);
-            let items = if matches!(kind, props::Kind::List | props::Kind::Tags) { props::listed(&p.val, kind == props::Kind::Tags).into_iter().map(|(item, _)| item).collect() } else { vec![] };
-            Property { text: props::edit_text(&p), kind: kind.into(), items, key: p.key }
+            let items = if matches!(kind, props::Kind::List | props::Kind::Tags) {
+                props::listed(&p.val, kind == props::Kind::Tags)
+                    .into_iter()
+                    .map(|(item, _)| item)
+                    .collect()
+            } else {
+                vec![]
+            };
+            Property {
+                text: props::edit_text(&p),
+                kind: kind.into(),
+                items,
+                key: p.key,
+            }
         })
         .collect()
 }
@@ -934,7 +1442,15 @@ pub struct TagCount {
 
 /// Every tag of the notes with its count, in the order of the tags (`Vault::tags`).
 pub(crate) fn tags(host: &Host) -> Vec<TagCount> {
-    host.core.vault.tags().into_iter().map(|(tag, count)| TagCount { tag, count: count as u32 }).collect()
+    host.core
+        .vault
+        .tags()
+        .into_iter()
+        .map(|(tag, count)| TagCount {
+            tag,
+            count: count as u32,
+        })
+        .collect()
 }
 
 /// A note as the app shows it.
@@ -968,9 +1484,21 @@ pub(crate) fn note(host: &Host, rel: &Path, linked: bool) -> Option<Note> {
     let lines: Vec<&str> = n.text.split('\n').collect();
     let ws = &host.core.ws;
     let shows = |t: &&notes_core::workspace::TabS| t.tab == Tab::Note(rel.to_path_buf());
-    let mode = ws.tabs.get(ws.active).filter(shows).or_else(|| ws.tabs.iter().find(shows)).map_or_else(|| ws.new_mode(), |t| t.mode);
+    let mode = ws
+        .tabs
+        .get(ws.active)
+        .filter(shows)
+        .or_else(|| ws.tabs.iter().find(shows))
+        .map_or_else(|| ws.new_mode(), |t| t.mode);
     let folded: &[usize] = host.folds.get(rel).map_or(&[], Vec::as_slice);
-    let mut folds: Vec<Fold> = folded.iter().filter(|l| **l < lines.len()).map(|l| Fold { line: *l as u32, end: md::fold_end(&lines, *l) as u32 }).collect();
+    let mut folds: Vec<Fold> = folded
+        .iter()
+        .filter(|l| **l < lines.len())
+        .map(|l| Fold {
+            line: *l as u32,
+            end: md::fold_end(&lines, *l) as u32,
+        })
+        .collect();
     folds.sort_by_key(|f| f.line);
     Some(Note {
         rel: rel_str(&n.rel),
@@ -981,10 +1509,34 @@ pub(crate) fn note(host: &Host, rel: &Path, linked: bool) -> Option<Note> {
         properties: properties(&n.text),
         foldable: md::foldable(&lines).into_iter().map(|l| l as u32).collect(),
         folds,
-        outline: n.headings.iter().map(|(level, text, line)| Heading { level: *level as u8, text: text.clone(), line: *line as u32 }).collect(),
+        outline: n
+            .headings
+            .iter()
+            .map(|(level, text, line)| Heading {
+                level: *level as u8,
+                text: text.clone(),
+                line: *line as u32,
+            })
+            .collect(),
         tags: n.tags.clone(),
         // (not while it is typed into: each note that links here is read for its lines)
-        backlinks: if linked { vault.backlinks(rel).into_iter().map(|from| Backlink { rel: rel_str(&from.rel), name: from.name.clone(), lines: vault.link_lines(from, rel).into_iter().map(str::to_string).collect() }).collect() } else { Vec::new() },
+        backlinks: if linked {
+            vault
+                .backlinks(rel)
+                .into_iter()
+                .map(|from| Backlink {
+                    rel: rel_str(&from.rel),
+                    name: from.name.clone(),
+                    lines: vault
+                        .link_lines(from, rel)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
         outgoing: vault
             .outgoing(rel)
             .into_iter()
@@ -1017,20 +1569,29 @@ pub(crate) fn note_embed(host: &Host, rel: &Path, fragment: Option<&str>) -> Opt
     let vault = &host.core.vault;
     let n = vault.note(rel)?;
     let lines: Vec<&str> = n.text.split('\n').collect();
-    let body = props::parse(&n.text).map_or(0, |(_, start)| start).min(lines.len());
-    let (start, end) = fragment.and_then(|f| md::section(&lines, f)).unwrap_or((body, lines.len()));
+    let body = props::parse(&n.text)
+        .map_or(0, |(_, start)| start)
+        .min(lines.len());
+    let (start, end) = fragment
+        .and_then(|f| md::section(&lines, f))
+        .unwrap_or((body, lines.len()));
     let title = match fragment {
         Some(f) => format!("{} > {}", n.name, f.trim_start_matches('^')),
         None => n.name.clone(),
     };
-    Some(NoteEmbed { title, blocks: blocks(vault, rel, &n.text, &lines, start..end, &[], true) })
+    Some(NoteEmbed {
+        title,
+        blocks: blocks(vault, rel, &n.text, &lines, start..end, &[], true),
+    })
 }
 
 /// What an editor of the source shows marked (`notes_core::md::Mark`).
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
     /// a heading of this level (the whole line)
-    Heading { level: u8 },
+    Heading {
+        level: u8,
+    },
     /// a wiki link or an embed, brackets and all
     Link,
     /// inline code, a code block, the front matter
@@ -1060,7 +1621,11 @@ pub(crate) fn source_marks(text: &str) -> Vec<SourceMark> {
                 md::Mark::Code => MarkKind::Code,
                 md::Mark::Tag => MarkKind::Tag,
             };
-            SourceMark { start: starts[line] + unit_of(lines[line], a), end: starts[line] + unit_of(lines[line], b), kind }
+            SourceMark {
+                start: starts[line] + unit_of(lines[line], a),
+                end: starts[line] + unit_of(lines[line], b),
+                kind,
+            }
         })
         .collect()
 }
@@ -1086,7 +1651,11 @@ fn snaps(host: &Host, rel: &Path) -> Vec<(Snapshot, PathBuf)> {
         .map(|(snap, label)| {
             let n = seen.entry(snap.ts).or_default();
             *n += 1;
-            let id = if *n == 1 { snap.ts.to_string() } else { format!("{}#{n}", snap.ts) };
+            let id = if *n == 1 {
+                snap.ts.to_string()
+            } else {
+                format!("{}#{n}", snap.ts)
+            };
             (Snapshot { id, label }, snap.path)
         })
         .collect()
@@ -1099,7 +1668,9 @@ pub(crate) fn snapshots(host: &Host, rel: &Path) -> Vec<Snapshot> {
 /// The text of the snapshot `id` of the note at `rel`; none where it is gone or cannot be
 /// read.
 pub(crate) fn snapshot_text(host: &Host, rel: &Path, id: &str) -> Option<String> {
-    let (_, path) = snaps(host, rel).into_iter().find(|(snap, _)| snap.id == id)?;
+    let (_, path) = snaps(host, rel)
+        .into_iter()
+        .find(|(snap, _)| snap.id == id)?;
     notes_core::snapshots::read_snap(&path).ok()
 }
 
@@ -1172,16 +1743,36 @@ pub struct VaultRow {
 pub(crate) fn vaults(host: &Host) -> Vec<VaultRow> {
     let core = &host.core;
     // (every vault of the app is in Documents: D3)
-    let mut rows: Vec<VaultRow> = core.vaults.iter().filter_map(|v| Some(VaultRow { dir: rel_str(v.strip_prefix(&host.documents).ok()?), name: vault_name(v), open: core.vault.root.as_deref() == Some(v.as_path()), known: true })).collect();
+    let mut rows: Vec<VaultRow> = core
+        .vaults
+        .iter()
+        .filter_map(|v| {
+            Some(VaultRow {
+                dir: rel_str(v.strip_prefix(&host.documents).ok()?),
+                name: vault_name(v),
+                open: core.vault.root.as_deref() == Some(v.as_path()),
+                known: true,
+            })
+        })
+        .collect();
     let mut found: Vec<String> = std::fs::read_dir(&host.documents)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.') && !rows.iter().any(|row| row.dir == *name) && crate::git::being_cloned(host) != Some(name.as_str()))
+        .filter(|name| {
+            !name.starts_with('.')
+                && !rows.iter().any(|row| row.dir == *name)
+                && crate::git::being_cloned(host) != Some(name.as_str())
+        })
         .collect();
     found.sort_by_key(|name| name.to_lowercase());
-    rows.extend(found.into_iter().map(|name| VaultRow { dir: name.clone(), name, open: false, known: false }));
+    rows.extend(found.into_iter().map(|name| VaultRow {
+        dir: name.clone(),
+        name,
+        open: false,
+        known: false,
+    }));
     rows
 }

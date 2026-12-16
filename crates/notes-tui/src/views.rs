@@ -154,7 +154,11 @@ impl Rec {
     /// file the user chose.
     pub fn dest(&self) -> Option<PathBuf> {
         let e = self.entry()?;
-        if e.legacy { self.dest.clone().filter(|d| e.dests.contains(d)) } else { e.dests.first().cloned() }
+        if e.legacy {
+            self.dest.clone().filter(|d| e.dests.contains(d))
+        } else {
+            e.dests.first().cloned()
+        }
     }
 }
 
@@ -185,9 +189,20 @@ impl App {
 
     /// What the active tab, a base's, shows of it.
     pub fn base_view(&self) -> Option<BaseView> {
-        let Tab::Base(rel) = self.core.ws.tab() else { return None };
+        let Tab::Base(rel) = self.core.ws.tab() else {
+            return None;
+        };
         let id = self.core.ws.tabs.get(self.core.ws.active)?.id;
-        Some(self.bases.get(&id).filter(|b| b.rel == rel).cloned().unwrap_or(BaseView { rel, ..Default::default() }))
+        Some(
+            self.bases
+                .get(&id)
+                .filter(|b| b.rel == rel)
+                .cloned()
+                .unwrap_or(BaseView {
+                    rel,
+                    ..Default::default()
+                }),
+        )
     }
 
     /// The view of the base the active tab shows, as text (made again when the base, the
@@ -228,7 +243,14 @@ impl App {
         let (head, body, footer) = base_split(h, frame.head.len());
         view.sel = view.sel.min(made.layout.rows().saturating_sub(1));
         view.top = made.layout.top_for(view.top, view.sel, body);
-        Some(BaseShown { made, frame, view, head, body, footer })
+        Some(BaseShown {
+            made,
+            frame,
+            view,
+            head,
+            body,
+            footer,
+        })
     }
 
     fn set_base_view(&mut self, bv: BaseView) {
@@ -264,7 +286,11 @@ impl App {
                 Act::Right => {}
                 Act::View(next) => {
                     let views = s.made.table.views.len().max(1);
-                    bv.view = if next { (bv.view + 1) % views } else { (bv.view + views - 1) % views };
+                    bv.view = if next {
+                        (bv.view + 1) % views
+                    } else {
+                        (bv.view + views - 1) % views
+                    };
                     (bv.sel, bv.col, bv.top) = (0, 0, 0);
                     return self.set_base_view(bv);
                 }
@@ -272,7 +298,10 @@ impl App {
                     match s.made.layout.file(&s.made.table, bv.sel).cloned() {
                         Some(rel) => {
                             self.set_base_view(bv);
-                            self.run(Command::Open { rel, new_tab: a == Act::EnterNewTab })
+                            self.run(Command::Open {
+                                rel,
+                                new_tab: a == Act::EnterNewTab,
+                            })
                         }
                         None => self.note(tr("No results").to_string()),
                     }
@@ -292,8 +321,18 @@ impl App {
     pub(crate) fn open_recovery(&mut self) {
         let files = self.core.vault.snapshot_files();
         let cur = self.core.ws.current();
-        let file = cur.and_then(|c| files.iter().position(|f| !f.legacy && f.dests.first() == Some(&c))).unwrap_or(0);
-        self.recovery = Some(Rec { files, file, ..Default::default() });
+        let file = cur
+            .and_then(|c| {
+                files
+                    .iter()
+                    .position(|f| !f.legacy && f.dests.first() == Some(&c))
+            })
+            .unwrap_or(0);
+        self.recovery = Some(Rec {
+            files,
+            file,
+            ..Default::default()
+        });
         self.focus = Focus::Main;
         self.recovery_text.replace(None);
         self.recovery_shown.replace(None);
@@ -314,7 +353,11 @@ impl App {
         #[cfg(test)]
         READS.with(|r| r.set(r.get() + 1));
         let text = Rc::new(read_snap(&path).map_err(|e| e.to_string()));
-        *self.recovery_text.borrow_mut() = Some(SnapText { path, stamp, text: text.clone() });
+        *self.recovery_text.borrow_mut() = Some(SnapText {
+            path,
+            stamp,
+            text: text.clone(),
+        });
         Some(text)
     }
 
@@ -322,7 +365,9 @@ impl App {
     /// `recovery_now` reads is read again only where this is another one.
     fn recovery_now_key(&self) -> NowKey {
         let v = &self.core.vault;
-        let Some(rel) = self.recovery.as_ref().and_then(Rec::dest) else { return NowKey::Unchosen };
+        let Some(rel) = self.recovery.as_ref().and_then(Rec::dest) else {
+            return NowKey::Unchosen;
+        };
         if v.unreadable().contains(&rel) {
             return NowKey::Unreadable;
         }
@@ -332,7 +377,11 @@ impl App {
         if v.dirty().contains_key(&rel) || notes_core::vault::Docs::unsaved(&self.docs, &rel) {
             return NowKey::Held(self.docs.changes);
         }
-        NowKey::Disk(v.folder().map(|root| std::fs::metadata(root.join(&rel)).map(|m| Stamp::of(&m)).map_err(|e| e.kind())))
+        NowKey::Disk(v.folder().map(|root| {
+            std::fs::metadata(root.join(&rel))
+                .map(|m| Stamp::of(&m))
+                .map_err(|e| e.kind())
+        }))
     }
 
     /// What stands where the snapshot shown would be restored to, to show the snapshot
@@ -343,7 +392,9 @@ impl App {
         #[cfg(test)]
         READS.with(|r| r.set(r.get() + 1));
         let v = &self.core.vault;
-        let Some(rel) = self.recovery.as_ref().and_then(Rec::dest) else { return Now::Unchosen };
+        let Some(rel) = self.recovery.as_ref().and_then(Rec::dest) else {
+            return Now::Unchosen;
+        };
         if v.unreadable().contains(&rel) {
             return Now::Unreadable;
         }
@@ -355,7 +406,10 @@ impl App {
         {
             return Now::Text(t);
         }
-        match v.folder().map(|root| notes_core::fs::read_text(&root.join(&rel))) {
+        match v
+            .folder()
+            .map(|root| notes_core::fs::read_text(&root.join(&rel)))
+        {
             Some(Ok(t)) => Now::Text(t),
             Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Now::Missing,
             _ => Now::Unreadable,
@@ -386,7 +440,11 @@ impl App {
         }
         let now = rec.diff.then(|| self.recovery_now());
         let rows = Rc::new(crate::draw::recovery_rows(self, &text, now.as_ref(), w));
-        *self.recovery_shown.borrow_mut() = Some(Shown { text, key, rows: rows.clone() });
+        *self.recovery_shown.borrow_mut() = Some(Shown {
+            text,
+            key,
+            rows: rows.clone(),
+        });
         Some(rows)
     }
 
@@ -395,8 +453,13 @@ impl App {
     fn recovery_reach(&self) -> (usize, usize) {
         let Some(a) = self.areas() else { return (0, 1) };
         let view = crate::draw::recovery_panes(a.main).1;
-        let rows = self.recovery_rows(view.width as usize).map_or(0, |r| r.len());
-        (rows.saturating_sub(view.height as usize), (view.height as usize).max(1))
+        let rows = self
+            .recovery_rows(view.width as usize)
+            .map_or(0, |r| r.len());
+        (
+            rows.saturating_sub(view.height as usize),
+            (view.height as usize).max(1),
+        )
     }
 
     /// A key in the file recovery.
@@ -404,8 +467,15 @@ impl App {
         let half = self.main_size().1 / 2;
         // (a scroll starts from where the snapshot is shown, and ends where its last row is:
         // the terminal may be another size by now, the text shown another one)
-        let scrolls = matches!(a, Act::HalfDown | Act::HalfUp | Act::PageDown | Act::PageUp | Act::ScrollLine { .. });
-        let (max, h) = if scrolls { self.recovery_reach() } else { (0, 1) };
+        let scrolls = matches!(
+            a,
+            Act::HalfDown | Act::HalfUp | Act::PageDown | Act::PageUp | Act::ScrollLine { .. }
+        );
+        let (max, h) = if scrolls {
+            self.recovery_reach()
+        } else {
+            (0, 1)
+        };
         let Some(r) = &mut self.recovery else { return };
         let opened = r.snaps.is_some();
         let n = r.snaps.as_ref().map_or(r.files.len(), Vec::len);
@@ -425,10 +495,21 @@ impl App {
             Act::HalfUp => r.scroll = at.saturating_sub((h / 2).max(1)),
             Act::PageDown => r.scroll = (at + h.saturating_sub(1).max(1)).min(max),
             Act::PageUp => r.scroll = at.saturating_sub(h.saturating_sub(1).max(1)),
-            Act::ScrollLine { down } => r.scroll = if down { (at + 1).min(max) } else { at.saturating_sub(1) },
+            Act::ScrollLine { down } => {
+                r.scroll = if down {
+                    (at + 1).min(max)
+                } else {
+                    at.saturating_sub(1)
+                }
+            }
             Act::Right if !opened => {
                 if let Some(e) = r.entry() {
-                    r.snaps = Some(snaps_in(&e.dirs).into_iter().map(|s| (s.ts, s.path)).collect());
+                    r.snaps = Some(
+                        snaps_in(&e.dirs)
+                            .into_iter()
+                            .map(|s| (s.ts, s.path))
+                            .collect(),
+                    );
                     (r.snap, r.scroll) = (0, 0);
                 }
             }
@@ -441,14 +522,20 @@ impl App {
                 self.ask_restore();
             }
             Act::CopyText => {
-                let Some((ts, _)) = r.snapshot().cloned() else { return self.note(tr("Choose a snapshot first.").to_string()) };
+                let Some((ts, _)) = r.snapshot().cloned() else {
+                    return self.note(tr("Choose a snapshot first.").to_string());
+                };
                 match self.snapshot_text().as_deref() {
                     // (the snapshot byte for byte: no yank of the editor's)
                     Some(Ok(t)) => {
                         self.clip.copy(t.clone());
                         self.note(tr("Copied to the clipboard.").to_string());
                     }
-                    Some(Err(e)) => self.note(format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts)))),
+                    Some(Err(e)) => self.note(format!(
+                        "{} ({e})",
+                        tr("“{}” could not be read, so nothing was changed.")
+                            .replace("{}", &fmt_ts(ts))
+                    )),
                     None => {}
                 }
             }
@@ -461,9 +548,18 @@ impl App {
     /// it is read now (`snapshot_text`); `restore` puts back that text and no other.
     fn ask_restore(&mut self) {
         let Some(r) = &self.recovery else { return };
-        let Some((ts, path)) = r.snapshot().cloned() else { return self.note(tr("Choose a snapshot first.").to_string()) };
-        let Some(seen) = self.snapshot_text() else { return };
-        let unread = |e: &dyn std::fmt::Display| format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts)));
+        let Some((ts, path)) = r.snapshot().cloned() else {
+            return self.note(tr("Choose a snapshot first.").to_string());
+        };
+        let Some(seen) = self.snapshot_text() else {
+            return;
+        };
+        let unread = |e: &dyn std::fmt::Display| {
+            format!(
+                "{} ({e})",
+                tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))
+            )
+        };
         let shown = match &*seen {
             Ok(t) => t,
             Err(e) => {
@@ -473,10 +569,21 @@ impl App {
             }
         };
         match (r.dest(), r.entry()) {
-            (Some(rel), _) => self.overlay = Some(Overlay::Ask(Question::Restore { rel, snap: path, ts, shown: Rc::new(shown.clone()) })),
+            (Some(rel), _) => {
+                self.overlay = Some(Overlay::Ask(Question::Restore {
+                    rel,
+                    snap: path,
+                    ts,
+                    shown: Rc::new(shown.clone()),
+                }))
+            }
             (None, Some(e)) => {
                 let dests = e.dests.clone();
-                self.overlay = Some(Overlay::Picker(crate::pick::Picker { kind: PKind::RestoreTo(dests), field: Field::default(), sel: 0 }));
+                self.overlay = Some(Overlay::Picker(crate::pick::Picker {
+                    kind: PKind::RestoreTo(dests),
+                    field: Field::default(),
+                    sel: 0,
+                }));
             }
             (None, None) => {}
         }
@@ -497,15 +604,26 @@ impl App {
     pub(crate) fn restore(&mut self, rel: PathBuf, snap: PathBuf, ts: i64, shown: &str) {
         match read_snap(&snap) {
             Ok(text) if text == shown => {
-                self.run(Command::RestoreSnapshot { rel: rel.clone(), text });
+                self.run(Command::RestoreSnapshot {
+                    rel: rel.clone(),
+                    text,
+                });
                 if self.msg.as_ref().is_none_or(|m| !m.error) {
-                    self.note(tr("“{}” is back as it was at {}.").replacen("{}", &notes_core::paths::rel_str(&rel), 1).replacen("{}", &fmt_ts(ts), 1));
+                    self.note(
+                        tr("“{}” is back as it was at {}.")
+                            .replacen("{}", &notes_core::paths::rel_str(&rel), 1)
+                            .replacen("{}", &fmt_ts(ts), 1),
+                    );
                 }
             }
             Ok(_) => self.snapshot_changed(ts),
             Err(e) => {
                 self.recovery_text.replace(None);
-                self.note(format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))));
+                self.note(format!(
+                    "{} ({e})",
+                    tr("“{}” could not be read, so nothing was changed.")
+                        .replace("{}", &fmt_ts(ts))
+                ));
             }
         }
     }
@@ -521,18 +639,32 @@ impl App {
     /// Where what is found stands in the reading view (`Page::find`): each match once,
     /// with the rows it is shown in, case and accents as `md::find_ranges` takes them.
     pub fn find_hits(&self) -> Vec<Hit> {
-        let Some(f) = self.find_of() else { return vec![] };
+        let Some(f) = self.find_of() else {
+            return vec![];
+        };
         if f.field.text.is_empty() {
             return vec![];
         }
-        let Some(page) = self.page() else { return vec![] };
+        let Some(page) = self.page() else {
+            return vec![];
+        };
         page.find(&f.field.text.to_lowercase())
     }
 
     pub(crate) fn open_find(&mut self) {
-        let Tab::Note(rel) = self.core.ws.tab() else { return self.note(tr("Open a note first.").to_string()) };
-        let keep = self.find.as_ref().filter(|f| f.rel == rel).map(|f| Field::selected(&f.field.text));
-        self.find = Some(Find { rel, field: keep.unwrap_or_default(), at: 0 });
+        let Tab::Note(rel) = self.core.ws.tab() else {
+            return self.note(tr("Open a note first.").to_string());
+        };
+        let keep = self
+            .find
+            .as_ref()
+            .filter(|f| f.rel == rel)
+            .map(|f| Field::selected(&f.field.text));
+        self.find = Some(Find {
+            rel,
+            field: keep.unwrap_or_default(),
+            at: 0,
+        });
         self.focus = Focus::Main;
     }
 
@@ -549,7 +681,11 @@ impl App {
                 // (from the match that is shown as moved to: `at` may be of more matches than
                 // there are now)
                 let cur = f.cur(n);
-                f.at = if a == Act::FindNext { (cur + 1) % n } else { (cur + n - 1) % n };
+                f.at = if a == Act::FindNext {
+                    (cur + 1) % n
+                } else {
+                    (cur + n - 1) % n
+                };
                 let (row, last) = (hits[f.at].row, hits[f.at].last_row());
                 self.show_rows(row, last);
             }
@@ -581,7 +717,11 @@ impl App {
         let max = page.lines.len().saturating_sub(h);
         let mut v = self.view();
         if row < v.scroll || last >= v.scroll + h {
-            v.scroll = row.saturating_sub(h / 3).max((last + 1).saturating_sub(h)).min(row).min(max);
+            v.scroll = row
+                .saturating_sub(h / 3)
+                .max((last + 1).saturating_sub(h))
+                .min(row)
+                .min(max);
         }
         *self.view_mut() = v;
     }
@@ -594,18 +734,36 @@ impl App {
         let page = self.page()?;
         let v = self.view();
         let h = self.main_size().1;
-        let row = v.link.and_then(|i| page.links.get(i)).map(|l| l.row).filter(|r| (v.scroll..v.scroll + h).contains(r)).unwrap_or(v.scroll);
+        let row = v
+            .link
+            .and_then(|i| page.links.get(i))
+            .map(|l| l.row)
+            .filter(|r| (v.scroll..v.scroll + h).contains(r))
+            .unwrap_or(v.scroll);
         Some(page.line_at(row))
     }
 
     /// Fold or unfold what the line looked at belongs to: the heading, list item or callout
     /// it is (or the nearest one above it that holds it), as the window's arrows do.
     pub(crate) fn fold_here(&mut self) {
-        let Tab::Note(rel) = self.core.ws.tab() else { return };
+        let Tab::Note(rel) = self.core.ws.tab() else {
+            return;
+        };
         let Some(line) = self.fold_line() else { return };
-        let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) else { return };
+        let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) else {
+            return;
+        };
         let lines: Vec<&str> = text.split('\n').collect();
-        let callout = |i: usize| lines.get(i).is_some_and(|l| l.trim_start().strip_prefix('>').is_some_and(|q| q.trim_start().starts_with("[!")) && lines.get(i + 1).is_some_and(|n| n.trim_start().starts_with('>')));
+        let callout = |i: usize| {
+            lines.get(i).is_some_and(|l| {
+                l.trim_start()
+                    .strip_prefix('>')
+                    .is_some_and(|q| q.trim_start().starts_with("[!"))
+                    && lines
+                        .get(i + 1)
+                        .is_some_and(|n| n.trim_start().starts_with('>'))
+            })
+        };
         let folds = self.folds.entry(rel).or_default();
         // folded at this very line: it opens
         if let Some(i) = folds.iter().position(|f| *f == line) {
@@ -614,7 +772,13 @@ impl App {
         }
         // the callout of this line, else the nearest line at or above it whose fold holds it
         let end = |i: usize| notes_core::md::fold_end(&lines, i);
-        let at = if callout(line) { Some(line) } else { (0..=line.min(lines.len().saturating_sub(1))).rev().find(|&i| end(i) > i + 1 && (i == line || end(i) > line)) };
+        let at = if callout(line) {
+            Some(line)
+        } else {
+            (0..=line.min(lines.len().saturating_sub(1)))
+                .rev()
+                .find(|&i| end(i) > i + 1 && (i == line || end(i) > line))
+        };
         match at {
             Some(i) => folds.push(i),
             None => return self.note(tr("Nothing to fold here.").to_string()),
@@ -630,12 +794,25 @@ impl App {
     /// Fold all headings and lists of the note shown, or unfold all (none: whichever undoes
     /// what is there).
     pub(crate) fn fold_all(&mut self, on: Option<bool>) {
-        let Tab::Note(rel) = self.core.ws.tab() else { return };
-        let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) else { return };
+        let Tab::Note(rel) = self.core.ws.tab() else {
+            return;
+        };
+        let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) else {
+            return;
+        };
         let lines: Vec<&str> = text.split('\n').collect();
         let on = on.unwrap_or_else(|| self.folds.get(&rel).is_none_or(|f| f.is_empty()));
-        self.folds.insert(rel, if on { notes_core::md::foldable(&lines) } else { vec![] });
-        let max = self.page().map_or(0, |p| p.lines.len().saturating_sub(self.main_size().1));
+        self.folds.insert(
+            rel,
+            if on {
+                notes_core::md::foldable(&lines)
+            } else {
+                vec![]
+            },
+        );
+        let max = self
+            .page()
+            .map_or(0, |p| p.lines.len().saturating_sub(self.main_size().1));
         let v = self.view();
         self.view_mut().scroll = v.scroll.min(max);
     }
@@ -644,7 +821,9 @@ impl App {
 
     /// The property moved to (`n`/`N`) in the note shown.
     pub fn selected_prop(&self) -> Option<(PathBuf, String)> {
-        let Tab::Note(rel) = self.core.ws.tab() else { return None };
+        let Tab::Note(rel) = self.core.ws.tab() else {
+            return None;
+        };
         let page = self.page()?;
         match &page.links.get(self.view().link?)?.target {
             Target::Prop(k) => Some((rel, k.clone())),
@@ -658,13 +837,28 @@ impl App {
         if self.unreadable() {
             return;
         }
-        let prop = self.core.vault.note(&rel).and_then(|n| notes_core::props::parse(&n.text)).and_then(|(ps, _)| ps.into_iter().find(|p| p.key == key));
+        let prop = self
+            .core
+            .vault
+            .note(&rel)
+            .and_then(|n| notes_core::props::parse(&n.text))
+            .and_then(|(ps, _)| ps.into_iter().find(|p| p.key == key));
         let Some(prop) = prop else { return };
         if notes_core::props::kind(&prop) == notes_core::props::Kind::Bool {
-            return self.run(Command::SetProperty { rel, key, value: Some(notes_core::props::toggled(&prop.val)) });
+            return self.run(Command::SetProperty {
+                rel,
+                key,
+                value: Some(notes_core::props::toggled(&prop.val)),
+            });
         }
         match notes_core::props::edit_text(&prop) {
-            Some(text) => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::Prop(rel, key), field: Field::new(&text), error: None })),
+            Some(text) => {
+                self.overlay = Some(Overlay::Prompt(Prompt {
+                    ask: Ask::Prop(rel, key),
+                    field: Field::new(&text),
+                    error: None,
+                }))
+            }
             None => self.note(tr("This property cannot be edited here.").to_string()),
         }
     }
@@ -672,7 +866,11 @@ impl App {
     /// The link (property) of `key` moved to in the page shown, if it is there.
     pub(crate) fn select_prop(&mut self, key: &str) {
         let Some(page) = self.page() else { return };
-        if let Some(i) = page.links.iter().position(|l| l.target == Target::Prop(key.to_string())) {
+        if let Some(i) = page
+            .links
+            .iter()
+            .position(|l| l.target == Target::Prop(key.to_string()))
+        {
             self.view_mut().link = Some(i);
         }
     }
@@ -687,15 +885,26 @@ impl App {
             self.core.ws.collapsed.clear();
         }
         let rows = self.tree_rows();
-        if !self.tree_sel.as_ref().is_some_and(|p| rows.iter().any(|r| r.path == *p)) {
+        if !self
+            .tree_sel
+            .as_ref()
+            .is_some_and(|p| rows.iter().any(|r| r.path == *p))
+        {
             // (the row selected went into a closed folder: its topmost folder is selected)
-            self.tree_sel = self.tree_sel.as_ref().and_then(|p| p.ancestors().filter(|a| !a.as_os_str().is_empty()).last().map(PathBuf::from));
+            self.tree_sel = self.tree_sel.as_ref().and_then(|p| {
+                p.ancestors()
+                    .filter(|a| !a.as_os_str().is_empty())
+                    .last()
+                    .map(PathBuf::from)
+            });
         }
     }
 
     /// The file shown, selected in the tree: its folders opened, the tree shown and focused.
     pub(crate) fn reveal(&mut self) {
-        let Some(rel) = self.core.ws.current() else { return self.note(tr("No file is shown.").to_string()) };
+        let Some(rel) = self.core.ws.current() else {
+            return self.note(tr("No file is shown.").to_string());
+        };
         self.reveal_at(rel);
     }
 
@@ -708,7 +917,11 @@ impl App {
         let rows = self.tree_rows();
         let i = rows.iter().position(|r| r.path == rel).unwrap_or(0);
         self.tree_sel = Some(rel);
-        let h = self.areas().and_then(|a| a.left).map_or(10, |r| crate::draw::list_area(r, true).height as usize).max(1);
+        let h = self
+            .areas()
+            .and_then(|a| a.left)
+            .map_or(10, |r| crate::draw::list_area(r, true).height as usize)
+            .max(1);
         self.tree_top = keep_in_sight(self.tree_top, i, h);
     }
 }

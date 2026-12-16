@@ -22,13 +22,20 @@ impl Pdf {
 
     /// The sizes of its pages as they are shown (turned as the page says), in PDF points.
     pub fn sizes(&self) -> Vec<(f32, f32)> {
-        self.0.pages().iter().map(|p| p.render_dimensions()).collect()
+        self.0
+            .pages()
+            .iter()
+            .map(|p| p.render_dimensions())
+            .collect()
     }
 
     /// What renders its pages. Kept for all of them: what one page read of the fonts and
     /// pictures of the file is there for the next.
     pub fn renderer(&self) -> Renderer<'_> {
-        Renderer { pages: self.0.pages(), cache: hayro::RenderCache::new() }
+        Renderer {
+            pages: self.0.pages(),
+            cache: hayro::RenderCache::new(),
+        }
     }
 }
 
@@ -42,8 +49,22 @@ impl Renderer<'_> {
     /// The picture of page `i` (from 0), `scale` pixels to a PDF point. None: no such page.
     pub fn page(&self, i: usize, scale: f32) -> Option<Pixels> {
         let page = self.pages.get(i)?;
-        let settings = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
-        let pm = hayro::render(page, &self.cache, &hayro::hayro_interpret::InterpreterSettings::default(), &hayro::RenderSettings::default(), &settings);
-        Some(Pixels { width: usize::from(pm.width()), height: usize::from(pm.height()), rgba: pm.data_as_u8_slice().to_vec() })
+        let settings = hayro::PixmapSettings {
+            x_scale: scale,
+            y_scale: scale,
+            bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+        };
+        let pm = hayro::render(
+            page,
+            &self.cache,
+            &hayro::hayro_interpret::InterpreterSettings::default(),
+            &hayro::RenderSettings::default(),
+            &settings,
+        );
+        Some(Pixels {
+            width: usize::from(pm.width()),
+            height: usize::from(pm.height()),
+            rgba: pm.data_as_u8_slice().to_vec(),
+        })
     }
 }

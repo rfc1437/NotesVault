@@ -61,8 +61,25 @@ impl Note {
     }
     /// As `new`, the style `eol` where `file` has no line break (it was the note's before).
     pub fn with_eol(rel: PathBuf, file: String, eol: Eol) -> Self {
-        let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut n = Note { rel, name, text: String::new(), eol, raw: None, links: vec![], urls: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None, rev: 0 };
+        let name = rel
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut n = Note {
+            rel,
+            name,
+            text: String::new(),
+            eol,
+            raw: None,
+            links: vec![],
+            urls: vec![],
+            tags: vec![],
+            headings: vec![],
+            aliases: vec![],
+            stamp: None,
+            rev: 0,
+        };
         n.take_file(file);
         n.reparse();
         n
@@ -124,20 +141,42 @@ impl Note {
     /// Read links, tags, headings and aliases from the text. What of them is another one
     /// now: the aliases, the headings (their texts), the links. Most edits change none.
     pub fn reparse(&mut self) -> [bool; 3] {
-        let was = (std::mem::take(&mut self.aliases), std::mem::take(&mut self.headings), std::mem::take(&mut self.links), std::mem::take(&mut self.urls));
+        let was = (
+            std::mem::take(&mut self.aliases),
+            std::mem::take(&mut self.headings),
+            std::mem::take(&mut self.links),
+            std::mem::take(&mut self.urls),
+        );
         self.read();
-        let titles = |h: &[(usize, String, usize)]| h.iter().map(|(_, t, _)| t.clone()).collect::<Vec<_>>();
-        [was.0 != self.aliases, titles(&was.1) != titles(&self.headings), was.2 != self.links || was.3 != self.urls]
+        let titles =
+            |h: &[(usize, String, usize)]| h.iter().map(|(_, t, _)| t.clone()).collect::<Vec<_>>();
+        [
+            was.0 != self.aliases,
+            titles(&was.1) != titles(&self.headings),
+            was.2 != self.links || was.3 != self.urls,
+        ]
     }
     fn read(&mut self) {
-        self.links = md::wikilinks(&self.text).into_iter().map(|(t, _)| t).collect();
-        self.urls = if self.text.contains("](") { md::url_paths(&self.text) } else { vec![] };
+        self.links = md::wikilinks(&self.text)
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        self.urls = if self.text.contains("](") {
+            md::url_paths(&self.text)
+        } else {
+            vec![]
+        };
         self.headings.clear();
         // the properties are read once: the tags, the aliases and where the body starts are of that one reading
         let (properties, body_start) = props::parse(&self.text).unwrap_or_default();
         // tags from the properties first, then #tags in the body
         self.tags = props::tags_of(&properties);
-        self.aliases = properties.iter().filter(|p| matches!(p.key.to_lowercase().as_str(), "aliases" | "alias")).flat_map(|p| props::items(&p.val)).filter(|a| !a.is_empty()).collect();
+        self.aliases = properties
+            .iter()
+            .filter(|p| matches!(p.key.to_lowercase().as_str(), "aliases" | "alias"))
+            .flat_map(|p| props::items(&p.val))
+            .filter(|a| !a.is_empty())
+            .collect();
         let mut fence = md::Fence::default();
         for (ln, line) in self.text.split('\n').enumerate().skip(body_start) {
             if fence.take(line) {
@@ -179,12 +218,20 @@ pub struct Found {
 /// A folder that cannot be listed whole at this moment (no permission, a disk that does not
 /// answer) is not an empty one: it is put into `found.blind`, and nothing of it into the
 /// lists. One that is gone is gone.
-pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, found: &mut Found, had: &mut HashMap<PathBuf, Note>) {
+pub fn scan(
+    root: &Path,
+    dir: &Path,
+    above: &mut Vec<PathBuf>,
+    found: &mut Found,
+    had: &mut HashMap<PathBuf, Note>,
+) {
     let entries: Vec<fs::DirEntry> = match fs::read_dir(dir).and_then(|rd| rd.collect()) {
         Ok(entries) => entries,
         Err(e) => {
             if dir == root || e.kind() != std::io::ErrorKind::NotFound {
-                found.blind.push(dir.strip_prefix(root).unwrap().to_path_buf());
+                found
+                    .blind
+                    .push(dir.strip_prefix(root).unwrap().to_path_buf());
             }
             return;
         }
@@ -196,7 +243,11 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, found: &mut Found
         // what kind of entry it is comes with the listing; only a link must be followed, and
         // where it leads is asked without opening anything
         let linked = e.file_type().is_ok_and(|t| t.is_symlink());
-        let kind = if linked { fs::metadata(&p).map(|m| m.file_type()) } else { e.file_type() };
+        let kind = if linked {
+            fs::metadata(&p).map(|m| m.file_type())
+        } else {
+            e.file_type()
+        };
         let is_dir = kind.as_ref().is_ok_and(|t| t.is_dir());
         if name.starts_with('.') {
             // .trash, .git, app settings
@@ -204,9 +255,15 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, found: &mut Found
         }
         let rel = p.strip_prefix(root).unwrap().to_path_buf();
         if is_dir {
-            let real = if linked { fs::canonicalize(&p).ok() } else { above.last().map(|a| a.join(e.file_name())) };
+            let real = if linked {
+                fs::canonicalize(&p).ok()
+            } else {
+                above.last().map(|a| a.join(e.file_name()))
+            };
             // ponytail: a folder linked into a loop is not shown at all; list it empty if it should be seen
-            let Some(real) = real.filter(|r| !above.contains(r)) else { continue };
+            let Some(real) = real.filter(|r| !above.contains(r)) else {
+                continue;
+            };
             found.folders.push(rel);
             above.push(real);
             scan(root, &p, above, found, had);
@@ -217,7 +274,13 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, found: &mut Found
             // ever if none comes. (A link that leads nowhere, or an entry that does not say
             // what it is, is listed as before: a note of that name is one that cannot be read.)
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
-            let stamp = if linked { fs::metadata(&p) } else { e.metadata() }.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+            let stamp = if linked {
+                fs::metadata(&p)
+            } else {
+                e.metadata()
+            }
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
             match had.remove(&rel) {
                 Some(n) if n.stamp.is_some() && n.stamp == stamp => found.notes.push(n),
                 before => {
@@ -227,11 +290,17 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, found: &mut Found
                     if !readable {
                         found.unreadable.push(rel.clone());
                     }
-                    let mut n = Note::with_eol(rel, text.unwrap_or_default(), before.map_or(Eol::Lf, |b| b.eol));
+                    let mut n = Note::with_eol(
+                        rel,
+                        text.unwrap_or_default(),
+                        before.map_or(Eol::Lf, |b| b.eol),
+                    );
                     // Remembered only for a file that had been at rest for a while: one
                     // written this very moment can be written again without its time
                     // changing, where the file system keeps time in whole seconds.
-                    n.stamp = stamp.filter(|(at, _)| readable && at.elapsed().is_ok_and(|age| age > Duration::from_secs(2)));
+                    n.stamp = stamp.filter(|(at, _)| {
+                        readable && at.elapsed().is_ok_and(|age| age > Duration::from_secs(2))
+                    });
                     found.notes.push(n);
                 }
             }
@@ -253,9 +322,15 @@ pub struct Folder {
 
 /// What was last written of each note (`written`: its text, and when): a saved version that
 /// differs from what a rescan read is no longer on disk, and is forgotten.
-pub fn reconcile_saved_notes<'a>(written: &mut HashMap<PathBuf, (String, Instant)>, notes: impl Iterator<Item = &'a Note>) {
+pub fn reconcile_saved_notes<'a>(
+    written: &mut HashMap<PathBuf, (String, Instant)>,
+    notes: impl Iterator<Item = &'a Note>,
+) {
     for n in notes {
-        if written.get(&n.rel).is_some_and(|(w, _)| **w != *n.file_text()) {
+        if written
+            .get(&n.rel)
+            .is_some_and(|(w, _)| **w != *n.file_text())
+        {
             written.remove(&n.rel);
         }
     }

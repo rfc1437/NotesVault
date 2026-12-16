@@ -24,12 +24,21 @@ impl Encoding {
 
 /// The characters Windows-1252 has at 0x80 to 0x9F, where Latin-1 has control codes.
 const HIGH: [char; 32] = [
-    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
 ];
 
 fn utf16(bytes: &[u8], big: bool) -> String {
-    let units = bytes.as_chunks::<2>().0.iter().map(|&p| if big { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) });
-    char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+    let units = bytes.as_chunks::<2>().0.iter().map(|&p| {
+        if big {
+            u16::from_be_bytes(p)
+        } else {
+            u16::from_le_bytes(p)
+        }
+    });
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
 }
 
 /// `bytes` as text, and how they were read: by their byte order mark, else as UTF-8 where
@@ -47,7 +56,13 @@ pub fn decode(bytes: &[u8], cut: bool) -> Option<(String, Encoding)> {
     } else if bytes.contains(&0) {
         // UTF-16 without a mark: text of mostly Latin letters has a zero in every pair
         let head = &bytes[..bytes.len().min(2000) & !1];
-        let zeros = |odd: usize| head.as_chunks::<2>().0.iter().filter(|p| p[odd] == 0 && p[1 - odd] != 0).count();
+        let zeros = |odd: usize| {
+            head.as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|p| p[odd] == 0 && p[1 - odd] != 0)
+                .count()
+        };
         let pairs = head.len() / 2;
         if pairs > 0 && zeros(1) * 10 >= pairs * 7 {
             (utf16(bytes, false), Encoding::Utf16)
@@ -60,11 +75,30 @@ pub fn decode(bytes: &[u8], cut: bool) -> Option<(String, Encoding)> {
         match std::str::from_utf8(bytes) {
             Ok(s) => (s.to_string(), Encoding::Utf8),
             // (the file was cut inside a character: all before it is UTF-8)
-            Err(e) if cut && e.error_len().is_none() => (String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned(), Encoding::Utf8),
-            Err(_) => (bytes.iter().map(|&b| if (0x80..0xA0).contains(&b) { HIGH[usize::from(b - 0x80)] } else { char::from(b) }).collect(), Encoding::Windows1252),
+            Err(e) if cut && e.error_len().is_none() => (
+                String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned(),
+                Encoding::Utf8,
+            ),
+            Err(_) => (
+                bytes
+                    .iter()
+                    .map(|&b| {
+                        if (0x80..0xA0).contains(&b) {
+                            HIGH[usize::from(b - 0x80)]
+                        } else {
+                            char::from(b)
+                        }
+                    })
+                    .collect(),
+                Encoding::Windows1252,
+            ),
         }
     };
-    let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text };
+    let text = if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text
+    };
     Some((text, encoding))
 }
 
@@ -99,7 +133,14 @@ impl Doc {
             Lang::Tsv => Some(crate::csv::parse(&raw, Some('\t'))),
             _ => None,
         };
-        Some(Doc { lang, raw, pretty, table, encoding, truncated })
+        Some(Doc {
+            lang,
+            raw,
+            pretty,
+            table,
+            encoding,
+            truncated,
+        })
     }
 
     /// Whether it has two views to choose from: formatted or as a table, and as in the file.
@@ -118,7 +159,10 @@ impl Doc {
 
 /// The lines of `text` as a view lists them: the line break at its end makes no empty line.
 pub fn lines(text: &str) -> Vec<&str> {
-    text.strip_suffix('\n').unwrap_or(text).split('\n').collect()
+    text.strip_suffix('\n')
+        .unwrap_or(text)
+        .split('\n')
+        .collect()
 }
 
 #[cfg(test)]
@@ -130,15 +174,27 @@ mod tests {
     #[test]
     fn text_is_read_in_its_encoding() {
         let said = |b: &[u8]| decode(b, false).map(|(t, e)| (t, e.name()));
-        assert_eq!(said("grüß\r\ndich\r".as_bytes()), Some(("grüß\ndich\n".into(), "UTF-8")));
+        assert_eq!(
+            said("grüß\r\ndich\r".as_bytes()),
+            Some(("grüß\ndich\n".into(), "UTF-8"))
+        );
         assert_eq!(said(b"\xEF\xBB\xBFa"), Some(("a".into(), "UTF-8")));
         let le: Vec<u8> = "hé\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
         let be: Vec<u8> = "hé\n".encode_utf16().flat_map(u16::to_be_bytes).collect();
-        assert_eq!(said(&[&[0xFF, 0xFE][..], &le].concat()), Some(("hé\n".into(), "UTF-16")));
-        assert_eq!(said(&[&[0xFE, 0xFF][..], &be].concat()), Some(("hé\n".into(), "UTF-16")));
+        assert_eq!(
+            said(&[&[0xFF, 0xFE][..], &le].concat()),
+            Some(("hé\n".into(), "UTF-16"))
+        );
+        assert_eq!(
+            said(&[&[0xFE, 0xFF][..], &be].concat()),
+            Some(("hé\n".into(), "UTF-16"))
+        );
         assert_eq!(said(&le), Some(("hé\n".into(), "UTF-16")));
         assert_eq!(said(&be), Some(("hé\n".into(), "UTF-16")));
-        assert_eq!(said(b"caf\xE9 \x80 \x93x\x94"), Some(("café € “x”".into(), "Windows-1252")));
+        assert_eq!(
+            said(b"caf\xE9 \x80 \x93x\x94"),
+            Some(("café € “x”".into(), "Windows-1252"))
+        );
         assert_eq!(said(b""), Some((String::new(), "UTF-8")));
     }
 
@@ -158,17 +214,49 @@ mod tests {
     #[test]
     fn a_document_has_what_its_language_adds() {
         let json = Doc::open(Lang::Json, b"{\"a\":1}", false).unwrap();
-        assert_eq!((json.text(true), json.text(false), json.has_views()), ("{\n  \"a\": 1\n}\n", "{\"a\":1}", true));
+        assert_eq!(
+            (json.text(true), json.text(false), json.has_views()),
+            ("{\n  \"a\": 1\n}\n", "{\"a\":1}", true)
+        );
         let done = Doc::open(Lang::Json, b"{\n  \"a\": 1\n}", false).unwrap();
-        assert_eq!((done.pretty.as_ref(), done.has_views(), done.text(true)), (None, false, "{\n  \"a\": 1\n}"));
-        assert_eq!(Doc::open(Lang::Xml, b"<a><b/></a>", false).unwrap().text(true), "<a>\n  <b/>\n</a>\n");
+        assert_eq!(
+            (done.pretty.as_ref(), done.has_views(), done.text(true)),
+            (None, false, "{\n  \"a\": 1\n}")
+        );
+        assert_eq!(
+            Doc::open(Lang::Xml, b"<a><b/></a>", false)
+                .unwrap()
+                .text(true),
+            "<a>\n  <b/>\n</a>\n"
+        );
         let csv = Doc::open(Lang::Csv, b"a;b\n1;2\n", false).unwrap();
-        assert_eq!((csv.table.as_ref().map(|t| (t.rows.len(), t.cols, t.delimiter)), csv.has_views()), (Some((2, 2, ';')), true));
-        assert_eq!(Doc::open(Lang::Tsv, b"a,b\tc\n", false).unwrap().table.unwrap().rows, [vec!["a,b", "c"]]);
+        assert_eq!(
+            (
+                csv.table
+                    .as_ref()
+                    .map(|t| (t.rows.len(), t.cols, t.delimiter)),
+                csv.has_views()
+            ),
+            (Some((2, 2, ';')), true)
+        );
+        assert_eq!(
+            Doc::open(Lang::Tsv, b"a,b\tc\n", false)
+                .unwrap()
+                .table
+                .unwrap()
+                .rows,
+            [vec!["a,b", "c"]]
+        );
         let plain = Doc::open(Lang::Plain, b"x: 1\n", true).unwrap();
-        assert_eq!((plain.has_views(), plain.truncated, plain.text(true)), (false, true, "x: 1\n"));
+        assert_eq!(
+            (plain.has_views(), plain.truncated, plain.text(true)),
+            (false, true, "x: 1\n")
+        );
         assert!(!Doc::open(Lang::Yaml, b"x: 1\n", false).unwrap().has_views());
         assert_eq!(Doc::open(Lang::Plain, b"\0\x01\x02\0\0", false), None);
-        assert_eq!((lines("a\nb\n"), lines(""), lines("\n")), (vec!["a", "b"], vec![""], vec![""]));
+        assert_eq!(
+            (lines("a\nb\n"), lines(""), lines("\n")),
+            (vec!["a", "b"], vec![""], vec![""])
+        );
     }
 }

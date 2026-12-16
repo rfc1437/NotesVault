@@ -9,7 +9,11 @@
 //! that loops, or takes more memory than a run may, ends here and takes nothing with it.
 use monty::{MontyRun, RunProgress};
 use monty_fs::{MountCallOutcome, MountMode, MountTable};
-use monty_types::{CallArgs, CompileOptions, ExcType, ExtFunctionResult, ImportArgs, MontyException, MontyObject, MontyUuid, NameLookupResult, ObjectRef, OsFunctionCall, PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker, find_module_file, memory_limit_with_headroom};
+use monty_types::{
+    CallArgs, CompileOptions, ExcType, ExtFunctionResult, ImportArgs, MontyException, MontyObject,
+    MontyUuid, NameLookupResult, ObjectRef, OsFunctionCall, PrintWriter, PrintWriterCallback,
+    ResourceLimits, ResourceTracker, find_module_file, memory_limit_with_headroom,
+};
 use notes_script::proto::{API, FromWorker, ToWorker};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -39,10 +43,17 @@ struct Wire {
 
 impl Wire {
     fn send(&mut self, m: &FromWorker) {
-        let Ok(mut text) = serde_json::to_string(m) else { return };
+        let Ok(mut text) = serde_json::to_string(m) else {
+            return;
+        };
         text.push('\n');
         // (the app is gone where this fails: so is the run)
-        if self.out.write_all(text.as_bytes()).and_then(|()| self.out.flush()).is_err() {
+        if self
+            .out
+            .write_all(text.as_bytes())
+            .and_then(|()| self.out.flush())
+            .is_err()
+        {
             std::process::exit(1);
         }
     }
@@ -57,7 +68,9 @@ impl Wire {
 
     /// Ask the app for the call, and wait for its answer.
     fn call(&mut self, name: &str, args: &CallArgs) -> ExtFunctionResult {
-        let wrong = |what: String| ExtFunctionResult::Error(MontyException::new(ExcType::TypeError, Some(what)));
+        let wrong = |what: String| {
+            ExtFunctionResult::Error(MontyException::new(ExcType::TypeError, Some(what)))
+        };
         let mut positional = vec![];
         for a in args.args() {
             match to_json(a) {
@@ -74,13 +87,25 @@ impl Wire {
             }
         }
         self.flush();
-        self.send(&FromWorker::Call { name: name.to_string(), args: positional, kwargs });
+        self.send(&FromWorker::Call {
+            name: name.to_string(),
+            args: positional,
+            kwargs,
+        });
         // (no answer: the app ended the run, or is gone)
-        let Some(Ok(line)) = self.answers.next() else { std::process::exit(1) };
+        let Some(Ok(line)) = self.answers.next() else {
+            std::process::exit(1)
+        };
         match serde_json::from_str::<ToWorker>(&line) {
             Ok(ToWorker::Return(v)) => ExtFunctionResult::Return(from_json(&v)),
-            Ok(ToWorker::Raise { kind, msg }) => ExtFunctionResult::Error(MontyException::new(kind.parse().unwrap_or(ExcType::RuntimeError), Some(msg))),
-            _ => ExtFunctionResult::Error(MontyException::new(ExcType::RuntimeError, Some("the app gave no answer".to_string()))),
+            Ok(ToWorker::Raise { kind, msg }) => ExtFunctionResult::Error(MontyException::new(
+                kind.parse().unwrap_or(ExcType::RuntimeError),
+                Some(msg),
+            )),
+            _ => ExtFunctionResult::Error(MontyException::new(
+                ExcType::RuntimeError,
+                Some("the app gave no answer".to_string()),
+            )),
         }
     }
 }
@@ -113,19 +138,38 @@ fn to_json(v: ObjectRef<'_>) -> Result<Value, String> {
         "NoneType" => Value::Null,
         "bool" => Value::Bool(v.as_bool().unwrap_or_default()),
         "int" => v.as_int().map(Value::from).ok_or("an int too large")?,
-        "float" => v.as_float().and_then(serde_json::Number::from_f64).map(Value::Number).ok_or("a float that is no number")?,
+        "float" => v
+            .as_float()
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)
+            .ok_or("a float that is no number")?,
         "str" => Value::String(v.as_str().unwrap_or_default().to_string()),
-        "list" | "tuple" => Value::Array(v.items().unwrap_or_default().into_iter().map(to_json).collect::<Result<_, _>>()?),
+        "list" | "tuple" => Value::Array(
+            v.items()
+                .unwrap_or_default()
+                .into_iter()
+                .map(to_json)
+                .collect::<Result<_, _>>()?,
+        ),
         "dict" => {
             let mut map = Map::new();
             for (k, val) in v.pairs().unwrap_or_default() {
-                map.insert(k.as_str().ok_or("a dict with a key that is no str")?.to_string(), to_json(val)?);
+                map.insert(
+                    k.as_str()
+                        .ok_or("a dict with a key that is no str")?
+                        .to_string(),
+                    to_json(val)?,
+                );
             }
             Value::Object(map)
         }
         // (a `pathlib.Path` is the path it names)
         _ if v.as_str().is_some() => Value::String(v.as_str().unwrap_or_default().to_string()),
-        other => return Err(format!("a {other} cannot be handed to the app (str, int, float, bool, None, list and dict can)")),
+        other => {
+            return Err(format!(
+                "a {other} cannot be handed to the app (str, int, float, bool, None, list and dict can)"
+            ));
+        }
     })
 }
 
@@ -134,17 +178,32 @@ fn from_json(v: &Value) -> MontyObject {
     match v {
         Value::Null => MontyObject::none(),
         Value::Bool(b) => MontyObject::bool(*b),
-        Value::Number(n) => n.as_i64().map(MontyObject::int).unwrap_or_else(|| MontyObject::float(n.as_f64().unwrap_or_default())),
+        Value::Number(n) => n
+            .as_i64()
+            .map(MontyObject::int)
+            .unwrap_or_else(|| MontyObject::float(n.as_f64().unwrap_or_default())),
         Value::String(s) => MontyObject::string(s.as_str()),
         Value::Array(items) => MontyObject::list(items.iter().map(from_json)),
-        Value::Object(map) => MontyObject::dict(map.iter().map(|(k, v)| (MontyObject::string(k.as_str()), from_json(v)))),
+        Value::Object(map) => MontyObject::dict(
+            map.iter()
+                .map(|(k, v)| (MontyObject::string(k.as_str()), from_json(v))),
+        ),
     }
 }
 
 /// The `vault` module a script imports: one function of the app for each entry of `API`.
 fn vault_module() -> MontyObject {
-    let attrs = API.iter().map(|(name, call, what)| (MontyObject::string(*name), MontyObject::function(*name, Some(format!("{call}\n\n{what}")))));
-    MontyObject::module("vault", MontyUuid::from_u128(0x6e6f_7465_735f_7661_756c_745f_6d6f_6475), attrs)
+    let attrs = API.iter().map(|(name, call, what)| {
+        (
+            MontyObject::string(*name),
+            MontyObject::function(*name, Some(format!("{call}\n\n{what}"))),
+        )
+    });
+    MontyObject::module(
+        "vault",
+        MontyUuid::from_u128(0x6e6f_7465_735f_7661_756c_745f_6d6f_6475),
+        attrs,
+    )
 }
 
 /// What the script asks of the system: its files are those of the vault folder (read-only),
@@ -159,7 +218,8 @@ struct Host {
 /// into a folder whose name starts with a dot: what the `vault` module and the tools of the
 /// agent do not hand out either (`.git` with its sign-ins, `.obsidian`, `.trash`).
 fn hidden(path: &str) -> bool {
-    path.split('/').any(|part| part.starts_with('.') && part != "." && part != "..")
+    path.split('/')
+        .any(|part| part.starts_with('.') && part != "." && part != "..")
 }
 
 impl Host {
@@ -180,10 +240,20 @@ impl Host {
             }
             wide.search_path.retain(|folder| !hidden(folder));
             let mounts = &mut self.mounts;
-            return find_module_file(&wide, |path| mounts.read_module(path)).unwrap_or_else(|| call.no_handler_result());
+            return find_module_file(&wide, |path| mounts.read_module(path))
+                .unwrap_or_else(|| call.no_handler_result());
         }
-        if let Some(path) = call.fs_paths_mut().map(|p| monty_types::normalize_virtual_path(p).into_owned()).find(|p| hidden(p)) {
-            return ExtFunctionResult::Error(MontyException::new(ExcType::PermissionError, Some(format!("'{path}' is in a folder that starts with a dot: those are not read"))));
+        if let Some(path) = call
+            .fs_paths_mut()
+            .map(|p| monty_types::normalize_virtual_path(p).into_owned())
+            .find(|p| hidden(p))
+        {
+            return ExtFunctionResult::Error(MontyException::new(
+                ExcType::PermissionError,
+                Some(format!(
+                    "'{path}' is in a folder that starts with a dot: those are not read"
+                )),
+            ));
         }
         match self.mounts.handle_os_call(call) {
             MountCallOutcome::Handled(Ok(value)) => value.into(),
@@ -194,11 +264,24 @@ impl Host {
 }
 
 /// Run the script to its end: its error as Python prints it (the traceback), or none.
-fn run(path: &str, source: String, limits: ResourceLimits, wire: &mut Wire, host: &mut Host) -> Result<(), String> {
+fn run(
+    path: &str,
+    source: String,
+    limits: ResourceLimits,
+    wire: &mut Wire,
+    host: &mut Host,
+) -> Result<(), String> {
     let told = |e: MontyException| e.to_string();
-    let mut runner = MontyRun::new(source, path, vec![], CompileOptions::default()).map_err(told)?;
+    let mut runner =
+        MontyRun::new(source, path, vec![], CompileOptions::default()).map_err(told)?;
     runner.set_cwd(VAULT);
-    let mut progress = runner.start(vec![], ResourceTracker::new(limits), PrintWriter::Callback(wire)).map_err(told)?;
+    let mut progress = runner
+        .start(
+            vec![],
+            ResourceTracker::new(limits),
+            PrintWriter::Callback(wire),
+        )
+        .map_err(told)?;
     loop {
         progress = match progress {
             RunProgress::Complete(_) => return Ok(()),
@@ -207,27 +290,57 @@ fn run(path: &str, source: String, limits: ResourceLimits, wire: &mut Wire, host
                 call.resume(result, PrintWriter::Callback(wire))
             }
             // (a name the script did not define is one it does not have)
-            RunProgress::NameLookup(lookup) => lookup.resume(NameLookupResult::Undefined, PrintWriter::Callback(wire)),
-            RunProgress::OsCall(call) => call.resume_with(PrintWriter::Callback(wire), |c| host.os_call(c)),
-            RunProgress::ResolveFutures(waiting) => waiting.abort(MontyException::new(ExcType::RuntimeError, Some("the functions of the vault module are not awaited".to_string())), PrintWriter::Callback(wire)),
+            RunProgress::NameLookup(lookup) => {
+                lookup.resume(NameLookupResult::Undefined, PrintWriter::Callback(wire))
+            }
+            RunProgress::OsCall(call) => {
+                call.resume_with(PrintWriter::Callback(wire), |c| host.os_call(c))
+            }
+            RunProgress::ResolveFutures(waiting) => waiting.abort(
+                MontyException::new(
+                    ExcType::RuntimeError,
+                    Some("the functions of the vault module are not awaited".to_string()),
+                ),
+                PrintWriter::Callback(wire),
+            ),
         }
         .map_err(told)?;
     }
 }
 
 fn main() -> ExitCode {
-    let mut wire = Wire { out: std::io::stdout(), answers: std::io::stdin().lock().lines(), line: String::new() };
-    let Some(Ok(first)) = wire.answers.next() else { return ExitCode::FAILURE };
-    let Ok(ToWorker::Start { path, source, vault, limits }) = serde_json::from_str(&first) else {
-        eprintln!("notes-vault-script runs a script for Notes Vault, which starts it; it is not run by hand.");
+    let mut wire = Wire {
+        out: std::io::stdout(),
+        answers: std::io::stdin().lock().lines(),
+        line: String::new(),
+    };
+    let Some(Ok(first)) = wire.answers.next() else {
+        return ExitCode::FAILURE;
+    };
+    let Ok(ToWorker::Start {
+        path,
+        source,
+        vault,
+        limits,
+    }) = serde_json::from_str(&first)
+    else {
+        eprintln!(
+            "notes-vault-script runs a script for Notes Vault, which starts it; it is not run by hand."
+        );
         return ExitCode::FAILURE;
     };
     // (the allocator ends the program where the interpreter's own check comes too late)
     let _ = monty_alloc::set_hard_limit(memory_limit_with_headroom(Some(limits.memory), false));
-    let limits = ResourceLimits { max_feed_duration: Some(Duration::from_secs(limits.seconds)), max_memory: Some(limits.memory), ..ResourceLimits::default() };
+    let limits = ResourceLimits {
+        max_feed_duration: Some(Duration::from_secs(limits.seconds)),
+        max_memory: Some(limits.memory),
+        ..ResourceLimits::default()
+    };
     let mut mounts = MountTable::new();
     let error = match mounts.mount(VAULT, &vault, MountMode::ReadOnly, None) {
-        Err(e) => Some(format!("the vault folder could not be opened for the script: {e}")),
+        Err(e) => Some(format!(
+            "the vault folder could not be opened for the script: {e}"
+        )),
         Ok(()) => {
             let here = match path.rsplit_once('/') {
                 Some((folder, _)) => format!("{VAULT}/{folder}"),

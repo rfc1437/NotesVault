@@ -4,8 +4,8 @@
 //! final, and a window that stays holds every edit and conflict it held.
 use super::merge_and_move::{BOARD, board};
 use super::*;
-use notes_core::app::Loss;
 use egui::ViewportCommand as Cmd;
+use notes_core::app::Loss;
 
 /// The window as eframe runs it: frames with input, and what each asks of the system.
 struct Win {
@@ -25,21 +25,48 @@ enum Choice {
 
 impl Win {
     fn new() -> Win {
-        Win { ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest(), texts: vec![] }
+        Win {
+            ctx: egui::Context::default(),
+            frame: eframe::Frame::_new_kittest(),
+            texts: vec![],
+        }
     }
 
     /// One frame. `close`: the system asks the window to close (its close button, the menu's
     /// Quit or "Try again" a frame before). The commands the frame sent.
     fn run(&mut self, app: &mut App, events: Vec<egui::Event>, close: bool) -> Vec<Cmd> {
-        let mut input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), events, ..Default::default() };
+        let mut input = egui::RawInput {
+            focused: true,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
         if close {
-            input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(egui::ViewportEvent::Close);
         }
         let frame = &mut self.frame;
         let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
         out.textures_delta.clear(); // egui panics when a frame's textures are dropped unhandled
-        self.texts = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
-        out.viewport_output.values().flat_map(|v| v.commands.clone()).collect()
+        self.texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    Some((t.galley.text().to_string(), t.visual_bounding_rect()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        out.viewport_output
+            .values()
+            .flat_map(|v| v.commands.clone())
+            .collect()
     }
 
     /// The last frame painted a text that holds `part`.
@@ -55,7 +82,17 @@ impl Win {
 
     /// Where the button `label` stands, as the last frame painted it.
     fn button(&self, label: &str) -> Pos2 {
-        self.texts.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("no button “{label}” is drawn: {:?}", self.texts.iter().map(|(t, _)| t).collect::<Vec<_>>())).1.center()
+        self.texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no button “{label}” is drawn: {:?}",
+                    self.texts.iter().map(|(t, _)| t).collect::<Vec<_>>()
+                )
+            })
+            .1
+            .center()
     }
 
     /// Click the button `label` where it is drawn: a frame that shows it, then the pointer
@@ -71,7 +108,10 @@ impl Win {
     fn idle(&mut self, app: &mut App, frames: usize) {
         for _ in 0..frames {
             let cmds = self.run(app, vec![], false);
-            assert!(!cmds.contains(&Cmd::Close) && !cmds.contains(&Cmd::CancelClose), "{cmds:?}");
+            assert!(
+                !cmds.contains(&Cmd::Close) && !cmds.contains(&Cmd::CancelClose),
+                "{cmds:?}"
+            );
         }
     }
 
@@ -81,7 +121,12 @@ impl Win {
     }
 
     fn click(&mut self, app: &mut App, pos: Pos2) -> Vec<Cmd> {
-        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
         let mut cmds = self.run(app, vec![egui::Event::PointerMoved(pos)], false);
         cmds.extend(self.run(app, vec![button(true)], false));
         cmds.extend(self.run(app, vec![button(false)], false));
@@ -90,8 +135,13 @@ impl Win {
 
     /// The row of buttons of the dialog `id`, as it is drawn now: points along it from the left.
     fn row(&self, id: &str) -> Vec<Pos2> {
-        let area = self.ctx.memory(|m| m.area_rect(Id::unique(id))).unwrap_or_else(|| panic!("the dialog “{id}” is not shown"));
-        (0..40).map(|i| Pos2::new(area.left() + 8.0 + i as f32 * 8.0, area.bottom() - 20.0)).collect()
+        let area = self
+            .ctx
+            .memory(|m| m.area_rect(Id::unique(id)))
+            .unwrap_or_else(|| panic!("the dialog “{id}” is not shown"));
+        (0..40)
+            .map(|i| Pos2::new(area.left() + 8.0 + i as f32 * 8.0, area.bottom() - 20.0))
+            .collect()
     }
 
     /// Where the buttons of the question before quitting are (the index into `row`), found
@@ -178,13 +228,23 @@ fn the_question_before_quitting_is_asked_only_while_something_is_unsaved() {
     // closed: it stays, and asks
     assert!(!win.close(&mut app));
     assert!(app.quit_ask && app.at_stake().settings && !app.quit_anyway);
-    assert_eq!(fs::read_to_string(vault.0.join("N.md")).unwrap(), "typed", "the edit is saved all the same");
+    assert_eq!(
+        fs::read_to_string(vault.0.join("N.md")).unwrap(),
+        "typed",
+        "the edit is saved all the same"
+    );
     let at = win.quit_buttons(&mut app);
     win.idle(&mut app, 5);
-    assert!(app.quit_ask, "the question went while the settings are still not saved");
+    assert!(
+        app.quit_ask,
+        "the question went while the settings are still not saved"
+    );
     // "Stay": the question is over, and nothing but another close asks again
     let cmds = win.choose(&mut app, at, Choice::Stay);
-    assert!(!app.quit_ask && !app.quit_anyway && !cmds.contains(&Cmd::Close), "{cmds:?}");
+    assert!(
+        !app.quit_ask && !app.quit_anyway && !cmds.contains(&Cmd::Close),
+        "{cmds:?}"
+    );
     for _ in 0..5 {
         win.idle(&mut app, 3);
         app.core_call(|c, d| ((), c.save_in_background(d)), None); // (eframe's own save, every so often)
@@ -199,12 +259,23 @@ fn the_question_before_quitting_is_asked_only_while_something_is_unsaved() {
     app.core_call(|c, d| ((), c.save_in_background(d)), None);
     assert_eq!(app.core.settings_error(), None);
     win.idle(&mut app, 3);
-    assert!(!app.quit_ask && !app.at_stake().settings, "the question stays though all is saved");
-    assert_eq!(app.shown_error(), None, "the message of the failure stays though the settings are saved");
+    assert!(
+        !app.quit_ask && !app.at_stake().settings,
+        "the question stays though all is saved"
+    );
+    assert_eq!(
+        app.shown_error(),
+        None,
+        "the message of the failure stays though the settings are saved"
+    );
     // nothing is left to ask: the close closes
     assert!(win.close(&mut app));
     assert!(!app.quit_ask);
-    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("N.md"));
+    assert!(
+        fs::read_to_string(data.join("settings.json"))
+            .unwrap()
+            .contains("N.md")
+    );
 }
 
 /// "Try again" closes the window as the system's close does: while the settings still
@@ -225,9 +296,16 @@ fn try_again_closes_once_the_settings_can_be_saved() {
     unblock(&data);
     let cmds = win.choose(&mut app, at, Choice::TryAgain);
     assert!(cmds.contains(&Cmd::Close), "{cmds:?}");
-    assert!(win.close(&mut app), "the window stays though the settings can be saved");
+    assert!(
+        win.close(&mut app),
+        "the window stays though the settings can be saved"
+    );
     assert!(!app.quit_ask && !app.at_stake().settings);
-    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("N.md"));
+    assert!(
+        fs::read_to_string(data.join("settings.json"))
+            .unwrap()
+            .contains("N.md")
+    );
     // (eframe's last save and the end of the app change nothing of that, and fail nowhere)
     app.error = None;
     app.core_call(|c, d| ((), c.save_in_background(d)), None);
@@ -269,7 +347,11 @@ fn quit_in_the_menu_closes_a_window_that_saved_all() {
     assert!(win.close(&mut app));
     assert!(!app.quit_ask && !app.quit_anyway);
     assert_eq!(fs::read_to_string(vault.0.join("N.md")).unwrap(), "typed");
-    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("N.md"));
+    assert!(
+        fs::read_to_string(data.join("settings.json"))
+            .unwrap()
+            .contains("N.md")
+    );
 }
 
 /// A window that stays open holds what it held, as the terminal app does: a canvas no tab
@@ -279,7 +361,15 @@ fn quit_in_the_menu_closes_a_window_that_saved_all() {
 /// then "Overwrite" writes the card that followed the rename.
 #[test]
 fn a_window_that_stays_keeps_the_card_of_a_closed_canvas_for_overwrite() {
-    let (vault, mut app) = Vault::open("quit-canvas", &[("Old.md", b"source"), ("Other.md", b"other"), ("Theirs.md", b"theirs"), ("Closed.canvas", BOARD)]);
+    let (vault, mut app) = Vault::open(
+        "quit-canvas",
+        &[
+            ("Old.md", b"source"),
+            ("Other.md", b"other"),
+            ("Theirs.md", b"theirs"),
+            ("Closed.canvas", BOARD),
+        ],
+    );
     let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     let rel = Path::new("Closed.canvas");
     let path = vault.0.join(rel);
@@ -309,11 +399,21 @@ fn a_window_that_stays_keeps_the_card_of_a_closed_canvas_for_overwrite() {
     let mut win = Win::new();
     assert!(!win.close(&mut app));
     assert!(app.quit_ask && app.at_stake().settings);
-    assert!(app.canvases.contains_key(rel) && app.core.vault.dirty().contains_key(rel), "the canvas was let go by a close that did not happen");
+    assert!(
+        app.canvases.contains_key(rel) && app.core.vault.dirty().contains_key(rel),
+        "the canvas was let go by a close that did not happen"
+    );
     assert_eq!(app.core.vault.conflicts(), [rel]);
-    assert_eq!(board(&fs::read(&path).unwrap()), theirs, "theirs is as they wrote it");
+    assert_eq!(
+        board(&fs::read(&path).unwrap()),
+        theirs,
+        "theirs is as they wrote it"
+    );
     let draft = board(&fs::read(vault.0.join("Closed (unsaved draft).canvas")).unwrap());
-    assert_eq!((&draft["nodes"][0]["file"], &draft["nodes"][2]["file"]), (&"New.md".into(), &"Other.md".into()));
+    assert_eq!(
+        (&draft["nodes"][0]["file"], &draft["nodes"][2]["file"]),
+        (&"New.md".into(), &"Other.md".into())
+    );
     let at = win.quit_buttons(&mut app);
     win.choose(&mut app, at, Choice::Stay);
     assert!(!app.quit_ask);
@@ -323,12 +423,24 @@ fn a_window_that_stays_keeps_the_card_of_a_closed_canvas_for_overwrite() {
     for i in [0, 1] {
         want["nodes"][i]["file"] = "New.md".into();
     }
-    assert_eq!(disk, want, "“Overwrite” did not write the card that followed the rename");
+    assert_eq!(
+        disk, want,
+        "“Overwrite” did not write the card that followed the rename"
+    );
     assert!(app.core.vault.conflicts().is_empty() && app.core.vault.dirty().is_empty());
     // once the settings can be written, the window closes; no second draft was made on the way
     unblock(&data);
     assert!(win.close(&mut app));
-    let drafts = fs::read_dir(&vault.0).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("unsaved draft")).count();
+    let drafts = fs::read_dir(&vault.0)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("unsaved draft")
+        })
+        .count();
     assert_eq!(drafts, 1);
 }
 
@@ -355,13 +467,25 @@ fn the_message_of_unsaved_settings_goes_when_they_are_saved_in_any_language() {
     for to in [0, 1] {
         let (_vault, data, mut app) = blocked_settings(&format!("quit-settings-msg-{to}"));
         eframe_saves(&mut app);
-        assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.")), "{:?}", app.shown_error());
+        assert!(
+            app.shown_error()
+                .is_some_and(|e| e.starts_with("The settings could not be saved.")),
+            "{:?}",
+            app.shown_error()
+        );
         crate::i18n::set_lang(to); // (as the settings of the window set it)
         unblock(&data);
         eframe_saves(&mut app);
         crate::i18n::set_lang(0);
-        assert!(app.core.settings_error().is_none() && settings::Store::at(&data).load().0.language == to);
-        assert_eq!(app.shown_error(), None, "the message stays though the settings are saved (language {to})");
+        assert!(
+            app.core.settings_error().is_none()
+                && settings::Store::at(&data).load().0.language == to
+        );
+        assert_eq!(
+            app.shown_error(),
+            None,
+            "the message stays though the settings are saved (language {to})"
+        );
     }
 }
 
@@ -373,7 +497,10 @@ fn the_settings_written_end_only_their_own_message() {
     for to in [0, 1] {
         let (_vault, data, mut app) = blocked_settings(&format!("quit-other-error-{to}"));
         eframe_saves(&mut app);
-        assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.")));
+        assert!(
+            app.shown_error()
+                .is_some_and(|e| e.starts_with("The settings could not be saved."))
+        );
         app.open("/etc/hosts".into(), false);
         let other = app.shown_error().expect("the other failure is told");
         assert!(other.contains("is not a file in the vault"), "{other}");
@@ -389,7 +516,14 @@ fn the_settings_written_end_only_their_own_message() {
         eframe_saves(&mut app);
         let again = app.shown_error().expect("told again");
         crate::i18n::set_lang(0);
-        assert!(again.starts_with(if to == 1 { "Die Einstellungen konnten nicht gespeichert werden." } else { "The settings could not be saved." }), "{again}");
+        assert!(
+            again.starts_with(if to == 1 {
+                "Die Einstellungen konnten nicht gespeichert werden."
+            } else {
+                "The settings could not be saved."
+            }),
+            "{again}"
+        );
         Win::new().idle(&mut app, 2);
         assert_eq!(app.shown_error(), Some(again));
     }
@@ -399,7 +533,8 @@ fn the_settings_written_end_only_their_own_message() {
 /// it (`.data`): two tabs (B the active one), three recent files, and settings of the
 /// window that are not the defaults. The recent files as saved.
 fn last_run(name: &str) -> (Vault, PathBuf, PathBuf, Vec<PathBuf>) {
-    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-{name}-{}", std::process::id()));
+    let root =
+        notes_core::test_hooks::temp_dir().join(format!("nv-review-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let (v, data) = (root.join("V"), root.join(".data"));
     fs::create_dir_all(&v).unwrap();
@@ -410,11 +545,17 @@ fn last_run(name: &str) -> (Vault, PathBuf, PathBuf, Vec<PathBuf>) {
     let mut s = settings::Settings::default();
     s.vault = Some(v.clone());
     s.vaults = vec![v.clone()];
-    s.sessions.insert(v.clone(), "1\nlive\tA.md\nlive\tB.md".into());
+    s.sessions
+        .insert(v.clone(), "1\nlive\tA.md\nlive\tB.md".into());
     s.recent = recent.clone();
-    (s.dark, s.font_size, s.readable, s.ribbon, s.theme, s.accent) = (false, 18.5, false, false, 1, Some([10, 120, 200, 255]));
+    (s.dark, s.font_size, s.readable, s.ribbon, s.theme, s.accent) =
+        (false, 18.5, false, false, 1, Some([10, 120, 200, 255]));
     (s.web_links, s.doc_backlinks, s.smart_quotes) = (true, true, true);
-    s.hotkeys = extras::hotkeys_to_text(&[("Graph view".to_string(), Modifiers::COMMAND | Modifiers::SHIFT, Key::G)]);
+    s.hotkeys = extras::hotkeys_to_text(&[(
+        "Graph view".to_string(),
+        Modifiers::COMMAND | Modifiers::SHIFT,
+        Key::G,
+    )]);
     s.bookmarks = vec![(v.clone(), "A.md".into())];
     settings::Store::at(&data).save(&s).unwrap();
     (Vault(root), v, data, recent)
@@ -449,12 +590,37 @@ fn a_window_closed_right_after_the_start_saves_nothing_and_keeps_the_recent_file
         let mut app = started(&data);
         let mut win = Win::new();
         win.idle(&mut app, 3);
-        assert_eq!(app.core.ws.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("A.md".into()), Tab::Note("B.md".into())]);
-        assert_eq!(app.core.ws.recent, recent, "the start changed the recent files ({round})");
-        assert_eq!(app.recent_items().into_iter().map(|(_, name)| name).collect::<Vec<_>>(), ["B", "C", "A"]);
+        assert_eq!(
+            app.core
+                .ws
+                .tabs
+                .iter()
+                .map(|t| t.tab.clone())
+                .collect::<Vec<_>>(),
+            [Tab::Note("A.md".into()), Tab::Note("B.md".into())]
+        );
+        assert_eq!(
+            app.core.ws.recent, recent,
+            "the start changed the recent files ({round})"
+        );
+        assert_eq!(
+            app.recent_items()
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect::<Vec<_>>(),
+            ["B", "C", "A"]
+        );
         eframe_saves(&mut app);
-        assert_eq!((app.core.settings_error(), app.shown_error()), (None, None), "a save with nothing changed had something to write ({round})");
-        assert!(win.close(&mut app), "held back with nothing changed ({round}): {:?}", app.core.settings_error());
+        assert_eq!(
+            (app.core.settings_error(), app.shown_error()),
+            (None, None),
+            "a save with nothing changed had something to write ({round})"
+        );
+        assert!(
+            win.close(&mut app),
+            "held back with nothing changed ({round}): {:?}",
+            app.core.settings_error()
+        );
         assert!(!app.quit_ask && app.shown_error().is_none());
         eframe_saves(&mut app);
         eframe::App::on_exit(&mut app);
@@ -482,13 +648,19 @@ fn what_is_done_after_the_start_is_saved_and_holds_the_close() {
     app.open("C.md".into(), false);
     let opened = ["C.md", "B.md", "A.md"].map(|f| v.join(f));
     assert_eq!(app.core.ws.recent, opened);
-    assert!(!win.close(&mut app), "closed with the tabs and the recent files not saved");
+    assert!(
+        !win.close(&mut app),
+        "closed with the tabs and the recent files not saved"
+    );
     assert!(app.quit_ask && app.at_stake().settings);
     assert_eq!(fs::read(&file).unwrap(), before);
     unblock(&data);
     assert!(win.close(&mut app));
     let (s, _) = settings::Store::at(&data).load();
-    assert_eq!((s.recent.as_slice(), s.sessions.get(&v).map(String::as_str)), (&opened[..], Some("1\nlive\tA.md\nlive\tC.md")));
+    assert_eq!(
+        (s.recent.as_slice(), s.sessions.get(&v).map(String::as_str)),
+        (&opened[..], Some("1\nlive\tA.md\nlive\tC.md"))
+    );
     assert_ne!(s.recent, recent);
 
     // the next start has it, and nothing to save; a setting of the window changed is one
@@ -510,13 +682,22 @@ fn what_is_done_after_the_start_is_saved_and_holds_the_close() {
 /// as the saved tabs of the vault (none: settings an earlier version left, which saved no
 /// tabs for it), a theme this version does not have, an accent the screen shows as another
 /// colour than the one written (it is not opaque), and a hotkey line that cannot be read.
-fn last_run_with_more_than_is_there(name: &str, tabs: Option<&str>) -> (Vault, PathBuf, PathBuf, Vec<PathBuf>) {
+fn last_run_with_more_than_is_there(
+    name: &str,
+    tabs: Option<&str>,
+) -> (Vault, PathBuf, PathBuf, Vec<PathBuf>) {
     let (root, v, data, recent) = last_run(name);
     let away = root.0.join("Unplugged");
     let mut store = settings::Store::at(&data);
     let (mut s, _) = store.load();
     s.vaults = vec![v.clone(), away.clone()];
-    s.recent = vec![recent[0].clone(), away.join("Far.md"), recent[1].clone(), recent[2].clone(), v.join("Gone.md")];
+    s.recent = vec![
+        recent[0].clone(),
+        away.join("Far.md"),
+        recent[1].clone(),
+        recent[2].clone(),
+        v.join("Gone.md"),
+    ];
     s.sessions.insert(away, "0\nlive\tFar.md".into());
     match tabs {
         Some(t) => s.sessions.insert(v.clone(), t.into()),
@@ -538,9 +719,16 @@ fn last_run_with_more_than_is_there(name: &str, tabs: Option<&str>) -> (Vault, P
 #[test]
 fn a_window_that_shows_less_than_the_settings_hold_closes_without_a_save() {
     // (the saved tabs, and the tabs a start shows of them)
-    let cases = [(Some("2\nlive\tA.md\nlive\tGone.md\nlive\tB.md"), vec![Tab::Note("A.md".into()), Tab::Note("B.md".into())]), (None, vec![Tab::Note("Welcome.md".into())])];
+    let cases = [
+        (
+            Some("2\nlive\tA.md\nlive\tGone.md\nlive\tB.md"),
+            vec![Tab::Note("A.md".into()), Tab::Note("B.md".into())],
+        ),
+        (None, vec![Tab::Note("Welcome.md".into())]),
+    ];
     for (i, (saved, shown)) in cases.into_iter().enumerate() {
-        let (_root, v, data, recent) = last_run_with_more_than_is_there(&format!("quit-shows-less-{i}"), saved);
+        let (_root, v, data, recent) =
+            last_run_with_more_than_is_there(&format!("quit-shows-less-{i}"), saved);
         let file = data.join("settings.json");
         let before = fs::read(&file).unwrap();
         fs::remove_file(data.join("settings.json.lock")).unwrap();
@@ -550,13 +738,40 @@ fn a_window_that_shows_less_than_the_settings_hold_closes_without_a_save() {
             let mut win = Win::new();
             win.idle(&mut app, 3);
             // shown as ever: what is there, and what the window can show of its settings
-            assert_eq!(app.core.ws.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), shown, "{i} {round}");
-            assert_eq!((&app.core.ws.recent, &app.core.vaults), (&recent, &vec![v.clone()]), "{i} {round}");
-            assert_eq!(app.recent_items().into_iter().map(|(_, name)| name).collect::<Vec<_>>(), ["B", "C", "A"]);
+            assert_eq!(
+                app.core
+                    .ws
+                    .tabs
+                    .iter()
+                    .map(|t| t.tab.clone())
+                    .collect::<Vec<_>>(),
+                shown,
+                "{i} {round}"
+            );
+            assert_eq!(
+                (&app.core.ws.recent, &app.core.vaults),
+                (&recent, &vec![v.clone()]),
+                "{i} {round}"
+            );
+            assert_eq!(
+                app.recent_items()
+                    .into_iter()
+                    .map(|(_, name)| name)
+                    .collect::<Vec<_>>(),
+                ["B", "C", "A"]
+            );
             assert_eq!((app.theme, app.hotkeys.len()), (md::THEMES.len() - 1, 1));
             eframe_saves(&mut app);
-            assert_eq!((app.core.settings_error(), app.shown_error()), (None, None), "a save with nothing changed had something to write ({i} {round})");
-            assert!(win.close(&mut app), "held back with nothing changed ({i} {round}): {:?}", app.core.settings_error());
+            assert_eq!(
+                (app.core.settings_error(), app.shown_error()),
+                (None, None),
+                "a save with nothing changed had something to write ({i} {round})"
+            );
+            assert!(
+                win.close(&mut app),
+                "held back with nothing changed ({i} {round}): {:?}",
+                app.core.settings_error()
+            );
             assert!(!app.quit_ask && app.shown_error().is_none());
             eframe_saves(&mut app);
             eframe::App::on_exit(&mut app);
@@ -599,18 +814,39 @@ fn a_close_held_for_an_edit_kept_nowhere_is_over_once_it_is_written() {
     let mut win = Win::new();
     assert!(!win.close(&mut app));
     assert!(app.quit_ask && !app.at_stake().settings);
-    assert!(app.shown_error().is_some_and(|e| e.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.shown_error());
-    assert_eq!(fs::read_to_string(vault.0.join("A (unsaved draft).md")).unwrap(), "mine");
+    assert!(
+        app.shown_error()
+            .is_some_and(|e| e.contains("“Sub/N.md” could not be saved anywhere")),
+        "{:?}",
+        app.shown_error()
+    );
+    assert_eq!(
+        fs::read_to_string(vault.0.join("A (unsaved draft).md")).unwrap(),
+        "mine"
+    );
     win.idle(&mut app, 3);
-    assert!(app.quit_ask, "the question went while the edit is kept nowhere");
+    assert!(
+        app.quit_ask,
+        "the question went while the edit is kept nowhere"
+    );
     // the folder is back: the autosave writes the edit
     fs::create_dir(vault.0.join("Sub")).unwrap();
-    crate::extras::review_tests::AUTOSAVE_NOW.set(Some(Instant::now() + std::time::Duration::from_secs(60)));
+    crate::extras::review_tests::AUTOSAVE_NOW
+        .set(Some(Instant::now() + std::time::Duration::from_secs(60)));
     win.idle(&mut app, 2);
     crate::extras::review_tests::AUTOSAVE_NOW.set(None);
-    assert_eq!(fs::read_to_string(vault.0.join("Sub/N.md")).unwrap(), "typed");
-    assert!(app.core.vault.dirty().contains_key(Path::new("A.md")), "the conflict was answered by itself");
-    assert!(!app.quit_ask, "the question stays though every edit is kept");
+    assert_eq!(
+        fs::read_to_string(vault.0.join("Sub/N.md")).unwrap(),
+        "typed"
+    );
+    assert!(
+        app.core.vault.dirty().contains_key(Path::new("A.md")),
+        "the conflict was answered by itself"
+    );
+    assert!(
+        !app.quit_ask,
+        "the question stays though every edit is kept"
+    );
     assert_eq!(app.shown_error(), None);
     win.overwrite(&mut app);
     assert_eq!(fs::read_to_string(vault.0.join("A.md")).unwrap(), "mine");
@@ -628,14 +864,28 @@ fn a_screenshot_run_keeps_its_edits_and_writes_no_settings() {
     app.shot = Some((vault.0.join("shot.png"), 0));
     assert!(!app.try_quit().edits.is_empty());
     assert!(app.quit_ask && app.core.vault.dirty().contains_key(Path::new("Sub/N.md")));
-    assert_eq!(fs::read_to_string(vault.0.join("A (unsaved draft).md")).unwrap(), "mine");
+    assert_eq!(
+        fs::read_to_string(vault.0.join("A (unsaved draft).md")).unwrap(),
+        "mine"
+    );
     // the snapshots can be written: N goes into one, and the window closes
     fs::remove_file(&snaps.0).unwrap();
     assert_eq!(app.try_quit(), Loss::default());
     assert!(!app.quit_ask);
-    let kept = app.core.vault.spares().iter().find(|s| s.rel == Path::new("Sub/N.md")).expect("no copy of the edit").at.clone();
+    let kept = app
+        .core
+        .vault
+        .spares()
+        .iter()
+        .find(|s| s.rel == Path::new("Sub/N.md"))
+        .expect("no copy of the edit")
+        .at
+        .clone();
     assert_eq!(fs::read_to_string(kept).unwrap(), "typed");
-    assert!(!data.join("settings.json").exists(), "a screenshot run wrote the settings");
+    assert!(
+        !data.join("settings.json").exists(),
+        "a screenshot run wrote the settings"
+    );
 }
 
 /// A vault with the notes `files` (each in a folder of its own), where neither the settings
@@ -662,7 +912,10 @@ fn drafts_only(name: &str, files: &[&str]) -> (Vault, Vault, PathBuf, App) {
 /// The folder `dir` moved aside, and a file put where it was: nothing can be written into
 /// it by its path. Where it is now.
 fn away(dir: &Path) -> PathBuf {
-    let moved = dir.with_file_name(format!("{} (moved aside)", dir.file_name().unwrap().to_string_lossy()));
+    let moved = dir.with_file_name(format!(
+        "{} (moved aside)",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
     fs::rename(dir, &moved).unwrap();
     fs::write(dir, "a file where the folder was").unwrap();
     moved
@@ -681,7 +934,10 @@ const KEPT_NOWHERE: &str = "Some changes could not be saved, neither in the vaul
 #[test]
 fn the_question_keeps_its_buttons_in_the_window_however_many_files_are_lost() {
     let files: Vec<String> = (0..40).map(|i| format!("Sub/N{i:02}.md")).collect();
-    let (vault, _snaps, data, mut app) = drafts_only("quit-many-files", &files.iter().map(String::as_str).collect::<Vec<_>>());
+    let (vault, _snaps, data, mut app) = drafts_only(
+        "quit-many-files",
+        &files.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
     fs::remove_dir(data.join("settings.json.lock")).unwrap();
     for f in &files {
         app.set_text(Path::new(f), "mine".into());
@@ -691,14 +947,24 @@ fn the_question_keeps_its_buttons_in_the_window_however_many_files_are_lost() {
     assert!(!win.close(&mut app));
     win.idle(&mut app, 2);
     assert_eq!(app.at_stake().edits.len(), 40);
-    assert!(win.says(KEPT_NOWHERE) && win.names("Sub/N00.md"), "{:?}", win.texts);
+    assert!(
+        win.says(KEPT_NOWHERE) && win.names("Sub/N00.md"),
+        "{:?}",
+        win.texts
+    );
     for label in ["Stay", "Try again", "Quit anyway"] {
         let at = win.button(label);
-        assert!(at.y > 0.0 && at.y < 780.0, "“{label}” is not in the window: {at:?}");
+        assert!(
+            at.y > 0.0 && at.y < 780.0,
+            "“{label}” is not in the window: {at:?}"
+        );
     }
     let cmds = win.press(&mut app, "Quit anyway");
     assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
     assert!(win.close(&mut app));
     back(&vault.0.join("Sub"), &moved);
-    assert_eq!(fs::read_to_string(vault.0.join("Sub/N00.md")).unwrap(), "original");
+    assert_eq!(
+        fs::read_to_string(vault.0.join("Sub/N00.md")).unwrap(),
+        "original"
+    );
 }

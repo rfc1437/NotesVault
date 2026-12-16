@@ -18,14 +18,16 @@ mod tests;
 mod work;
 
 use notes_core::app::Core;
-use notes_core::git::{DiffOf, Doing, Host, Log, Outcome, Problem, Progress, SETTLE, SETTLE_AT_MOST, State};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use notes_core::workspace::Tab;
+use notes_core::git::{
+    DiffOf, Doing, Host, Log, Outcome, Problem, Progress, SETTLE, SETTLE_AT_MOST, State,
+};
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
 use notes_core::watch::Watch;
+use notes_core::workspace::Tab;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use work::{Done, Job, Worker};
 
@@ -392,7 +394,10 @@ impl Git {
         self.change = Change::default();
         // (nor is a message suggested for it any more)
         self.drop_suggestion();
-        self.suggest = Suggest { serial: self.suggest.serial, ..Suggest::default() };
+        self.suggest = Suggest {
+            serial: self.suggest.serial,
+            ..Suggest::default()
+        };
         // (and what was fetched or sent for it is given up)
         self.cancel.store(true, Ordering::Relaxed);
         (self.cancel, self.progress) = (Arc::default(), None);
@@ -401,7 +406,11 @@ impl Git {
         // again — also to a vault that was open before)
         // (whether the remote is checked by itself is the settings', not the visit's: a
         // first reading taken in with the frame that turned to the vault wants the check)
-        self.checks = Checks { fresh: true, auto: self.checks.auto, ..Checks::default() };
+        self.checks = Checks {
+            fresh: true,
+            auto: self.checks.auto,
+            ..Checks::default()
+        };
         if std::mem::take(&mut self.sync) != notes_core::git::Sync::default() {
             self.rev += 1;
         }
@@ -440,7 +449,8 @@ impl Git {
     /// What became of the thing that was being done.
     fn end(&mut self, outcome: Outcome) {
         self.outcomes += 1;
-        (self.change.outcome, self.change.ended) = (Some((self.outcomes, outcome)), Some(self.change.op));
+        (self.change.outcome, self.change.ended) =
+            (Some((self.outcomes, outcome)), Some(self.change.op));
     }
 
     /// What the agent asked to be read is read for nobody any more.
@@ -469,23 +479,51 @@ impl Git {
 
     /// Ask the worker to read the repository of the vault again.
     fn ask(&mut self, wake: fn()) {
-        let (Some(folder), visit) = (self.folder.clone(), self.visit) else { return };
+        let (Some(folder), visit) = (self.folder.clone(), self.visit) else {
+            return;
+        };
         self.statuses += 1;
         let serial = self.statuses;
         if let Some(worker) = self.worker(wake) {
-            worker.ask(Job::Status { folder, visit, serial });
+            worker.ask(Job::Status {
+                folder,
+                visit,
+                serial,
+            });
         }
     }
 
     fn take(&mut self, done: Done, wake: fn()) {
         // (a kept sign-in the remote refused is marked as that, whichever vault is open)
-        if let Done::Changed { made: Err(Problem::NeedsAuth { host, rejected: true }), .. } = &done {
-            let own = self.own.as_ref().filter(|(_, at)| at == host).map(|(vault, _)| vault.clone());
+        if let Done::Changed {
+            made:
+                Err(Problem::NeedsAuth {
+                    host,
+                    rejected: true,
+                }),
+            ..
+        } = &done
+        {
+            let own = self
+                .own
+                .as_ref()
+                .filter(|(_, at)| at == host)
+                .map(|(vault, _)| vault.clone());
             self.noted.push(Noted::Refused(host.clone(), own));
         }
         match done {
             // (not what was read for a vault that was left meanwhile)
-            Done::Status { visit, serial, read: repo::Read { state, watch: dirs, head, passing } } if visit == self.visit => {
+            Done::Status {
+                visit,
+                serial,
+                read:
+                    repo::Read {
+                        state,
+                        watch: dirs,
+                        head,
+                        passing,
+                    },
+            } if visit == self.visit => {
                 self.readings += 1;
                 #[cfg(any(test, feature = "test-hooks"))]
                 {
@@ -514,7 +552,17 @@ impl Git {
                 // or in what is committed: what a file is against the last commit may be
                 // another thing now, and so may what a pull would bring to it. (What a
                 // commit changed is what it always was.)
-                for held in self.diffs.iter_mut().map(|held| &mut held.of).filter(|held| held.rev.as_deref().is_none_or(notes_core::git::is_incoming_rev) && !held.stale) {
+                for held in self
+                    .diffs
+                    .iter_mut()
+                    .map(|held| &mut held.of)
+                    .filter(|held| {
+                        held.rev
+                            .as_deref()
+                            .is_none_or(notes_core::git::is_incoming_rev)
+                            && !held.stale
+                    })
+                {
                     self.asked += 1;
                     (held.stale, held.stamp) = (true, self.asked);
                     self.rev += 1;
@@ -522,7 +570,13 @@ impl Git {
                 // (nothing is watched where the frontend has no folder watched: what the
                 // vault writes itself is followed all the same, `Vault::stirred`)
                 if !self.unwatched && !self.outside.iter().map(|o| &o.dir).eq(&dirs) {
-                    self.outside = dirs.into_iter().map(|dir| Outside { watch: Watch::new(&dir, wake).ok(), dir }).collect();
+                    self.outside = dirs
+                        .into_iter()
+                        .map(|dir| Outside {
+                            watch: Watch::new(&dir, wake).ok(),
+                            dir,
+                        })
+                        .collect();
                     // What changed in those folders between that reading and the watch
                     // on them no report tells (another branch with the same files
                     // changes nothing else): read once more, with the watch in place.
@@ -533,7 +587,11 @@ impl Git {
             }
             Done::Status { .. } => {}
             // (not a page of a history that was asked for before the one that is wanted)
-            Done::Log { serial, first, page } if serial == self.serial => {
+            Done::Log {
+                serial,
+                first,
+                page,
+            } if serial == self.serial => {
                 let Some(log) = &mut self.log else { return };
                 if first {
                     log.commits.clear();
@@ -550,21 +608,37 @@ impl Git {
             }
             Done::Log { .. } => {}
             // (how far a transfer is, while the app waits for it)
-            Done::Progress { visit, progress } if visit == self.visit && self.change.doing.is_some_and(Doing::remote) => {
+            Done::Progress { visit, progress }
+                if visit == self.visit && self.change.doing.is_some_and(Doing::remote) =>
+            {
                 if let Some(at) = &mut self.progress {
-                    *at = Progress { cancelling: at.cancelling, ..progress };
+                    *at = Progress {
+                        cancelling: at.cancelling,
+                        ..progress
+                    };
                     self.rev += 1;
                 }
             }
             Done::Progress { .. } => {}
             // A pull has fetched: its second half is the merge (asked for by `pump`, which
             // can save what was typed meanwhile) — unless it was given up, and so merges nothing.
-            Done::Fetched { visit, pulled } if visit == self.visit && self.change.doing == Some(Doing::Pull) => {
+            Done::Fetched { visit, pulled }
+                if visit == self.visit && self.change.doing == Some(Doing::Pull) =>
+            {
                 self.progress = None;
                 self.rev += 1;
                 self.fetch_ended(true);
                 if self.cancel.load(Ordering::Relaxed) {
-                    return self.take(Done::Changed { visit, doing: Doing::Pull, made: Ok(Outcome::Cancelled), who: Default::default(), stood: None }, wake);
+                    return self.take(
+                        Done::Changed {
+                            visit,
+                            doing: Doing::Pull,
+                            made: Ok(Outcome::Cancelled),
+                            who: Default::default(),
+                            stood: None,
+                        },
+                        wake,
+                    );
                 }
                 self.change.pulled = Some(pulled);
             }
@@ -573,13 +647,28 @@ impl Git {
             // the sign-in itself only where the system has no password store) — whichever
             // vault is open by now. What was asked of that host in this vault and ended
             // for the want of one is asked again.
-            Done::Kept { visit, doing, host, vault, kept, placed } => {
+            Done::Kept {
+                visit,
+                doing,
+                host,
+                vault,
+                kept,
+                placed,
+            } => {
                 match (&placed, doing) {
-                    (Ok(_), Doing::SignOut) => self.noted.push(Noted::Forgotten(host.clone(), vault)),
+                    (Ok(_), Doing::SignOut) => {
+                        self.noted.push(Noted::Forgotten(host.clone(), vault))
+                    }
                     // (the store could not be asked to forget: what the settings held of
                     // it is out of them all the same, and the host stays listed)
-                    (Err(_), Doing::SignOut) => self.noted.push(Noted::Uncopied(host.clone(), vault)),
-                    (Ok(place), _) => self.noted.push(Noted::Kept(host.clone(), vault, (*place == notes_core::secrets::Place::Settings).then_some(kept))),
+                    (Err(_), Doing::SignOut) => {
+                        self.noted.push(Noted::Uncopied(host.clone(), vault))
+                    }
+                    (Ok(place), _) => self.noted.push(Noted::Kept(
+                        host.clone(),
+                        vault,
+                        (*place == notes_core::secrets::Place::Settings).then_some(kept),
+                    )),
                     (Err(_), _) => {}
                 }
                 if visit != self.visit {
@@ -588,7 +677,10 @@ impl Git {
                 self.change.doing = None;
                 self.rev += 1;
                 // (a sign-in that is kept: the checks that waited for one go on)
-                if placed.is_ok() && doing != Doing::SignOut && matches!(self.sync.failed, Some(Problem::NeedsAuth { .. })) {
+                if placed.is_ok()
+                    && doing != Doing::SignOut
+                    && matches!(self.sync.failed, Some(Problem::NeedsAuth { .. }))
+                {
                     self.sync.failed = None;
                 }
                 let outcome = match placed {
@@ -600,15 +692,47 @@ impl Git {
                     }
                     Ok(place) if self.keeping_elsewhere => Outcome::SignedIn { host, place },
                     Ok(place) => {
-                        self.change.again = self.change.unsigned.take().filter(|waits| waits.host == host && (waits.went.is_some() || waits.cloning.is_some())).map(|waits| Again { doing: waits.doing, quiet: waits.quiet, cloning: waits.cloning, expect: waits.went.map(|goes| net::Expect { goes, approved: waits.approved.is_some(), tip: waits.approved.as_ref().and_then(|(tip, _)| *tip), stands: waits.approved.and_then(|(_, stands)| stands) }) });
+                        self.change.again = self
+                            .change
+                            .unsigned
+                            .take()
+                            .filter(|waits| {
+                                waits.host == host
+                                    && (waits.went.is_some() || waits.cloning.is_some())
+                            })
+                            .map(|waits| Again {
+                                doing: waits.doing,
+                                quiet: waits.quiet,
+                                cloning: waits.cloning,
+                                expect: waits.went.map(|goes| net::Expect {
+                                    goes,
+                                    approved: waits.approved.is_some(),
+                                    tip: waits.approved.as_ref().and_then(|(tip, _)| *tip),
+                                    stands: waits.approved.and_then(|(_, stands)| stands),
+                                }),
+                            });
                         Outcome::SignedIn { host, place }
                     }
                     // (told as it is: where the store could not be asked to forget, it
                     // may keep the sign-in, and give it out again)
                     Err(why) => {
-                        let more = if doing == Doing::SignOut { format!(" {}", tr("The sign-in may still be used: try again when the password store can be reached.")) } else { String::new() };
-                        let problem = Problem::Other(format!("{} {why}{more}", tr("The password store could not be asked:")));
-                        self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                        let more = if doing == Doing::SignOut {
+                            format!(
+                                " {}",
+                                tr(
+                                    "The sign-in may still be used: try again when the password store can be reached."
+                                )
+                            )
+                        } else {
+                            String::new()
+                        };
+                        let problem = Problem::Other(format!(
+                            "{} {why}{more}",
+                            tr("The password store could not be asked:")
+                        ));
+                        self.change
+                            .tell
+                            .push(notes_core::git::problem_effect(doing, &problem));
                         Outcome::Failed(doing, problem)
                     }
                 };
@@ -621,20 +745,32 @@ impl Git {
                 }
             }
             // (where it would go is kept for when it is done; what it would do is said)
-            Done::Planned { ticket, doing, plan } => {
+            Done::Planned {
+                ticket,
+                doing,
+                plan,
+            } => {
                 if let Some(at) = self.reads.iter().position(|(asked, _)| *asked == ticket) {
                     self.reads.swap_remove(at);
-                    self.read.push((ticket, plan.map(|(goes, said)| {
-                        self.plans.push((ticket, doing, goes));
-                        said
-                    }).map_err(|problem| problem.text())));
+                    self.read.push((
+                        ticket,
+                        plan.map(|(goes, said)| {
+                            self.plans.push((ticket, doing, goes));
+                            said
+                        })
+                        .map_err(|problem| problem.text()),
+                    ));
                 }
             }
             Done::Went { visit, went } if visit == self.visit => self.change.went = went,
             Done::Went { .. } => {}
             // The changes as the agent is told them: asked for a message with the next
             // frame (`pump`).
-            Done::Described { visit, serial, read } if visit == self.visit && serial == self.suggest.serial => {
+            Done::Described {
+                visit,
+                serial,
+                read,
+            } if visit == self.visit && serial == self.suggest.serial => {
                 if std::mem::take(&mut self.suggest.describing) {
                     self.suggest.described = read.ok();
                 }
@@ -643,7 +779,12 @@ impl Git {
             Done::Described { .. } => {}
             // A check of the remote ended: told in `sync` alone, and the status read, as
             // after any fetch (what waits is announced with that reading, `read_for_checks`).
-            Done::Changed { visit, doing: Doing::Fetch, made, .. } if visit == self.visit && self.change.background => {
+            Done::Changed {
+                visit,
+                doing: Doing::Fetch,
+                made,
+                ..
+            } if visit == self.visit && self.change.background => {
                 (self.change.doing, self.change.background) = (None, false);
                 let went = self.change.went.take();
                 let check = self.checks.running.take();
@@ -656,7 +797,8 @@ impl Git {
                         }
                     }
                     Ok(_) => {
-                        (self.sync.checked, self.sync.failed, self.checks.failures) = (Some(SystemTime::now()), None, 0);
+                        (self.sync.checked, self.sync.failed, self.checks.failures) =
+                            (Some(SystemTime::now()), None, 0);
                         self.checks.announce = check;
                         self.signed_for_checks();
                     }
@@ -668,7 +810,15 @@ impl Git {
                         if let Problem::NeedsAuth { host, .. } = &problem
                             && self.change.unsigned.is_none()
                         {
-                            self.change.unsigned = Some(Unsigned { doing: Doing::Fetch, host: host.clone(), went, approved: None, quiet: false, cloning: None, check: true });
+                            self.change.unsigned = Some(Unsigned {
+                                doing: Doing::Fetch,
+                                host: host.clone(),
+                                went,
+                                approved: None,
+                                quiet: false,
+                                cloning: None,
+                                check: true,
+                            });
                         }
                         self.sync.failed = Some(problem);
                         self.checks.failures += 1;
@@ -680,7 +830,13 @@ impl Git {
                 self.rev += 1;
                 self.ask(wake);
             }
-            Done::Changed { visit, doing, made, who, stood } if visit == self.visit => {
+            Done::Changed {
+                visit,
+                doing,
+                made,
+                who,
+                stood,
+            } if visit == self.visit => {
                 let quiet = self.change.quiet.take() == Some(self.change.op);
                 let cloning = self.change.cloning.take();
                 self.change.doing = None;
@@ -688,7 +844,8 @@ impl Git {
                 self.rev += 1;
                 let waits = self.change.waits.is_some();
                 // (whatever came of a merge, or of giving one up: files may be other ones now)
-                self.change.reread = matches!(doing, Doing::Merge | Doing::Abort | Doing::Pull) && !matches!(made, Ok(Outcome::UpToDate | Outcome::Cancelled));
+                self.change.reread = matches!(doing, Doing::Merge | Doing::Abort | Doing::Pull)
+                    && !matches!(made, Ok(Outcome::UpToDate | Outcome::Cancelled));
                 let outcome = match made {
                     // the commit (or merge) waits for who makes it, with its message kept
                     Err(Problem::NoIdentity) if waits => {
@@ -701,18 +858,32 @@ impl Git {
                         if let Some(Waits::Merge(pulled @ None, _)) = &mut self.change.waits {
                             *pulled = held.flatten();
                         }
-                        if let Some(Waits::Commit(_, expect) | Waits::Merge(_, expect)) = &mut self.change.waits
-                            && expect.as_ref().is_none_or(|expect| expect.standing.is_none())
+                        if let Some(Waits::Commit(_, expect) | Waits::Merge(_, expect)) =
+                            &mut self.change.waits
+                            && expect
+                                .as_ref()
+                                .is_none_or(|expect| expect.standing.is_none())
                         {
-                            *expect = Some(notes_core::git::Expecting { standing: stood, agent: expect.as_ref().is_some_and(|expect| expect.agent) });
+                            *expect = Some(notes_core::git::Expecting {
+                                standing: stood,
+                                agent: expect.as_ref().is_some_and(|expect| expect.agent),
+                            });
                         }
-                        Outcome::NeedsIdentity { name: who.0, email: who.1 }
+                        Outcome::NeedsIdentity {
+                            name: who.0,
+                            email: who.1,
+                        }
                     }
                     // what was given is no name and address: told, and asked for again, for
                     // the commit that still waits
                     Err(problem) if doing == Doing::Identity && waits => {
-                        self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
-                        Outcome::NeedsIdentity { name: who.0, email: who.1 }
+                        self.change
+                            .tell
+                            .push(notes_core::git::problem_effect(doing, &problem));
+                        Outcome::NeedsIdentity {
+                            name: who.0,
+                            email: who.1,
+                        }
                     }
                     // The remote asks who is there: the frontend asks the user (its sign-in
                     // dialog, for this outcome), and what was asked is asked again once
@@ -720,13 +891,23 @@ impl Git {
                     // marked as that, and kept.
                     Err(Problem::NeedsAuth { host, rejected }) => {
                         self.change.waits = None;
-                        self.change.unsigned = Some(Unsigned { doing, host: host.clone(), went: self.change.went.take(), approved: self.change.approved.take(), quiet, cloning, check: false });
+                        self.change.unsigned = Some(Unsigned {
+                            doing,
+                            host: host.clone(),
+                            went: self.change.went.take(),
+                            approved: self.change.approved.take(),
+                            quiet,
+                            cloning,
+                            check: false,
+                        });
                         Outcome::Failed(doing, Problem::NeedsAuth { host, rejected })
                     }
                     Err(problem) => {
                         self.change.waits = None;
                         if !quiet {
-                            self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                            self.change
+                                .tell
+                                .push(notes_core::git::problem_effect(doing, &problem));
                         }
                         Outcome::Failed(doing, problem)
                     }
@@ -739,8 +920,13 @@ impl Git {
                         self.change.waits = None;
                         // (a push the remote did not take: said where the user sees it and
                         // can ask the agent about it, as what could not be done is)
-                        if let (Outcome::PushRejected, false, Some(told)) = (&done, quiet, done.told()) {
-                            self.change.tell.push(Effect::GitProblem { title: tr(notes_core::git::failure_title(Doing::Push)).to_string(), detail: told });
+                        if let (Outcome::PushRejected, false, Some(told)) =
+                            (&done, quiet, done.told())
+                        {
+                            self.change.tell.push(Effect::GitProblem {
+                                title: tr(notes_core::git::failure_title(Doing::Push)).to_string(),
+                                detail: told,
+                            });
                         }
                         // (a merge or a pull of the user's that stopped at conflicts: they
                         // are offered the agent's help. One a tool of the agent began is
@@ -758,7 +944,9 @@ impl Git {
                 // (a check the user took over announces with a reading, also where it failed)
                 let announces = self.checks.announce.is_some();
                 // (a push that went well: the checks that waited for a sign-in go on)
-                if matches!(outcome, Outcome::Pushed { .. }) && matches!(self.sync.failed, Some(Problem::NeedsAuth { .. })) {
+                if matches!(outcome, Outcome::Pushed { .. })
+                    && matches!(self.sync.failed, Some(Problem::NeedsAuth { .. }))
+                {
                     self.sync.failed = None;
                     self.rev += 1;
                 }
@@ -771,7 +959,14 @@ impl Git {
             Done::Changed { .. } => {}
             Done::Diff { serial, read } => {
                 // (none: its tab was closed meanwhile, or what it shows was asked for anew)
-                let Some(held) = self.diffs.iter_mut().find(|held| held.serial == serial).map(|held| &mut held.of) else { return };
+                let Some(held) = self
+                    .diffs
+                    .iter_mut()
+                    .find(|held| held.serial == serial)
+                    .map(|held| &mut held.of)
+                else {
+                    return;
+                };
                 held.reading = false;
                 match read {
                     // (what was read before stays where it could not be read again)
@@ -789,15 +984,31 @@ impl Git {
     /// pull, held to what that fetched (`repo::merge`). Kept with what waits, so that the
     /// merge that is begun again once who makes its commit is known is the same one.
     fn merge_of(&mut self, core: &Core, pulled: Option<repo::Pulled>) {
-        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        self.start(if pulled.as_ref().is_some_and(|pulled| !pulled.plain) { Doing::Pull } else { Doing::Merge });
+        let (Some(folder), true, None) = (
+            self.folder.clone(),
+            self.state.repo().is_some(),
+            self.change.doing,
+        ) else {
+            return;
+        };
+        self.start(if pulled.as_ref().is_some_and(|pulled| !pulled.plain) {
+            Doing::Pull
+        } else {
+            Doing::Merge
+        });
         let again = std::mem::take(&mut self.resumed);
         let expect = self.expect.take();
         self.change.waits = Some(Waits::Merge(pulled.clone(), expect.clone()));
         self.rev += 1;
         let (visit, now) = (self.visit, notes_core::clock::unix_now());
         if let Some(worker) = self.worker(core.wake) {
-            worker.ask(Job::Merge { folder, visit, now, pull: pulled, expect: expect.filter(|_| again) });
+            worker.ask(Job::Merge {
+                folder,
+                visit,
+                now,
+                pull: pulled,
+                expect: expect.filter(|_| again),
+            });
         }
     }
 
@@ -806,7 +1017,11 @@ impl Git {
     /// are not taken, those said are not sent, the question at the agent is ended, and an
     /// answer no frontend took yet is told to nobody.
     fn drop_suggestion(&mut self) {
-        (self.suggest.asked, self.suggest.describing, self.suggest.described) = (false, false, None);
+        (
+            self.suggest.asked,
+            self.suggest.describing,
+            self.suggest.described,
+        ) = (false, false, None);
         self.unasked.extend(self.suggest.ticket.take());
         if self.suggest.told.text.take().is_some() {
             self.rev += 1;
@@ -818,7 +1033,10 @@ impl Git {
 
     /// Whether a suggestion is on its way, as the frontend is told.
     fn told_asking(&mut self) {
-        let asking = self.suggest.asked || self.suggest.describing || self.suggest.described.is_some() || self.suggest.ticket.is_some();
+        let asking = self.suggest.asked
+            || self.suggest.describing
+            || self.suggest.described.is_some()
+            || self.suggest.ticket.is_some();
         if std::mem::replace(&mut self.suggest.told.asking, asking) != asking {
             self.rev += 1;
         }
@@ -832,13 +1050,24 @@ impl Git {
         let settled = self.due.is_none() && self.doing().is_none();
         if self.suggest.asked && settled {
             self.suggest.asked = false;
-            if let (Some(folder), Some(repo)) = (self.folder.clone(), self.state.repo().filter(|repo| !repo.merging && !repo.changes.is_empty())) {
+            if let (Some(folder), Some(repo)) = (
+                self.folder.clone(),
+                self.state
+                    .repo()
+                    .filter(|repo| !repo.merging && !repo.changes.is_empty()),
+            ) {
                 let (prefix, files) = (repo.prefix.clone(), repo.changes.files().to_vec());
                 self.suggest.serial += 1;
                 self.suggest.describing = true;
                 let (visit, serial) = (self.visit, self.suggest.serial);
                 if let Some(worker) = self.worker(core.wake) {
-                    worker.ask(Job::Describe { folder, visit, serial, prefix, files });
+                    worker.ask(Job::Describe {
+                        folder,
+                        visit,
+                        serial,
+                        prefix,
+                        files,
+                    });
                 }
             }
         }
@@ -868,19 +1097,37 @@ impl Git {
     /// cannot be begun).
     fn transfer(&mut self, core: &Core, doing: Doing, expect: Option<net::Expect>) {
         let background = std::mem::take(&mut self.change.background);
-        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        let (Some(folder), true, None) = (
+            self.folder.clone(),
+            self.state.repo().is_some(),
+            self.change.doing,
+        ) else {
+            return;
+        };
         let (visit, cancel) = (self.visit, self.cancel.clone());
         cancel.store(false, Ordering::Relaxed);
         // (which password store it is, and what the settings hold in place of one: asked
         // on the thread that speaks to the remote, never here)
-        let in_settings = core.stored.git_secrets.iter().map(|(account, kept)| (account.clone(), kept.expose().to_string())).collect();
+        let in_settings = core
+            .stored
+            .git_secrets
+            .iter()
+            .map(|(account, kept)| (account.clone(), kept.expose().to_string()))
+            .collect();
         // (what was allowed of it, where it was asked of the user: kept for when it is
         // asked again after a sign-in)
-        let approved = expect.as_ref().filter(|expect| expect.approved).map(|expect| (expect.tip, expect.stands.clone()));
+        let approved = expect
+            .as_ref()
+            .filter(|expect| expect.approved)
+            .map(|expect| (expect.tip, expect.stands.clone()));
         // (the vault's own sign-in, where it has one: before the one of the host)
         self.own = own_signin(core);
-        let own = self.own.as_ref().map(|(vault, host)| (host.clone(), repo::account_for(host, Some(vault))));
-        let signs = net::Signs::new(notes_core::secrets::store(), in_settings, expect).of_vault(own);
+        let own = self
+            .own
+            .as_ref()
+            .map(|(vault, host)| (host.clone(), repo::account_for(host, Some(vault))));
+        let signs =
+            net::Signs::new(notes_core::secrets::store(), in_settings, expect).of_vault(own);
         let started = match self.worker(core.wake) {
             Some(worker) => worker.remote(doing, folder, visit, cancel, signs),
             None => return,
@@ -891,7 +1138,10 @@ impl Git {
                 (self.checks.fetched, self.checks.failures) = (true, self.checks.failures + 1);
                 self.rev += 1;
             } else {
-                self.change.tell.push(notes_core::git::problem_effect(doing, &Problem::Other(e.to_string())));
+                self.change.tell.push(notes_core::git::problem_effect(
+                    doing,
+                    &Problem::Other(e.to_string()),
+                ));
             }
             return;
         }
@@ -916,21 +1166,44 @@ impl Git {
     /// the vault kept under that path alone — which need not be the open one, nor is any
     /// vault open for it. Without a vault it is kept only for what waits for it (a clone,
     /// which needs none).
-    fn keep(&mut self, core: &Core, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret) {
+    fn keep(
+        &mut self,
+        core: &Core,
+        doing: Doing,
+        host: String,
+        vault: Option<PathBuf>,
+        kept: notes_core::secrets::Secret,
+    ) {
         if self.change.background {
-            return self.defer(doing, move |git, core| git.keep(core, doing, host, vault, kept));
+            return self.defer(doing, move |git, core| {
+                git.keep(core, doing, host, vault, kept)
+            });
         }
-        if self.change.doing.is_some() || (self.folder.is_none() && vault.is_none() && self.change.unsigned.is_none()) {
+        if self.change.doing.is_some()
+            || (self.folder.is_none() && vault.is_none() && self.change.unsigned.is_none())
+        {
             return;
         }
         let visit = self.visit;
-        self.keeping_elsewhere = vault.as_ref().is_some_and(|vault| core.vault.root.is_none() || *vault != core.vault.key());
+        self.keeping_elsewhere = vault
+            .as_ref()
+            .is_some_and(|vault| core.vault.root.is_none() || *vault != core.vault.key());
         let started = match self.worker(core.wake) {
-            Some(worker) => worker.keep(doing, host, vault, kept, visit, notes_core::secrets::store()),
+            Some(worker) => worker.keep(
+                doing,
+                host,
+                vault,
+                kept,
+                visit,
+                notes_core::secrets::store(),
+            ),
             None => return,
         };
         if let Err(e) = started {
-            self.change.tell.push(notes_core::git::problem_effect(doing, &Problem::Other(e.to_string())));
+            self.change.tell.push(notes_core::git::problem_effect(
+                doing,
+                &Problem::Other(e.to_string()),
+            ));
             return;
         }
         self.start(doing);
@@ -962,7 +1235,14 @@ impl Git {
     /// user's), or is to be gone on with by the next frame.
     fn free(&self, check: Check) -> bool {
         let change = &self.change;
-        change.doing.is_none() && change.waits.is_none() && change.pulled.is_none() && !change.resume && change.again.is_none() && change.opens.is_none() && (change.unsigned.is_none() || check == Check::Asked) && change.deferred.is_none()
+        change.doing.is_none()
+            && change.waits.is_none()
+            && change.pulled.is_none()
+            && !change.resume
+            && change.again.is_none()
+            && change.opens.is_none()
+            && (change.unsigned.is_none() || check == Check::Asked)
+            && change.deferred.is_none()
     }
 
     /// A fetch ended, the user's or a check they adopted (`fetched`: it went well): the
@@ -974,7 +1254,8 @@ impl Git {
             self.checks.announce = Some(check);
         }
         if fetched {
-            (self.sync.checked, self.sync.failed, self.checks.failures) = (Some(SystemTime::now()), None, 0);
+            (self.sync.checked, self.sync.failed, self.checks.failures) =
+                (Some(SystemTime::now()), None, 0);
             self.signed_for_checks();
             self.rev += 1;
             // (a periodic check that waited for it is that fetch)
@@ -987,7 +1268,12 @@ impl Git {
     /// A fetch went well: a sign-in that a check of the remote waited for is needed no more
     /// (the user's own command that waits for one stays).
     fn signed_for_checks(&mut self) {
-        if self.change.unsigned.as_ref().is_some_and(|unsigned| unsigned.check) {
+        if self
+            .change
+            .unsigned
+            .as_ref()
+            .is_some_and(|unsigned| unsigned.check)
+        {
             self.change.unsigned = None;
         }
     }
@@ -996,7 +1282,9 @@ impl Git {
     /// check (or, where none is made, announces itself), and the reading after a check
     /// announces what waits — one asked for after it ended (`serial`, `Checks::after`).
     fn read_for_checks(&mut self, serial: u64) {
-        let Some(repo) = self.state.repo() else { return };
+        let Some(repo) = self.state.repo() else {
+            return;
+        };
         if std::mem::take(&mut self.checks.fresh) && checks_made() {
             if self.checks.auto && repo.remote.is_some() && !repo.merging {
                 self.want(Check::Startup);
@@ -1015,15 +1303,28 @@ impl Git {
     /// tells it: not for a periodic one, and for the startup check once per tip of the
     /// upstream.
     fn announce(&mut self, check: Check) {
-        let Some(repo) = self.state.repo() else { return };
-        let Some(upstream) = repo.upstream.as_ref().filter(|upstream| upstream.behind > 0) else { return };
+        let Some(repo) = self.state.repo() else {
+            return;
+        };
+        let Some(upstream) = repo
+            .upstream
+            .as_ref()
+            .filter(|upstream| upstream.behind > 0)
+        else {
+            return;
+        };
         match check {
             Check::Periodic => return,
             Check::Startup if self.checks.announced.as_ref() == Some(&upstream.tip) => return,
             Check::Startup => self.checks.announced = Some(upstream.tip.clone()),
             Check::Asked => {}
         }
-        self.change.tell.push(Effect::GitIncoming { commits: upstream.behind, files: repo.incoming.files().len(), clashes: repo.incoming.clashes(), upstream: upstream.name.clone() });
+        self.change.tell.push(Effect::GitIncoming {
+            commits: upstream.behind,
+            files: repo.incoming.files().len(),
+            clashes: repo.incoming.clashes(),
+            upstream: upstream.name.clone(),
+        });
     }
 
     /// While a check runs, what the user asks for that changes the repository (`doing`,
@@ -1039,7 +1340,11 @@ impl Git {
         self.cancel.store(true, Ordering::Relaxed);
         self.ops += 1;
         self.change.op = self.ops;
-        self.change.deferred = Some(Deferred { doing, expect: self.expect.take(), run: Box::new(run) });
+        self.change.deferred = Some(Deferred {
+            doing,
+            expect: self.expect.take(),
+            run: Box::new(run),
+        });
         self.rev += 1;
     }
 
@@ -1052,8 +1357,13 @@ impl Git {
         if self.change.doing.is_some() {
             return;
         }
-        let Some(Deferred { doing, expect, run }) = self.change.deferred.take() else { return };
-        let saves = matches!(doing, Doing::Commit | Doing::Merge | Doing::Resolve | Doing::Pull);
+        let Some(Deferred { doing, expect, run }) = self.change.deferred.take() else {
+            return;
+        };
+        let saves = matches!(
+            doing,
+            Doing::Commit | Doing::Merge | Doing::Resolve | Doing::Pull
+        );
         self.expect = expect;
         self.change.same = true;
         if !saves || core.git_save_first(docs, out) {
@@ -1074,9 +1384,16 @@ impl Git {
     /// merge going on. When the next is due is told (`Effect::WakeAfter`).
     fn schedule(&mut self, core: &Core, now: Instant, out: &mut Vec<Effect>) {
         let every = core.stored.git_fetch_every();
-        let wait = every.saturating_mul(1 << self.checks.failures.min(16)).min(every.max(BACK_OFF_MOST));
-        let settled = !self.checks.fresh && self.checks.want.is_none() && self.checks.running.is_none() && !self.change.background;
-        if std::mem::take(&mut self.checks.fetched) || (self.checks.next.is_none() && settled && self.state.repo().is_some()) {
+        let wait = every
+            .saturating_mul(1 << self.checks.failures.min(16))
+            .min(every.max(BACK_OFF_MOST));
+        let settled = !self.checks.fresh
+            && self.checks.want.is_none()
+            && self.checks.running.is_none()
+            && !self.change.background;
+        if std::mem::take(&mut self.checks.fetched)
+            || (self.checks.next.is_none() && settled && self.state.repo().is_some())
+        {
             self.checks.next = Some(now + wait);
         }
         if !self.checks.auto {
@@ -1091,12 +1408,18 @@ impl Git {
             // (not by themselves where the last asked for a sign-in: until the user signs
             // in, or something of theirs at the remote went well)
             let unsigned = matches!(self.sync.failed, Some(Problem::NeedsAuth { .. }));
-            let can = self.state.repo().is_some_and(|repo| repo.remote.is_some() && (check == Check::Asked || (self.checks.auto && !repo.merging && !unsigned)));
+            let can = self.state.repo().is_some_and(|repo| {
+                repo.remote.is_some()
+                    && (check == Check::Asked || (self.checks.auto && !repo.merging && !unsigned))
+            });
             if !can {
                 self.checks.want = None;
                 // (a periodic one that cannot be made now, with a remote there: due again
                 // after the wait, and woken for)
-                if check == Check::Periodic && self.checks.auto && self.state.repo().is_some_and(|repo| repo.remote.is_some()) {
+                if check == Check::Periodic
+                    && self.checks.auto
+                    && self.state.repo().is_some_and(|repo| repo.remote.is_some())
+                {
                     self.checks.next = Some(now + wait);
                 }
             } else if self.free(check) && self.folder.is_some() {
@@ -1121,7 +1444,8 @@ impl Host for Git {
         self.unwatched = !core.watch;
         // (before anything is taken in: a reading the worker told already wants the check)
         self.checks.auto = core.stored.git_auto_fetch && checks_made();
-        let stirred = std::mem::replace(&mut self.stirred, core.vault.stirred()) != core.vault.stirred();
+        let stirred =
+            std::mem::replace(&mut self.stirred, core.vault.stirred()) != core.vault.stirred();
         let stirred = self.stirred_outside() || stirred;
         if folder != self.folder {
             // (read now: what changed before is in what is read)
@@ -1157,7 +1481,8 @@ impl Host for Git {
                     self.worker = None;
                     // (a check that ran ends unseen: what waited for it is begun with the next worker)
                     if std::mem::take(&mut self.change.background) {
-                        (self.change.doing, self.sync.checking, self.checks.running) = (None, false, None);
+                        (self.change.doing, self.sync.checking, self.checks.running) =
+                            (None, false, None);
                         self.checks.fetched = true;
                     }
                     // (what it was doing is not told done: whether it was, the next reading says)
@@ -1165,9 +1490,12 @@ impl Host for Git {
                     // ended — a tool of the agent — is told that, and nobody takes what
                     // the next thing comes to for it)
                     if let Some(doing) = self.change.doing.take() {
-                        let problem = Problem::Other(tr("Git stopped working unexpectedly.").to_string());
+                        let problem =
+                            Problem::Other(tr("Git stopped working unexpectedly.").to_string());
                         if self.change.quiet.take() != Some(self.change.op) {
-                            self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                            self.change
+                                .tell
+                                .push(notes_core::git::problem_effect(doing, &problem));
                         }
                         self.end(Outcome::Failed(doing, problem));
                     }
@@ -1182,11 +1510,14 @@ impl Host for Git {
                     // tab once the repository is read)
                     for held in &mut self.diffs {
                         self.asked += 1;
-                        (held.of.reading, held.of.stale, held.of.stamp, held.serial) = (false, true, self.asked, 0);
+                        (held.of.reading, held.of.stale, held.of.stamp, held.serial) =
+                            (false, true, self.asked, 0);
                     }
                     // (nor what the agent asked: it is told so when it looks — `take_read`)
                     self.unread();
-                    self.know(State::Failed(Problem::Other(tr("Git stopped working unexpectedly.").to_string())));
+                    self.know(State::Failed(Problem::Other(
+                        tr("Git stopped working unexpectedly.").to_string(),
+                    )));
                 }
             }
         }
@@ -1279,13 +1610,22 @@ impl Host for Git {
         }
         // The changes are said, and wait to be sent.
         if let Some(prompt) = self.suggest.described.take() {
-            match agent.as_mut().map(|agent| agent.ask_once(core, suggest::SYSTEM.to_string(), prompt.clone())) {
-                Some(Ok(ticket)) => (self.suggest.ticket, self.suggest.told.no_agent) = (Some(ticket), false),
+            match agent
+                .as_mut()
+                .map(|agent| agent.ask_once(core, suggest::SYSTEM.to_string(), prompt.clone()))
+            {
+                Some(Ok(ticket)) => {
+                    (self.suggest.ticket, self.suggest.told.no_agent) = (Some(ticket), false)
+                }
                 // (the agent is getting ready: asked with a later frame — the frame its
                 // key is read in wakes the app)
-                Some(Err(notes_core::agent::Unasked::NotYet)) => self.suggest.described = Some(prompt),
+                Some(Err(notes_core::agent::Unasked::NotYet)) => {
+                    self.suggest.described = Some(prompt)
+                }
                 // (nobody to ask: said)
-                Some(Err(notes_core::agent::Unasked::Nobody)) | None => self.suggest.told.no_agent = true,
+                Some(Err(notes_core::agent::Unasked::Nobody)) | None => {
+                    self.suggest.told.no_agent = true
+                }
             }
         }
         // The agent answered: told. (No answer, or none to keep: nothing is said of it.)
@@ -1293,7 +1633,12 @@ impl Host for Git {
         let waits = self.answers_wait;
         #[cfg(not(test))]
         let waits = false;
-        if let Some(answer) = self.suggest.ticket.filter(|_| !waits).and_then(|ticket| agent.as_mut()?.take_once(ticket)) {
+        if let Some(answer) = self
+            .suggest
+            .ticket
+            .filter(|_| !waits)
+            .and_then(|ticket| agent.as_mut()?.take_once(ticket))
+        {
             self.suggest.ticket = None;
             if let Some(text) = answer.ok().and_then(|answer| suggest::tidy(&answer)) {
                 self.suggested += 1;
@@ -1314,12 +1659,19 @@ impl Host for Git {
                         None => drop(core.stored.git_secrets.remove(&account)),
                     }
                     match vault {
-                        Some(vault) => core.stored.vault_prefs.entry(vault).or_default().set_signin(Some(host)),
+                        Some(vault) => core
+                            .stored
+                            .vault_prefs
+                            .entry(vault)
+                            .or_default()
+                            .set_signin(Some(host)),
                         None => drop(core.stored.git_signins.insert(host, false)),
                     }
                 }
                 Noted::Forgotten(host, vault) => {
-                    core.stored.git_secrets.remove(&repo::account_for(&host, vault.as_deref()));
+                    core.stored
+                        .git_secrets
+                        .remove(&repo::account_for(&host, vault.as_deref()));
                     match vault {
                         Some(vault) => {
                             if let Some(prefs) = core.stored.vault_prefs.get_mut(&vault) {
@@ -1329,20 +1681,38 @@ impl Host for Git {
                         None => drop(core.stored.git_signins.remove(&host)),
                     }
                 }
-                Noted::Uncopied(host, vault) => drop(core.stored.git_secrets.remove(&repo::account_for(&host, vault.as_deref()))),
+                Noted::Uncopied(host, vault) => drop(
+                    core.stored
+                        .git_secrets
+                        .remove(&repo::account_for(&host, vault.as_deref())),
+                ),
                 Noted::Refused(host, Some(vault)) => {
-                    if let Some(prefs) = core.stored.vault_prefs.get_mut(&vault).filter(|prefs| prefs.signin.as_ref() == Some(&host)) {
+                    if let Some(prefs) = core
+                        .stored
+                        .vault_prefs
+                        .get_mut(&vault)
+                        .filter(|prefs| prefs.signin.as_ref() == Some(&host))
+                    {
                         prefs.signin_refused = true;
                     }
                 }
                 Noted::Refused(host, None) => {
-                    core.stored.git_signins.entry(host).and_modify(|refused| *refused = true);
+                    core.stored
+                        .git_signins
+                        .entry(host)
+                        .and_modify(|refused| *refused = true);
                 }
             }
         }
         // What ended for the want of a sign-in, now that one is kept: asked again, as it
         // would be asked afresh (before a pull, all that is typed is saved).
-        if let Some(Again { doing, expect, quiet, cloning }) = self.change.again.take() {
+        if let Some(Again {
+            doing,
+            expect,
+            quiet,
+            cloning,
+        }) = self.change.again.take()
+        {
             let mut said = vec![];
             if let Some((url, dir)) = cloning {
                 self.clone_into(core, url, dir);
@@ -1397,7 +1767,11 @@ impl Host for Git {
     fn check(&mut self, _core: &Core, announce: bool) {
         // (begun by the next frame, once nothing is in the way: `schedule`. One that runs
         // already is the one asked for, and announces as it is asked to.)
-        let check = if announce { Check::Asked } else { Check::Periodic };
+        let check = if announce {
+            Check::Asked
+        } else {
+            Check::Periodic
+        };
         if self.change.background {
             self.checks.running = self.checks.running.max(Some(check));
         } else {
@@ -1406,25 +1780,47 @@ impl Host for Git {
     }
 
     fn follow(&mut self, core: &Core, rel: PathBuf) {
-        let (Some(folder), true) = (self.folder.clone(), self.state.repo().is_some()) else { return };
+        let (Some(folder), true) = (self.folder.clone(), self.state.repo().is_some()) else {
+            return;
+        };
         self.serial += 1;
         self.rev += 1;
         // (the history of the same file as it was read before stays in sight meanwhile)
-        let commits = self.log.take().filter(|log| log.rel == rel).map(|log| log.commits).unwrap_or_default();
-        self.log = Some(Log { rel: rel.clone(), commits, more: false, reading: true, stale: false, problem: None });
+        let commits = self
+            .log
+            .take()
+            .filter(|log| log.rel == rel)
+            .map(|log| log.commits)
+            .unwrap_or_default();
+        self.log = Some(Log {
+            rel: rel.clone(),
+            commits,
+            more: false,
+            reading: true,
+            stale: false,
+            problem: None,
+        });
         self.log_head = self.head.clone();
         let serial = self.serial;
         if let Some(worker) = self.worker(core.wake) {
-            worker.ask(Job::Log { folder, rel, serial });
+            worker.ask(Job::Log {
+                folder,
+                rel,
+                serial,
+            });
         }
     }
 
     fn more(&mut self, _core: &Core) {
-        let (Some(log), Some(worker)) = (&mut self.log, &self.worker) else { return };
+        let (Some(log), Some(worker)) = (&mut self.log, &self.worker) else {
+            return;
+        };
         if log.more && !log.reading {
             log.reading = true;
             self.rev += 1;
-            worker.ask(Job::LogMore { serial: self.serial });
+            worker.ask(Job::LogMore {
+                serial: self.serial,
+            });
         }
     }
 
@@ -1433,22 +1829,50 @@ impl Host for Git {
     }
 
     fn compare(&mut self, core: &Core, rel: PathBuf, rev: Option<String>) {
-        let (Some(folder), true) = (self.folder.clone(), self.state.repo().is_some()) else { return };
+        let (Some(folder), true) = (self.folder.clone(), self.state.repo().is_some()) else {
+            return;
+        };
         self.asked += 1;
         let serial = self.asked;
-        match self.diffs.iter_mut().find(|held| held.of.rel == rel && held.of.rev == rev) {
+        match self
+            .diffs
+            .iter_mut()
+            .find(|held| held.of.rel == rel && held.of.rev == rev)
+        {
             // (what was read stays in sight until it is read again)
-            Some(held) => (held.of.reading, held.of.stale, held.of.stamp, held.serial) = (true, false, serial, serial),
-            None => self.diffs.push(Held { of: DiffOf { rel: rel.clone(), rev: rev.clone(), diff: None, reading: true, stale: false, problem: None, stamp: serial }, serial }),
+            Some(held) => {
+                (held.of.reading, held.of.stale, held.of.stamp, held.serial) =
+                    (true, false, serial, serial)
+            }
+            None => self.diffs.push(Held {
+                of: DiffOf {
+                    rel: rel.clone(),
+                    rev: rev.clone(),
+                    diff: None,
+                    reading: true,
+                    stale: false,
+                    problem: None,
+                    stamp: serial,
+                },
+                serial,
+            }),
         }
         self.rev += 1;
         if let Some(worker) = self.worker(core.wake) {
-            worker.ask(Job::Diff { folder, serial, rel, rev });
+            worker.ask(Job::Diff {
+                folder,
+                serial,
+                rel,
+                rev,
+            });
         }
     }
 
     fn diff(&self, rel: &Path, rev: Option<&str>) -> Option<&DiffOf> {
-        self.diffs.iter().map(|held| &held.of).find(|held| held.rel == rel && held.rev.as_deref() == rev)
+        self.diffs
+            .iter()
+            .map(|held| &held.of)
+            .find(|held| held.rel == rel && held.rev.as_deref() == rev)
     }
 
     fn diffs(&self) -> usize {
@@ -1459,7 +1883,13 @@ impl Host for Git {
         if self.change.background {
             return self.defer(Doing::Commit, move |git, core| git.commit(core, message));
         }
-        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        let (Some(folder), true, None) = (
+            self.folder.clone(),
+            self.state.repo().is_some(),
+            self.change.doing,
+        ) else {
+            return;
+        };
         // (what it was decided on, where somebody said: kept for when it is made later,
         // once who makes it is known)
         let expect = self.expect.take();
@@ -1468,20 +1898,39 @@ impl Host for Git {
         self.rev += 1;
         let (visit, now) = (self.visit, notes_core::clock::unix_now());
         if let Some(worker) = self.worker(core.wake) {
-            worker.ask(Job::Commit { folder, visit, message, now, expect });
+            worker.ask(Job::Commit {
+                folder,
+                visit,
+                message,
+                now,
+                expect,
+            });
         }
     }
 
     fn identify(&mut self, core: &Core, name: String, email: String) {
         if self.change.background {
-            return self.defer(Doing::Identity, move |git, core| git.identify(core, name, email));
+            return self.defer(Doing::Identity, move |git, core| {
+                git.identify(core, name, email)
+            });
         }
-        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        let (Some(folder), true, None) = (
+            self.folder.clone(),
+            self.state.repo().is_some(),
+            self.change.doing,
+        ) else {
+            return;
+        };
         self.start(Doing::Identity);
         self.rev += 1;
         let visit = self.visit;
         if let Some(worker) = self.worker(core.wake) {
-            worker.ask(Job::Identify { folder, visit, name, email });
+            worker.ask(Job::Identify {
+                folder,
+                visit,
+                name,
+                email,
+            });
         }
     }
 
@@ -1491,7 +1940,9 @@ impl Host for Git {
         }
         // (in a folder that is in a repository there is nothing to make: told by the worker,
         // which looks at the folder as it is then)
-        let (Some(folder), None) = (self.folder.clone(), self.change.doing) else { return };
+        let (Some(folder), None) = (self.folder.clone(), self.change.doing) else {
+            return;
+        };
         self.start(Doing::Init);
         self.rev += 1;
         let visit = self.visit;
@@ -1504,7 +1955,13 @@ impl Host for Git {
         if self.change.background {
             return self.defer(Doing::Remote, move |git, core| git.set_remote(core, url));
         }
-        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        let (Some(folder), true, None) = (
+            self.folder.clone(),
+            self.state.repo().is_some(),
+            self.change.doing,
+        ) else {
+            return;
+        };
         self.start(Doing::Remote);
         self.rev += 1;
         let visit = self.visit;
@@ -1522,15 +1979,29 @@ impl Host for Git {
 
     fn resolve(&mut self, core: &Core, rel: PathBuf, anyway: bool) {
         if self.change.background {
-            return self.defer(Doing::Resolve, move |git, core| git.resolve(core, rel, anyway));
+            return self.defer(Doing::Resolve, move |git, core| {
+                git.resolve(core, rel, anyway)
+            });
         }
-        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        let (Some(folder), true, None) = (
+            self.folder.clone(),
+            self.state.repo().is_some(),
+            self.change.doing,
+        ) else {
+            return;
+        };
         let expect = self.expect.take();
         self.start(Doing::Resolve);
         self.rev += 1;
         let visit = self.visit;
         if let Some(worker) = self.worker(core.wake) {
-            worker.ask(Job::Resolve { folder, visit, rel, anyway, expect });
+            worker.ask(Job::Resolve {
+                folder,
+                visit,
+                rel,
+                anyway,
+                expect,
+            });
         }
     }
 
@@ -1538,13 +2009,23 @@ impl Host for Git {
         if self.change.background {
             return self.defer(Doing::Abort, |git, core| git.abort_merge(core));
         }
-        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        let (Some(folder), true, None) = (
+            self.folder.clone(),
+            self.state.repo().is_some(),
+            self.change.doing,
+        ) else {
+            return;
+        };
         let expect = self.expect.take();
         self.start(Doing::Abort);
         self.rev += 1;
         let visit = self.visit;
         if let Some(worker) = self.worker(core.wake) {
-            worker.ask(Job::Abort { folder, visit, expect });
+            worker.ask(Job::Abort {
+                folder,
+                visit,
+                expect,
+            });
         }
     }
 
@@ -1571,14 +2052,21 @@ impl Host for Git {
 
     fn clone_into(&mut self, core: &Core, url: String, dir: PathBuf) {
         if self.change.background {
-            return self.defer(Doing::Clone, move |git, core| git.clone_into(core, url, dir));
+            return self.defer(Doing::Clone, move |git, core| {
+                git.clone_into(core, url, dir)
+            });
         }
         if self.change.doing.is_some() {
             return;
         }
         let (visit, cancel) = (self.visit, self.cancel.clone());
         cancel.store(false, Ordering::Relaxed);
-        let in_settings = core.stored.git_secrets.iter().map(|(account, kept)| (account.clone(), kept.expose().to_string())).collect();
+        let in_settings = core
+            .stored
+            .git_secrets
+            .iter()
+            .map(|(account, kept)| (account.clone(), kept.expose().to_string()))
+            .collect();
         // (signed in at with what is kept for the host: no vault's own sign-in is a clone's)
         self.own = None;
         let signs = net::Signs::new(notes_core::secrets::store(), in_settings, None);
@@ -1588,7 +2076,12 @@ impl Host for Git {
         };
         match started {
             Ok(over) => self.cloned = Some(over),
-            Err(e) => return self.change.tell.push(notes_core::git::problem_effect(Doing::Clone, &Problem::Other(e.to_string()))),
+            Err(e) => {
+                return self.change.tell.push(notes_core::git::problem_effect(
+                    Doing::Clone,
+                    &Problem::Other(e.to_string()),
+                ));
+            }
         }
         self.start(Doing::Clone);
         self.change.cloning = Some((url, dir));
@@ -1604,19 +2097,44 @@ impl Host for Git {
             self.cancel.store(true, Ordering::Relaxed);
             at.cancelling = true;
             self.rev += 1;
-        } else if self.change.doing.is_none() && self.change.unsigned.as_ref().is_some_and(|waits| waits.cloning.is_some()) {
+        } else if self.change.doing.is_none()
+            && self
+                .change
+                .unsigned
+                .as_ref()
+                .is_some_and(|waits| waits.cloning.is_some())
+        {
             // (a clone that waits for a sign-in is given up as well: whoever signs in at
             // that host later clones nothing they asked for no more)
             self.change.unsigned = None;
         }
     }
 
-    fn sign_in(&mut self, core: &Core, host: String, vault: Option<PathBuf>, user: String, secret: notes_core::secrets::Secret) {
-        self.keep(core, Doing::SignIn, host, vault, notes_core::secrets::Secret::new(net::kept_as(&user, secret.expose())));
+    fn sign_in(
+        &mut self,
+        core: &Core,
+        host: String,
+        vault: Option<PathBuf>,
+        user: String,
+        secret: notes_core::secrets::Secret,
+    ) {
+        self.keep(
+            core,
+            Doing::SignIn,
+            host,
+            vault,
+            notes_core::secrets::Secret::new(net::kept_as(&user, secret.expose())),
+        );
     }
 
     fn sign_out(&mut self, core: &Core, host: String, vault: Option<PathBuf>) {
-        self.keep(core, Doing::SignOut, host, vault, notes_core::secrets::Secret::default());
+        self.keep(
+            core,
+            Doing::SignOut,
+            host,
+            vault,
+            notes_core::secrets::Secret::default(),
+        );
     }
 
     fn remote_host_at(&self, folder: &Path) -> Option<String> {
@@ -1633,29 +2151,50 @@ impl Host for Git {
     fn read(&mut self, core: &Core, query: notes_core::git::Query) -> Option<u64> {
         // (whether a file may be edited is asked also of a repository that could not be
         // read: the worker says so, and nothing is written into it unasked)
-        let unread = matches!((&self.state, &query), (State::Failed(_), notes_core::git::Query::Settleable { .. }));
-        let folder = self.folder.clone().filter(|_| self.state.repo().is_some() || unread)?;
+        let unread = matches!(
+            (&self.state, &query),
+            (State::Failed(_), notes_core::git::Query::Settleable { .. })
+        );
+        let folder = self
+            .folder
+            .clone()
+            .filter(|_| self.state.repo().is_some() || unread)?;
         // (what a tool of the agent may give, as the settings say: known on this thread)
         let most = notes_core::content::within(notes_core::content::limits().agent_kb, 10);
         self.tickets += 1;
         let (ticket, cancel) = (self.tickets, work::Cancel::default());
-        self.worker(core.wake)?.ask(Job::Query { folder, ticket, query, most, cancel: cancel.clone() });
+        self.worker(core.wake)?.ask(Job::Query {
+            folder,
+            ticket,
+            query,
+            most,
+            cancel: cancel.clone(),
+        });
         self.reads.push((ticket, cancel));
         Some(ticket)
     }
 
     fn plan(&mut self, core: &Core, doing: Doing) -> Option<u64> {
-        let folder = self.folder.clone().filter(|_| self.state.repo().is_some())?;
+        let folder = self
+            .folder
+            .clone()
+            .filter(|_| self.state.repo().is_some())?;
         self.tickets += 1;
         let ticket = self.tickets;
-        self.worker(core.wake)?.ask(Job::Plan { folder, ticket, doing });
+        self.worker(core.wake)?.ask(Job::Plan {
+            folder,
+            ticket,
+            doing,
+        });
         self.reads.push((ticket, work::Cancel::default()));
         Some(ticket)
     }
 
     fn remote_planned(&mut self, core: &Core, plan: u64) {
         // (no such plan: nothing is done, and nothing begun — whoever asked sees that)
-        let Some(at) = self.plans.iter().position(|(ticket, ..)| *ticket == plan) else { return };
+        let Some(at) = self.plans.iter().position(|(ticket, ..)| *ticket == plan) else {
+            return;
+        };
         let (_, doing, goes) = self.plans.swap_remove(at);
         self.remote(core, doing, Some(goes));
     }
@@ -1693,7 +2232,8 @@ impl Host for Git {
     }
 
     fn quietly(&mut self, op: u64) {
-        self.change.quiet = Some(op).filter(|op| *op == self.change.op && self.change.doing.is_some());
+        self.change.quiet =
+            Some(op).filter(|op| *op == self.change.op && self.change.doing.is_some());
     }
 
     fn suggestion(&self) -> Option<&notes_core::git::Suggestion> {
@@ -1705,7 +2245,13 @@ impl Host for Git {
     }
 
     fn waits(&self) -> Option<Doing> {
-        self.change.waits.as_ref().map(|waits| if matches!(waits, Waits::Merge(..)) { Doing::Merge } else { Doing::Commit })
+        self.change.waits.as_ref().map(|waits| {
+            if matches!(waits, Waits::Merge(..)) {
+                Doing::Merge
+            } else {
+                Doing::Commit
+            }
+        })
     }
 
     fn outcome(&self) -> Option<&(u64, Outcome)> {

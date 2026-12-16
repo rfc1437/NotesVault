@@ -11,29 +11,41 @@ pub struct FindBar {
     pub cur: usize,
 }
 
-#[cfg(all(test, windows))]
-pub(crate) use notes_core::paths::{native_bytes_path, native_path_bytes};
+pub use notes_core::md::slides_of;
 pub(crate) use notes_core::paths::inside;
 use notes_core::paths::shown;
-pub use notes_core::md::slides_of;
-use notes_core::snapshots::{fmt_ts, read_snap, snap_key, snap_labels, snapshot_meta, snaps_in};
+#[cfg(all(test, windows))]
+pub(crate) use notes_core::paths::{native_bytes_path, native_path_bytes};
 pub(crate) use notes_core::snapshots::SnapEntry;
+use notes_core::snapshots::{fmt_ts, read_snap, snap_key, snap_labels, snaps_in, snapshot_meta};
 // (the tests that use these are Unix ones)
 #[cfg(all(test, unix))]
 use notes_core::snapshots::{snap_name, snap_rel};
 
 /// "a c s m C" modifier bits as text, and back.
 fn mods_str(m: Modifiers) -> String {
-    [m.alt, m.ctrl, m.shift, m.mac_cmd, m.command].iter().map(|b| if *b { '1' } else { '0' }).collect()
+    [m.alt, m.ctrl, m.shift, m.mac_cmd, m.command]
+        .iter()
+        .map(|b| if *b { '1' } else { '0' })
+        .collect()
 }
 fn mods_from(s: &str) -> Modifiers {
     let b: Vec<bool> = s.chars().map(|c| c == '1').collect();
     let g = |i: usize| b.get(i).copied().unwrap_or(false);
-    Modifiers { alt: g(0), ctrl: g(1), shift: g(2), mac_cmd: g(3), command: g(4) }
+    Modifiers {
+        alt: g(0),
+        ctrl: g(1),
+        shift: g(2),
+        mac_cmd: g(3),
+        command: g(4),
+    }
 }
 
 pub fn hotkeys_to_text(h: &[(String, Modifiers, Key)]) -> String {
-    h.iter().map(|(n, m, k)| format!("{n}\t{}\t{}", mods_str(*m), k.name())).collect::<Vec<_>>().join("\n")
+    h.iter()
+        .map(|(n, m, k)| format!("{n}\t{}\t{}", mods_str(*m), k.name()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 pub fn hotkeys_from_text(s: &str) -> Vec<(String, Modifiers, Key)> {
     s.lines()
@@ -62,63 +74,115 @@ impl App {
 
     /// The find bar above a note: highlight, step through and replace matches.
     pub(crate) fn find_bar(&mut self, ui: &mut egui::Ui, rel: &Path, mode: Mode, p: &Pal) {
-        let Some(mut fb) = self.find.take() else { return };
-        let text = self.core.vault.note(rel).map(|n| n.text.clone()).unwrap_or_default();
+        let Some(mut fb) = self.find.take() else {
+            return;
+        };
+        let text = self
+            .core
+            .vault
+            .note(rel)
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
         let ranges = md::find_ranges(&text, &fb.q.to_lowercase());
         let mut close = false;
         let mut go: Option<isize> = None;
         let mut new_text: Option<String> = None;
-        egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let fw = (ui.available_width() - 250.0).clamp(100.0, 260.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut fb.q).hint_text(crate::i18n::tr("Find…")).desired_width(fw));
-                if fb.focus {
-                    r.request_focus();
-                    fb.focus = false;
-                }
-                if r.changed() {
-                    fb.cur = 0;
-                    go = Some(0);
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    go = Some(if ui.input(|i| i.modifiers.shift) { -1 } else { 1 });
-                    r.request_focus();
-                }
-                if (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
-                    close = true;
-                }
-                let info = if fb.q.is_empty() { String::new() } else if ranges.is_empty() { "No results".into() } else { format!("{} of {}", fb.cur.min(ranges.len() - 1) + 1, ranges.len()) };
-                ui.label(RichText::new(info).size(12.5).color(p.muted));
-                if icon_btn(ui, "up", crate::i18n::tr("Previous match (⇧Enter)"), false, p) {
-                    go = Some(-1);
-                }
-                if icon_btn(ui, "down", crate::i18n::tr("Next match (Enter)"), false, p) {
-                    go = Some(1);
-                }
-                if ui.selectable_label(fb.replace, crate::i18n::tr("Replace")).clicked() {
-                    fb.replace = !fb.replace;
-                }
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if icon_btn(ui, "close", crate::i18n::tr("Close (Esc)"), false, p) {
-                        close = true;
-                    }
-                });
-            });
-            if fb.replace {
+        egui::Frame::new()
+            .fill(p.side)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let fw = (ui.available_width() - 190.0).clamp(100.0, 260.0);
-                    ui.add(egui::TextEdit::singleline(&mut fb.repl).hint_text(crate::i18n::tr("Replace with…")).desired_width(fw));
-                    if ui.add_enabled(!ranges.is_empty(), egui::Button::new(crate::i18n::tr("Replace"))).clicked() {
-                        let at = fb.cur.min(ranges.len() - 1);
-                        new_text = Some(md::find_replace(&text, &ranges[at..=at], &fb.repl));
+                    let fw = (ui.available_width() - 250.0).clamp(100.0, 260.0);
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut fb.q)
+                            .hint_text(crate::i18n::tr("Find…"))
+                            .desired_width(fw),
+                    );
+                    if fb.focus {
+                        r.request_focus();
+                        fb.focus = false;
+                    }
+                    if r.changed() {
+                        fb.cur = 0;
                         go = Some(0);
                     }
-                    if ui.add_enabled(!ranges.is_empty(), egui::Button::new(crate::i18n::tr("Replace all"))).clicked() {
-                        new_text = Some(md::find_replace(&text, &ranges, &fb.repl));
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        go = Some(if ui.input(|i| i.modifiers.shift) {
+                            -1
+                        } else {
+                            1
+                        });
+                        r.request_focus();
                     }
+                    if (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape))
+                    {
+                        close = true;
+                    }
+                    let info = if fb.q.is_empty() {
+                        String::new()
+                    } else if ranges.is_empty() {
+                        "No results".into()
+                    } else {
+                        format!("{} of {}", fb.cur.min(ranges.len() - 1) + 1, ranges.len())
+                    };
+                    ui.label(RichText::new(info).size(12.5).color(p.muted));
+                    if icon_btn(
+                        ui,
+                        "up",
+                        crate::i18n::tr("Previous match (⇧Enter)"),
+                        false,
+                        p,
+                    ) {
+                        go = Some(-1);
+                    }
+                    if icon_btn(ui, "down", crate::i18n::tr("Next match (Enter)"), false, p) {
+                        go = Some(1);
+                    }
+                    if ui
+                        .selectable_label(fb.replace, crate::i18n::tr("Replace"))
+                        .clicked()
+                    {
+                        fb.replace = !fb.replace;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if icon_btn(ui, "close", crate::i18n::tr("Close (Esc)"), false, p) {
+                            close = true;
+                        }
+                    });
                 });
-            }
-        });
+                if fb.replace {
+                    ui.horizontal(|ui| {
+                        let fw = (ui.available_width() - 190.0).clamp(100.0, 260.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut fb.repl)
+                                .hint_text(crate::i18n::tr("Replace with…"))
+                                .desired_width(fw),
+                        );
+                        if ui
+                            .add_enabled(
+                                !ranges.is_empty(),
+                                egui::Button::new(crate::i18n::tr("Replace")),
+                            )
+                            .clicked()
+                        {
+                            let at = fb.cur.min(ranges.len() - 1);
+                            new_text = Some(md::find_replace(&text, &ranges[at..=at], &fb.repl));
+                            go = Some(0);
+                        }
+                        if ui
+                            .add_enabled(
+                                !ranges.is_empty(),
+                                egui::Button::new(crate::i18n::tr("Replace all")),
+                            )
+                            .clicked()
+                        {
+                            new_text = Some(md::find_replace(&text, &ranges, &fb.repl));
+                        }
+                    });
+                }
+            });
         ui.add_space(6.0);
         if let Some(t) = new_text {
             self.live_edit = None;
@@ -133,7 +197,10 @@ impl App {
                 let id = self.editor_id(ui.ctx(), "src", rel);
                 let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
                 let (ca, cb) = (text[..a].chars().count(), text[..b].chars().count());
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(ca), egui::text::CCursor::new(cb))));
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(ca),
+                    egui::text::CCursor::new(cb),
+                )));
                 st.store(ui.ctx(), id);
             }
         }
@@ -148,17 +215,23 @@ impl App {
     pub(crate) fn info_windows(&mut self, ctx: &egui::Context, p: &Pal) {
         if self.devtools {
             let mut open = true;
-            egui::Window::new(crate::i18n::tr("Developer Tools")).open(&mut open).default_size([520.0, 600.0]).vscroll(true).show(ctx, |ui| {
-                ui.collapsing("Memory", |ui| ctx.memory_ui(ui));
-                ui.collapsing("Inspection", |ui| ctx.inspection_ui(ui));
-                ui.collapsing("Style", |ui| ctx.style_ui(ui, ctx.theme()));
-            });
+            egui::Window::new(crate::i18n::tr("Developer Tools"))
+                .open(&mut open)
+                .default_size([520.0, 600.0])
+                .vscroll(true)
+                .show(ctx, |ui| {
+                    ui.collapsing("Memory", |ui| ctx.memory_ui(ui));
+                    ui.collapsing("Inspection", |ui| ctx.inspection_ui(ui));
+                    ui.collapsing("Style", |ui| ctx.style_ui(ui, ctx.theme()));
+                });
             self.devtools = open;
         }
         if self.release_notes {
             let m = egui::Modal::new(Id::unique("release_notes")).show(ctx, |ui| {
                 ui.set_width(480.0);
-                ui.label(bold(RichText::new(crate::i18n::tr("Release Notes")).size(18.0)));
+                ui.label(bold(
+                    RichText::new(crate::i18n::tr("Release Notes")).size(18.0),
+                ));
                 ui.add_space(8.0);
                 ui.label(RELEASE_NOTES);
                 ui.add_space(10.0);
@@ -176,7 +249,12 @@ impl App {
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH,
-                self.core.vault.root.as_ref().map(|v| v.display().to_string()).unwrap_or_default(),
+                self.core
+                    .vault
+                    .root
+                    .as_ref()
+                    .map(|v| v.display().to_string())
+                    .unwrap_or_default(),
                 self.core.vault.notes().len(),
                 self.core.vault.files.len(),
                 self.core.vault.folders.len(),
@@ -188,7 +266,9 @@ impl App {
             );
             let m = egui::Modal::new(Id::unique("debug_info")).show(ctx, |ui| {
                 ui.set_width(460.0);
-                ui.label(bold(RichText::new(crate::i18n::tr("Debug info")).size(18.0)));
+                ui.label(bold(
+                    RichText::new(crate::i18n::tr("Debug info")).size(18.0),
+                ));
                 ui.add_space(8.0);
                 ui.label(RichText::new(&info).monospace().size(12.5).color(p.muted));
                 ui.add_space(10.0);
@@ -211,15 +291,29 @@ impl App {
 
     /// Presentation: each `---`-separated part of the note fills the window.
     pub(crate) fn slides_ui(&mut self, ctx: &egui::Context, p: &Pal) {
-        let Some((rel, mut k)) = self.slides.clone() else { return };
-        let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+        let Some((rel, mut k)) = self.slides.clone() else {
+            return;
+        };
+        let text = self
+            .core
+            .vault
+            .note(&rel)
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
         let slides = slides_of(&text);
         let mut close = false;
         ctx.input(|i| {
-            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space) || i.key_pressed(Key::PageDown) || i.key_pressed(Key::ArrowDown) {
+            if i.key_pressed(Key::ArrowRight)
+                || i.key_pressed(Key::Space)
+                || i.key_pressed(Key::PageDown)
+                || i.key_pressed(Key::ArrowDown)
+            {
                 k += 1;
             }
-            if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowUp) {
+            if i.key_pressed(Key::ArrowLeft)
+                || i.key_pressed(Key::PageUp)
+                || i.key_pressed(Key::ArrowUp)
+            {
                 k = k.saturating_sub(1);
             }
             if i.key_pressed(Key::Escape) {
@@ -228,28 +322,59 @@ impl App {
         });
         k = k.min(slides.len() - 1);
         let screen = ctx.content_rect();
-        let vault = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
-        egui::Area::new(Id::unique("slides")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, 0.0, p.bg);
-            let inner = rect.shrink2(Vec2::new(rect.width() * 0.1, rect.height() * 0.09));
-            let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(Align::Min)));
-            cui.set_clip_rect(rect);
-            let ls: Vec<&str> = slides[k].split('\n').collect();
-            let resolve = |t: &str| self.core.vault.resolve(t);
-            let size = (inner.height() / 18.0).clamp(18.0, 40.0);
-            let rx = Rx { lines: &ls, ..Rx::new(p, size, &vault, &resolve) };
-            md::render(&mut cui, &ls, 1, &rx, &mut vec![]);
-            ui.painter().text(rect.right_bottom() - Vec2::new(24.0, 20.0), Align2::RIGHT_BOTTOM, format!("{} / {}", k + 1, slides.len()), FontId::proportional(14.0), p.muted);
-            let xr = Rect::from_min_size(rect.right_top() + Vec2::new(-44.0, 16.0), Vec2::splat(28.0));
-            let x = ui.interact(xr, Id::unique("slides-x"), Sense::click());
-            icons::draw(ui.painter(), xr.shrink(6.0), "close", if x.hovered() { p.text } else { p.muted });
-            if x.on_hover_text(crate::i18n::tr("End presentation (Esc)")).clicked() {
-                close = true;
-            } else if resp.clicked() {
-                k = (k + 1).min(slides.len() - 1);
-            }
-        });
+        let vault = self
+            .core
+            .vault
+            .folder()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        egui::Area::new(Id::unique("slides"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(rect, 0.0, p.bg);
+                let inner = rect.shrink2(Vec2::new(rect.width() * 0.1, rect.height() * 0.09));
+                let mut cui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(egui::Layout::top_down(Align::Min)),
+                );
+                cui.set_clip_rect(rect);
+                let ls: Vec<&str> = slides[k].split('\n').collect();
+                let resolve = |t: &str| self.core.vault.resolve(t);
+                let size = (inner.height() / 18.0).clamp(18.0, 40.0);
+                let rx = Rx {
+                    lines: &ls,
+                    ..Rx::new(p, size, &vault, &resolve)
+                };
+                md::render(&mut cui, &ls, 1, &rx, &mut vec![]);
+                ui.painter().text(
+                    rect.right_bottom() - Vec2::new(24.0, 20.0),
+                    Align2::RIGHT_BOTTOM,
+                    format!("{} / {}", k + 1, slides.len()),
+                    FontId::proportional(14.0),
+                    p.muted,
+                );
+                let xr = Rect::from_min_size(
+                    rect.right_top() + Vec2::new(-44.0, 16.0),
+                    Vec2::splat(28.0),
+                );
+                let x = ui.interact(xr, Id::unique("slides-x"), Sense::click());
+                icons::draw(
+                    ui.painter(),
+                    xr.shrink(6.0),
+                    "close",
+                    if x.hovered() { p.text } else { p.muted },
+                );
+                if x.on_hover_text(crate::i18n::tr("End presentation (Esc)"))
+                    .clicked()
+                {
+                    close = true;
+                } else if resp.clicked() {
+                    k = (k + 1).min(slides.len() - 1);
+                }
+            });
         self.slides = if close { None } else { Some((rel, k)) };
     }
 
@@ -268,9 +393,10 @@ impl App {
             *self.snap_shown.borrow_mut() = None;
         }
         if let Some((at, files)) = &*self.snap_list.borrow()
-            && at.elapsed() < Duration::from_secs(1) {
-                return files.clone();
-            }
+            && at.elapsed() < Duration::from_secs(1)
+        {
+            return files.clone();
+        }
         let files = self.core.vault.snapshot_files();
         *self.snap_list.borrow_mut() = Some((Instant::now(), files.clone()));
         files
@@ -300,7 +426,11 @@ impl App {
             Some(drawn) if drawn.0 < frame => self.recovery_seen = Some(drawn),
             _ => {}
         }
-        let seen = self.recovery_seen.clone().filter(|(at, _)| at + 1 == frame).map(|(_, seen)| seen);
+        let seen = self
+            .recovery_seen
+            .clone()
+            .filter(|(at, _)| at + 1 == frame)
+            .map(|(_, seen)| seen);
         ui.horizontal(|ui| {
             ui.label(crate::i18n::tr("Snapshot interval (minutes)"));
             ui.add(egui::DragValue::new(&mut self.core.vault.config.snap_minutes).range(1..=120));
@@ -311,38 +441,67 @@ impl App {
         ui.add_space(8.0);
         let files = self.snapshot_files();
         if files.is_empty() {
-            ui.label(RichText::new(crate::i18n::tr("No snapshots yet. They are taken while you edit notes.")).color(p.muted));
+            ui.label(
+                RichText::new(crate::i18n::tr(
+                    "No snapshots yet. They are taken while you edit notes.",
+                ))
+                .color(p.muted),
+            );
             return;
         }
         let (mut file, mut snap) = self.recovery_sel.clone().unwrap_or_default();
         // the note that is open, else the first one; also when the chosen one is gone
         if !files.iter().any(|f| f.id == file) {
-            let open = self.current().map(|c| snap_key(&c).0).filter(|c| files.iter().any(|f| f.id == *c));
+            let open = self
+                .current()
+                .map(|c| snap_key(&c).0)
+                .filter(|c| files.iter().any(|f| f.id == *c));
             (file, snap) = (open.unwrap_or_else(|| files[0].id.clone()), None);
         }
-        let label = |id: &str| files.iter().find(|f| f.id == id).map(|f| f.label.clone()).unwrap_or_default();
+        let label = |id: &str| {
+            files
+                .iter()
+                .find(|f| f.id == id)
+                .map(|f| f.label.clone())
+                .unwrap_or_default()
+        };
         ui.horizontal(|ui| {
             ui.label(crate::i18n::tr("File"));
-            egui::ComboBox::from_id_salt("recfile").width(300.0).selected_text(label(&file)).show_ui(ui, |ui| {
-                for f in &files {
-                    if ui.selectable_label(f.id == file, &f.label).clicked() {
-                        file = f.id.clone();
-                        snap = None;
+            egui::ComboBox::from_id_salt("recfile")
+                .width(300.0)
+                .selected_text(label(&file))
+                .show_ui(ui, |ui| {
+                    for f in &files {
+                        if ui.selectable_label(f.id == file, &f.label).clicked() {
+                            file = f.id.clone();
+                            snap = None;
+                        }
                     }
-                }
-            });
+                });
         });
-        let Some(entry) = files.iter().find(|f| f.id == file).cloned() else { return };
+        let Some(entry) = files.iter().find(|f| f.id == file).cloned() else {
+            return;
+        };
         // (this page is drawn on every frame: the folder is listed at most once a second, and
         // the snapshot that is shown is read again only when its file has changed)
         let snaps = match &*self.snap_shown.borrow() {
-            Some((of, at, snaps, _)) if *of == file && at.elapsed() < Duration::from_secs(1) => Some(snaps.clone()),
+            Some((of, at, snaps, _)) if *of == file && at.elapsed() < Duration::from_secs(1) => {
+                Some(snaps.clone())
+            }
             _ => None,
         };
         let snaps = snaps.unwrap_or_else(|| {
-            let snaps: Vec<(i64, PathBuf)> = snaps_in(&entry.dirs).into_iter().map(|s| (s.ts, s.path)).collect();
-            let read = self.snap_shown.borrow_mut().take().and_then(|(_, _, _, read)| read);
-            *self.snap_shown.borrow_mut() = Some((file.clone(), Instant::now(), snaps.clone(), read));
+            let snaps: Vec<(i64, PathBuf)> = snaps_in(&entry.dirs)
+                .into_iter()
+                .map(|s| (s.ts, s.path))
+                .collect();
+            let read = self
+                .snap_shown
+                .borrow_mut()
+                .take()
+                .and_then(|(_, _, _, read)| read);
+            *self.snap_shown.borrow_mut() =
+                Some((file.clone(), Instant::now(), snaps.clone(), read));
             snaps
         });
         ui.add_space(6.0);
@@ -466,7 +625,12 @@ impl App {
             let got = ctx.input_mut(|i| {
                 let mut got = None;
                 i.events.retain(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } if got.is_none() => {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if got.is_none() => {
                         got = Some((*key, *modifiers));
                         false
                     }
@@ -476,7 +640,8 @@ impl App {
             });
             if let Some((k, m)) = got {
                 if k != Key::Escape {
-                    self.hotkeys.retain(|(n, hm, hk)| *n != name && !(*hm == m && *hk == k));
+                    self.hotkeys
+                        .retain(|(n, hm, hk)| *n != name && !(*hm == m && *hk == k));
                     self.hotkeys.push((name, m, k));
                 }
                 self.recording = None;
@@ -485,49 +650,78 @@ impl App {
         }
         for (name, m, k) in self.hotkeys.clone() {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)))
-                && let Some(c) = commands().into_iter().find(|c| c.0 == name) {
-                    acts.push(c.2);
-                }
+                && let Some(c) = commands().into_iter().find(|c| c.0 == name)
+            {
+                acts.push(c.2);
+            }
         }
     }
 
     pub(crate) fn hotkeys_ui(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        ui.add(egui::TextEdit::singleline(&mut self.hotkey_filter).hint_text(crate::i18n::tr("Filter commands…")).desired_width(f32::INFINITY));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.hotkey_filter)
+                .hint_text(crate::i18n::tr("Filter commands…"))
+                .desired_width(f32::INFINITY),
+        );
         ui.add_space(6.0);
         let q = self.hotkey_filter.clone();
         // (down to the bottom of the settings, whatever their height is)
-        egui::ScrollArea::vertical().id_salt("hotkeys").max_height(ui.available_height()).show(ui, |ui| {
-            for (name, default, _) in commands() {
-                if md::fuzzy(&q, name).is_none() {
-                    continue;
-                }
-                ui.horizontal(|ui| {
-                    ui.set_height(26.0);
-                    ui.label(RichText::new(name).size(14.0));
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        let custom = self.hotkeys.iter().find(|(n, _, _)| n == name).cloned();
-                        if self.recording.as_deref() == Some(name) {
-                            ui.label(RichText::new(crate::i18n::tr("Press a key combination… (Esc cancels)")).color(p.accent));
-                        } else {
-                            if custom.is_some() && icon_btn(ui, "close", crate::i18n::tr("Remove hotkey"), false, p) {
-                                self.hotkeys.retain(|(n, _, _)| n != name);
+        egui::ScrollArea::vertical()
+            .id_salt("hotkeys")
+            .max_height(ui.available_height())
+            .show(ui, |ui| {
+                for (name, default, _) in commands() {
+                    if md::fuzzy(&q, name).is_none() {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.set_height(26.0);
+                        ui.label(RichText::new(name).size(14.0));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let custom = self.hotkeys.iter().find(|(n, _, _)| n == name).cloned();
+                            if self.recording.as_deref() == Some(name) {
+                                ui.label(
+                                    RichText::new(crate::i18n::tr(
+                                        "Press a key combination… (Esc cancels)",
+                                    ))
+                                    .color(p.accent),
+                                );
+                            } else {
+                                if custom.is_some()
+                                    && icon_btn(
+                                        ui,
+                                        "close",
+                                        crate::i18n::tr("Remove hotkey"),
+                                        false,
+                                        p,
+                                    )
+                                {
+                                    self.hotkeys.retain(|(n, _, _)| n != name);
+                                }
+                                if icon_btn(ui, "plus", crate::i18n::tr("Set hotkey"), false, p) {
+                                    self.recording = Some(name.to_string());
+                                }
+                                let shown = match &custom {
+                                    Some((_, m, k)) => {
+                                        ui.ctx().format_shortcut(&KeyboardShortcut::new(*m, *k))
+                                    }
+                                    None if default.is_empty() => "Blank".into(),
+                                    None => default,
+                                };
+                                egui::Frame::new()
+                                    .fill(p.hover)
+                                    .corner_radius(6.0)
+                                    .inner_margin(egui::Margin::symmetric(8, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(shown).size(12.5).color(
+                                            if custom.is_some() { p.text } else { p.muted },
+                                        ));
+                                    });
                             }
-                            if icon_btn(ui, "plus", crate::i18n::tr("Set hotkey"), false, p) {
-                                self.recording = Some(name.to_string());
-                            }
-                            let shown = match &custom {
-                                Some((_, m, k)) => ui.ctx().format_shortcut(&KeyboardShortcut::new(*m, *k)),
-                                None if default.is_empty() => "Blank".into(),
-                                None => default,
-                            };
-                            egui::Frame::new().fill(p.hover).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
-                                ui.label(RichText::new(shown).size(12.5).color(if custom.is_some() { p.text } else { p.muted }));
-                            });
-                        }
+                        });
                     });
-                });
-            }
-        });
+                }
+            });
     }
 
     // ---------- note composer ----------
@@ -545,7 +739,9 @@ impl App {
         if self.core.vault.note(&rel).is_none() {
             return;
         }
-        let Some(range) = self.selected_range(ctx) else { return };
+        let Some(range) = self.selected_range(ctx) else {
+            return;
+        };
         self.run_cmd(Command::Extract { rel, range });
     }
 
@@ -561,7 +757,11 @@ impl App {
 
     /// The current layout: sidebars and open tabs (`Command::SaveLayout`).
     pub(crate) fn save_workspace(&mut self, name: &str) {
-        self.run_cmd(Command::SaveLayout { name: name.to_string(), left: self.left, right: self.right });
+        self.run_cmd(Command::SaveLayout {
+            name: name.to_string(),
+            left: self.left,
+            right: self.right,
+        });
     }
 
     /// A saved layout (`Core::load_layout`): its tabs, and the sidebars it shows.
@@ -619,7 +819,11 @@ impl App {
                 return;
             }
             LinkVault::Missing(named) => {
-                self.error = Some((crate::i18n::tr("The link leads to a vault that is not available: “{}”.").replace("{}", &named), None));
+                self.error = Some((
+                    crate::i18n::tr("The link leads to a vault that is not available: “{}”.")
+                        .replace("{}", &named),
+                    None,
+                ));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 return;
             }
@@ -646,7 +850,13 @@ impl App {
                     match rel {
                         Some(rel) => self.open(rel, false),
                         None => {
-                            self.error = Some((crate::i18n::tr("The link leads to a file that is not in the vault: “{}”.").replace("{}", exact), None));
+                            self.error = Some((
+                                crate::i18n::tr(
+                                    "The link leads to a file that is not in the vault: “{}”.",
+                                )
+                                .replace("{}", exact),
+                                None,
+                            ));
                             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                         }
                     }
@@ -656,11 +866,18 @@ impl App {
                 }
             }
             "new" => {
-                let name = params.get("name").or(file.as_ref()).cloned().unwrap_or_else(|| "Untitled".into());
+                let name = params
+                    .get("name")
+                    .or(file.as_ref())
+                    .cloned()
+                    .unwrap_or_else(|| "Untitled".into());
                 let content = params.get("content").map_or("", |c| c.as_str());
                 self.run(|v, d| v.new_named(&name, content, d));
             }
-            "search" => self.apply(Act::Search(params.get("query").cloned().unwrap_or_default()), ctx),
+            "search" => self.apply(
+                Act::Search(params.get("query").cloned().unwrap_or_default()),
+                ctx,
+            ),
             "daily" => self.apply(Act::Daily, ctx),
             _ => {}
         }
@@ -670,25 +887,37 @@ impl App {
     /// The question which vault a link means, where several known vaults have the name it
     /// gives. Until one is picked the link does nothing; "Cancel" drops it.
     pub(crate) fn link_choice_ui(&mut self, ctx: &egui::Context, p: &Pal) {
-        let Some((uri, dirs)) = self.link_choices.first().cloned() else { return };
+        let Some((uri, dirs)) = self.link_choices.first().cloned() else {
+            return;
+        };
         let mut picked = None;
-        egui::Area::new(Id::unique("linkchoice")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.accent)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
-                ui.set_max_width(520.0);
-                ui.label(crate::i18n::tr("Several vaults have the name this link gives. Which one is meant?"));
-                ui.label(RichText::new(&uri).size(12.5).color(p.muted));
-                ui.add_space(6.0);
-                for d in &dirs {
-                    if ui.button(d.display().to_string()).clicked() {
-                        picked = Some(Some(d.clone()));
-                    }
-                }
-                ui.add_space(6.0);
-                if ui.button(crate::i18n::tr("Cancel")).clicked() {
-                    picked = Some(None);
-                }
+        egui::Area::new(Id::unique("linkchoice"))
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.side)
+                    .stroke(Stroke::new(1.0, p.accent))
+                    .corner_radius(8.0)
+                    .inner_margin(12.0)
+                    .show(ui, |ui| {
+                        ui.set_max_width(520.0);
+                        ui.label(crate::i18n::tr(
+                            "Several vaults have the name this link gives. Which one is meant?",
+                        ));
+                        ui.label(RichText::new(&uri).size(12.5).color(p.muted));
+                        ui.add_space(6.0);
+                        for d in &dirs {
+                            if ui.button(d.display().to_string()).clicked() {
+                                picked = Some(Some(d.clone()));
+                            }
+                        }
+                        ui.add_space(6.0);
+                        if ui.button(crate::i18n::tr("Cancel")).clicked() {
+                            picked = Some(None);
+                        }
+                    });
             });
-        });
         if let Some(dir) = picked {
             self.link_choices.remove(0);
             if let Some(dir) = dir {
@@ -703,8 +932,15 @@ mod tests {
     use super::*;
     #[test]
     fn slides_and_keys() {
-        assert_eq!(slides_of("---\na: 1\n---\n# One\n---\n# Two\n```\n---\n```").len(), 2);
-        let h = vec![("Open graph view".to_string(), Modifiers::COMMAND | Modifiers::SHIFT, Key::G)];
+        assert_eq!(
+            slides_of("---\na: 1\n---\n# One\n---\n# Two\n```\n---\n```").len(),
+            2
+        );
+        let h = vec![(
+            "Open graph view".to_string(),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Key::G,
+        )];
         let back = hotkeys_from_text(&hotkeys_to_text(&h));
         assert_eq!(back.len(), 1);
         assert!(back[0].1 == h[0].1 && back[0].2 == Key::G);
@@ -720,7 +956,10 @@ mod tests {
         let ctx = egui::Context::default();
         app.handle_uri("notesvault://open?file=Sub%2FB", &ctx);
         assert_eq!(app.current(), Some(PathBuf::from("Sub/B.md")));
-        assert!(app.uri_for(Path::new("Sub/B.md")).ends_with("&file=Sub/B&exact=Sub/B.md"));
+        assert!(
+            app.uri_for(Path::new("Sub/B.md"))
+                .ends_with("&file=Sub/B&exact=Sub/B.md")
+        );
         app.move_path(PathBuf::from("Sub/B.md"), PathBuf::new());
         assert!(dir.join("B.md").is_file());
         assert_eq!(fs::read_to_string(dir.join("A.md")).unwrap(), "see [[B]]");
@@ -732,7 +971,8 @@ mod tests {
     /// vault and says so; one that names the open vault, or a folder that exists, still works.
     #[test]
     fn uri_for_another_vault_never_runs_in_the_open_one() {
-        let base = std::env::temp_dir().join(format!("notesvault-uri-vault-test-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("notesvault-uri-vault-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let (dir, other) = (base.join("Mine"), base.join("Other"));
         fs::create_dir_all(&dir).unwrap();
@@ -759,7 +999,10 @@ mod tests {
             assert!(app.error.is_some(), "{uri} must be explained");
             assert_eq!(app.core.vault.root.as_ref(), Some(&dir), "{uri}");
             assert_eq!(app.current(), Some(PathBuf::from("A.md")), "{uri}");
-            assert!(!dir.join("Made.md").exists() && !dir.join("X.md").exists(), "{uri}");
+            assert!(
+                !dir.join("Made.md").exists() && !dir.join("X.md").exists(),
+                "{uri}"
+            );
         }
         // a known vault whose folder is gone is not opened either
         app.core.vaults.push(base.join("Unplugged"));
@@ -770,15 +1013,43 @@ mod tests {
         app.error = None;
         // the open vault by its name, as `uri_for` writes it, though it is in no list
         app.handle_uri(&app.uri_for(Path::new("B.md")), &ctx);
-        assert_eq!((app.current(), app.error.is_none()), (Some(PathBuf::from("B.md")), true));
+        assert_eq!(
+            (app.current(), app.error.is_none()),
+            (Some(PathBuf::from("B.md")), true)
+        );
         // a path in a folder that exists opens that folder as the vault
-        app.handle_uri(&format!("notesvault://open?path={}", sys::pct_encode(&other.join("O.md").to_string_lossy())), &ctx);
-        assert_eq!((app.core.vault.root.as_ref(), app.current()), (Some(&other), Some(PathBuf::from("O.md"))));
+        app.handle_uri(
+            &format!(
+                "notesvault://open?path={}",
+                sys::pct_encode(&other.join("O.md").to_string_lossy())
+            ),
+            &ctx,
+        );
+        assert_eq!(
+            (app.core.vault.root.as_ref(), app.current()),
+            (Some(&other), Some(PathBuf::from("O.md")))
+        );
         // and back by a path inside a known vault, and by its name
-        app.handle_uri(&format!("notesvault://open?path={}", sys::pct_encode(&dir.join("B.md").to_string_lossy())), &ctx);
-        assert_eq!((app.core.vault.root.as_ref(), app.current()), (Some(&dir), Some(PathBuf::from("B.md"))));
+        app.handle_uri(
+            &format!(
+                "notesvault://open?path={}",
+                sys::pct_encode(&dir.join("B.md").to_string_lossy())
+            ),
+            &ctx,
+        );
+        assert_eq!(
+            (app.core.vault.root.as_ref(), app.current()),
+            (Some(&dir), Some(PathBuf::from("B.md")))
+        );
         app.handle_uri("notesvault://open?vault=other&file=O", &ctx);
-        assert_eq!((app.core.vault.root.as_ref(), app.current(), app.error.is_none()), (Some(&other), Some(PathBuf::from("O.md")), true));
+        assert_eq!(
+            (
+                app.core.vault.root.as_ref(),
+                app.current(),
+                app.error.is_none()
+            ),
+            (Some(&other), Some(PathBuf::from("O.md")), true)
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -792,20 +1063,36 @@ mod tests {
         fs::create_dir_all(dir.join("Other")).unwrap();
         fs::write(dir.join("Projects/Plan.md"), "plan").unwrap();
         fs::write(dir.join("Other/Plan.md"), "other").unwrap();
-        fs::write(dir.join("A.md"), "[[Projects/Plan]] [[Projects/Plan#Goals|the plan]] ![[Other/Plan]] [[Plan]]").unwrap();
+        fs::write(
+            dir.join("A.md"),
+            "[[Projects/Plan]] [[Projects/Plan#Goals|the plan]] ![[Other/Plan]] [[Plan]]",
+        )
+        .unwrap();
         let mut app = App::new();
         app.open_vault(dir.clone());
         *app.core.vault.watch_mut() = None;
         let a = |dir: &Path| fs::read_to_string(dir.join("A.md")).unwrap();
         // "[[Plan]]" meant Other/Plan, the first of that name; Archive/Plan would come before it
         app.relocate(Path::new("Projects"), Path::new("Archive"));
-        assert_eq!(a(&dir), "[[Archive/Plan]] [[Archive/Plan#Goals|the plan]] ![[Other/Plan]] [[Other/Plan]]");
+        assert_eq!(
+            a(&dir),
+            "[[Archive/Plan]] [[Archive/Plan#Goals|the plan]] ![[Other/Plan]] [[Other/Plan]]"
+        );
         app.rename(PathBuf::from("Archive/Plan.md"), "Roadmap".into());
-        assert_eq!(a(&dir), "[[Archive/Roadmap]] [[Archive/Roadmap#Goals|the plan]] ![[Other/Plan]] [[Other/Plan]]");
+        assert_eq!(
+            a(&dir),
+            "[[Archive/Roadmap]] [[Archive/Roadmap#Goals|the plan]] ![[Other/Plan]] [[Other/Plan]]"
+        );
         app.rename(PathBuf::from("Other/Plan.md"), "Roadmap".into());
-        assert_eq!(a(&dir), "[[Archive/Roadmap]] [[Archive/Roadmap#Goals|the plan]] ![[Other/Roadmap]] [[Other/Roadmap]]");
+        assert_eq!(
+            a(&dir),
+            "[[Archive/Roadmap]] [[Archive/Roadmap#Goals|the plan]] ![[Other/Roadmap]] [[Other/Roadmap]]"
+        );
         for l in ["Archive/Roadmap", "Other/Roadmap"] {
-            assert_eq!(app.core.vault.resolve(l), Some(PathBuf::from(format!("{l}.md"))));
+            assert_eq!(
+                app.core.vault.resolve(l),
+                Some(PathBuf::from(format!("{l}.md")))
+            );
         }
         let _ = fs::remove_dir_all(dir);
     }
@@ -822,21 +1109,40 @@ mod tests {
         for f in ["A/photo.png", "B/photo.png", "A/doc.pdf"] {
             fs::write(dir.join(f), f).unwrap();
         }
-        fs::write(dir.join("N.md"), "![[photo.png]] ![[doc.pdf|the doc]] ![[B/photo.png]]").unwrap();
+        fs::write(
+            dir.join("N.md"),
+            "![[photo.png]] ![[doc.pdf|the doc]] ![[B/photo.png]]",
+        )
+        .unwrap();
         let mut app = App::new();
         app.open_vault(dir.clone());
         *app.core.vault.watch_mut() = None;
         let n = |dir: &Path| fs::read_to_string(dir.join("N.md")).unwrap();
-        assert_eq!(app.core.vault.resolve("photo.png"), Some(PathBuf::from("A/photo.png")));
+        assert_eq!(
+            app.core.vault.resolve("photo.png"),
+            Some(PathBuf::from("A/photo.png"))
+        );
         app.move_path(PathBuf::from("A/photo.png"), PathBuf::from("Z"));
         app.move_path(PathBuf::from("A/doc.pdf"), PathBuf::from("Z"));
-        assert_eq!(n(&dir), "![[Z/photo.png]] ![[doc.pdf|the doc]] ![[B/photo.png]]");
-        assert_eq!(app.core.vault.resolve("Z/photo.png"), Some(PathBuf::from("Z/photo.png")));
-        assert_eq!(app.core.vault.resolve("doc.pdf"), Some(PathBuf::from("Z/doc.pdf")));
+        assert_eq!(
+            n(&dir),
+            "![[Z/photo.png]] ![[doc.pdf|the doc]] ![[B/photo.png]]"
+        );
+        assert_eq!(
+            app.core.vault.resolve("Z/photo.png"),
+            Some(PathBuf::from("Z/photo.png"))
+        );
+        assert_eq!(
+            app.core.vault.resolve("doc.pdf"),
+            Some(PathBuf::from("Z/doc.pdf"))
+        );
         // the other way round: a bare embed of a file that stays, when a moved one would take its name
         fs::write(dir.join("N.md"), "![[photo.png]]").unwrap();
         app.rescan();
-        assert_eq!(app.core.vault.resolve("photo.png"), Some(PathBuf::from("B/photo.png")));
+        assert_eq!(
+            app.core.vault.resolve("photo.png"),
+            Some(PathBuf::from("B/photo.png"))
+        );
         app.move_path(PathBuf::from("Z/photo.png"), PathBuf::from("A"));
         assert_eq!(n(&dir), "![[B/photo.png]]");
         let _ = fs::remove_dir_all(dir);
@@ -932,10 +1238,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nv-alias-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("Projects")).unwrap();
-        fs::write(dir.join("Projects/Plan.md"), "---\naliases: [Roadmap, Big Plan]\n---\nplan").unwrap();
+        fs::write(
+            dir.join("Projects/Plan.md"),
+            "---\naliases: [Roadmap, Big Plan]\n---\nplan",
+        )
+        .unwrap();
         fs::write(dir.join("Other.md"), "other").unwrap();
         fs::write(dir.join("Third.md"), "third").unwrap();
-        fs::write(dir.join("A.md"), "[[Roadmap]] [[Roadmap#Goals|the plan]] [[Big Plan]] [[Other]]").unwrap();
+        fs::write(
+            dir.join("A.md"),
+            "[[Roadmap]] [[Roadmap#Goals|the plan]] [[Big Plan]] [[Other]]",
+        )
+        .unwrap();
         let mut app = App::new();
         app.open_vault(dir.clone());
         *app.core.vault.watch_mut() = None;
@@ -946,23 +1260,42 @@ mod tests {
         app.rename(PathBuf::from("Third.md"), "Fourth".into());
         app.rename(PathBuf::from("Projects/Plan.md"), "Plan 2".into());
         app.rename(PathBuf::from("Projects/Plan 2.md"), "Plan".into());
-        assert_eq!(a(&dir), "[[Roadmap]] [[Roadmap#Goals|the plan]] [[Big Plan]] [[Other]]");
+        assert_eq!(
+            a(&dir),
+            "[[Roadmap]] [[Roadmap#Goals|the plan]] [[Big Plan]] [[Other]]"
+        );
         // another note takes the name
         app.rename(PathBuf::from("Other.md"), "Roadmap".into());
-        assert_eq!(a(&dir), "[[Projects/Plan]] [[Projects/Plan#Goals|the plan]] [[Big Plan]] [[Roadmap]]");
+        assert_eq!(
+            a(&dir),
+            "[[Projects/Plan]] [[Projects/Plan#Goals|the plan]] [[Big Plan]] [[Roadmap]]"
+        );
         assert_eq!(app.core.vault.resolve("Projects/Plan"), plan);
         assert_eq!(app.core.vault.resolve("Big Plan"), plan);
-        assert_eq!(app.core.vault.resolve("Roadmap"), Some(PathBuf::from("Roadmap.md")));
+        assert_eq!(
+            app.core.vault.resolve("Roadmap"),
+            Some(PathBuf::from("Roadmap.md"))
+        );
         // two notes with one alias: the first in the list has it, and a move changes who is first
-        for (f, text) in [("A/One.md", "---\naliases: Shared\n---\n"), ("B/Two.md", "---\naliases: Shared\n---\n"), ("A.md", "[[Shared]] [[Roadmap]]")] {
+        for (f, text) in [
+            ("A/One.md", "---\naliases: Shared\n---\n"),
+            ("B/Two.md", "---\naliases: Shared\n---\n"),
+            ("A.md", "[[Shared]] [[Roadmap]]"),
+        ] {
             fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             fs::write(dir.join(f), text).unwrap();
         }
         app.rescan();
-        assert_eq!(app.core.vault.resolve("Shared"), Some(PathBuf::from("A/One.md")));
+        assert_eq!(
+            app.core.vault.resolve("Shared"),
+            Some(PathBuf::from("A/One.md"))
+        );
         app.relocate(Path::new("A"), Path::new("Z"));
         assert_eq!(a(&dir), "[[Z/One]] [[Roadmap]]");
-        assert_eq!(app.core.vault.resolve("Shared"), Some(PathBuf::from("B/Two.md")));
+        assert_eq!(
+            app.core.vault.resolve("Shared"),
+            Some(PathBuf::from("B/Two.md"))
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -990,13 +1323,26 @@ mod tests {
         let ctx = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let mut run = |app: &mut App, events: Vec<egui::Event>, close: bool| {
-            let mut input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), events, ..Default::default() };
+            let mut input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                events,
+                ..Default::default()
+            };
             if close {
-                input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+                input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .events
+                    .push(egui::ViewportEvent::Close);
             }
             let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
             out.textures_delta.clear();
-            out.viewport_output.values().flat_map(|v| v.commands.clone()).collect::<Vec<_>>()
+            out.viewport_output
+                .values()
+                .flat_map(|v| v.commands.clone())
+                .collect::<Vec<_>>()
         };
         let cmds = run(&mut app, vec![], true);
         assert!(cmds.contains(&egui::ViewportCommand::CancelClose));
@@ -1007,21 +1353,32 @@ mod tests {
         let quit = area("quit").expect("the question is not shown");
 
         // both choices can be used: click along the row of buttons, from the left
-        type Run<'a> = dyn FnMut(&mut App, Vec<egui::Event>, bool) -> Vec<egui::ViewportCommand> + 'a;
+        type Run<'a> =
+            dyn FnMut(&mut App, Vec<egui::Event>, bool) -> Vec<egui::ViewportCommand> + 'a;
         let click = |app: &mut App, run: &mut Run, pos: Pos2| {
-            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
             run(app, vec![egui::Event::PointerMoved(pos)], false);
             run(app, vec![button(true)], false);
             run(app, vec![button(false)], false)
         };
-        let row: Vec<Pos2> = (0..40).map(|i| Pos2::new(quit.left() + 8.0 + i as f32 * 8.0, quit.bottom() - 20.0)).collect();
+        let row: Vec<Pos2> = (0..40)
+            .map(|i| Pos2::new(quit.left() + 8.0 + i as f32 * 8.0, quit.bottom() - 20.0))
+            .collect();
         for pos in &row {
             click(&mut app, &mut run, *pos);
             if !app.quit_ask {
                 break;
             }
         }
-        assert!(!app.quit_ask && !app.quit_anyway, "“Stay” cannot be clicked");
+        assert!(
+            !app.quit_ask && !app.quit_anyway,
+            "“Stay” cannot be clicked"
+        );
         assert_eq!(app.core.vault.note(rel).unwrap().text, "typed");
         run(&mut app, vec![], true);
         run(&mut app, vec![], false);
@@ -1032,7 +1389,10 @@ mod tests {
                 break;
             }
         }
-        assert!(app.quit_anyway && closing, "“Quit anyway” cannot be clicked");
+        assert!(
+            app.quit_anyway && closing,
+            "“Quit anyway” cannot be clicked"
+        );
         let _ = fs::remove_dir_all(app.core.vault.recovery_dir().unwrap());
         let _ = fs::remove_dir_all(dir);
     }
@@ -1057,20 +1417,40 @@ mod tests {
         let ctx = egui::Context::default();
         let mut frame = eframe::Frame::_new_kittest();
         let mut run = |app: &mut App, close: bool| {
-            let mut input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), ..Default::default() };
+            let mut input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                ..Default::default()
+            };
             if close {
-                input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+                input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .events
+                    .push(egui::ViewportEvent::Close);
             }
             let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
             out.textures_delta.clear();
-            out.viewport_output.values().flat_map(|v| v.commands.clone()).collect::<Vec<_>>()
+            out.viewport_output
+                .values()
+                .flat_map(|v| v.commands.clone())
+                .collect::<Vec<_>>()
         };
         for _ in 0..2 {
             assert!(run(&mut app, true).contains(&egui::ViewportCommand::CancelClose));
             assert!(app.quit_ask && app.at_stake().settings && !app.quit_anyway);
-            assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.")), "{:?}", app.shown_error());
+            assert!(
+                app.shown_error()
+                    .is_some_and(|e| e.starts_with("The settings could not be saved.")),
+                "{:?}",
+                app.shown_error()
+            );
             run(&mut app, false);
-            assert!(ctx.memory(|m| m.area_rect(Id::unique("quit"))).is_some(), "the question is not shown");
+            assert!(
+                ctx.memory(|m| m.area_rect(Id::unique("quit"))).is_some(),
+                "the question is not shown"
+            );
             // the edit is saved all the same
             assert_eq!(fs::read_to_string(vault.join("N.md")).unwrap(), "typed");
             assert!(!data.join("settings.json").exists());
@@ -1083,7 +1463,11 @@ mod tests {
         fs::remove_dir(data.join("settings.json.lock")).unwrap();
         assert!(!run(&mut app, true).contains(&egui::ViewportCommand::CancelClose));
         assert!(!app.quit_ask && !app.at_stake().settings);
-        assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("N.md"));
+        assert!(
+            fs::read_to_string(data.join("settings.json"))
+                .unwrap()
+                .contains("N.md")
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

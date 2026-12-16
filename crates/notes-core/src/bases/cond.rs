@@ -25,7 +25,13 @@ pub const OPS: [(&str, bool); 14] = [
 /// everything else becomes a quoted string.
 fn lit(v: &str) -> String {
     let t = v.trim();
-    if t.parse::<f64>().is_ok() || t == "true" || t == "false" || t == "null" || (t.contains('(') && t.ends_with(')')) || (t.starts_with('"') && t.ends_with('"') && t.len() > 1) {
+    if t.parse::<f64>().is_ok()
+        || t == "true"
+        || t == "false"
+        || t == "null"
+        || (t.contains('(') && t.ends_with(')'))
+        || (t.starts_with('"') && t.ends_with('"') && t.len() > 1)
+    {
         t.to_string()
     } else {
         format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
@@ -34,7 +40,11 @@ fn lit(v: &str) -> String {
 
 fn unlit(v: &str) -> String {
     let t = v.trim();
-    match t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).or_else(|| t.strip_prefix('\'').and_then(|x| x.strip_suffix('\''))) {
+    match t
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .or_else(|| t.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+    {
         Some(x) => x.replace("\\\"", "\"").replace("\\\\", "\\"),
         None => t.to_string(),
     }
@@ -64,7 +74,9 @@ pub fn compose(prop: &str, op: &str, val: &str) -> String {
 }
 
 fn is_ident(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-')
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-')
 }
 
 /// Read a condition back as (property, operator, value); None when it is a free formula.
@@ -79,13 +91,26 @@ pub fn split(e: &str) -> Option<(String, String, String)> {
         Some(b) => (true, b),
         None => (false, e),
     };
-    if let Some(arg) = body.strip_prefix("file.hasTag(").and_then(|x| x.strip_suffix(')')).filter(|_| !neg) {
+    if let Some(arg) = body
+        .strip_prefix("file.hasTag(")
+        .and_then(|x| x.strip_suffix(')'))
+        .filter(|_| !neg)
+    {
         return Some(("file.tags".into(), "has tag".into(), unlit(arg)));
     }
-    if let Some(arg) = body.strip_prefix("file.inFolder(").and_then(|x| x.strip_suffix(')')).filter(|_| !neg) {
+    if let Some(arg) = body
+        .strip_prefix("file.inFolder(")
+        .and_then(|x| x.strip_suffix(')'))
+        .filter(|_| !neg)
+    {
         return Some(("file.folder".into(), "is in folder".into(), unlit(arg)));
     }
-    for (m, pos, negop) in [("contains", "contains", "does not contain"), ("isEmpty", "is empty", "is not empty"), ("startsWith", "starts with", ""), ("endsWith", "ends with", "")] {
+    for (m, pos, negop) in [
+        ("contains", "contains", "does not contain"),
+        ("isEmpty", "is empty", "is not empty"),
+        ("startsWith", "starts with", ""),
+        ("endsWith", "ends with", ""),
+    ] {
         if let Some((p, arg)) = call(body, m).filter(|(p, _)| is_ident(p)) {
             let op = if neg { negop } else { pos };
             if op.is_empty() {
@@ -97,7 +122,14 @@ pub fn split(e: &str) -> Option<(String, String, String)> {
     if neg {
         return None;
     }
-    for (sym, op) in [(" == ", "is"), (" != ", "is not"), (" >= ", "≥"), (" <= ", "≤"), (" > ", ">"), (" < ", "<")] {
+    for (sym, op) in [
+        (" == ", "is"),
+        (" != ", "is not"),
+        (" >= ", "≥"),
+        (" <= ", "≤"),
+        (" > ", ">"),
+        (" < ", "<"),
+    ] {
         if let Some((l, r)) = e.split_once(sym) {
             let l = l.trim();
             if is_ident(l) && !r.contains(" && ") && !r.contains(" || ") {
@@ -152,7 +184,9 @@ pub fn leaf(src: String) -> Filter {
 /// alone, or no filter.
 pub fn editable(current: &Option<Filter>) -> Filter {
     match current {
-        Some(Filter::Expr(..) | Filter::Bad(_)) | None => Filter::And(current.iter().cloned().collect()),
+        Some(Filter::Expr(..) | Filter::Bad(_)) | None => {
+            Filter::And(current.iter().cloned().collect())
+        }
         Some(f) => f.clone(),
     }
 }
@@ -184,22 +218,59 @@ mod tests {
 
     #[test]
     fn conditions_round_trip() {
-        for (p, o, v) in [("status", "is", "done"), ("pages", ">", "300"), ("author", "contains", "Le Guin"), ("file.tags", "has tag", "book"), ("file.folder", "is in folder", "Books"), ("rating", "is not empty", "")] {
+        for (p, o, v) in [
+            ("status", "is", "done"),
+            ("pages", ">", "300"),
+            ("author", "contains", "Le Guin"),
+            ("file.tags", "has tag", "book"),
+            ("file.folder", "is in folder", "Books"),
+            ("rating", "is not empty", ""),
+        ] {
             let e = compose(p, o, v);
             assert!(expr::parse(&e).is_ok(), "{e}");
-            assert_eq!(split(&e), Some((p.to_string(), o.to_string(), v.to_string())), "{e}");
+            assert_eq!(
+                split(&e),
+                Some((p.to_string(), o.to_string(), v.to_string())),
+                "{e}"
+            );
         }
         // every operator makes a formula that reads, and all but the two about the file itself read back
         for (op, _) in OPS {
             let e = compose("note.n", op, "a \"b\"");
             assert!(expr::parse(&e).is_ok(), "{e}");
             let back = split(&e).unwrap_or_else(|| panic!("{e}"));
-            assert_eq!((back.1.as_str(), back.2.as_str()), (op, if OPS.iter().any(|o| o.0 == op && o.1) { "a \"b\"" } else { "" }), "{e}");
+            assert_eq!(
+                (back.1.as_str(), back.2.as_str()),
+                (
+                    op,
+                    if OPS.iter().any(|o| o.0 == op && o.1) {
+                        "a \"b\""
+                    } else {
+                        ""
+                    }
+                ),
+                "{e}"
+            );
         }
         assert_eq!(split("price / pages > 2 && x"), None);
-        assert_eq!(split("!name.startsWith(\"a\")"), None, "a formula the form has no operator for");
-        assert_eq!(compose("note.status", "is", "to read"), "status == \"to read\"");
-        assert_eq!([compose("n", "is", "7"), compose("n", "is", "true"), compose("d", "<", "today()"), compose("n", "is", "\"7\"")], ["n == 7", "n == true", "d < today()", "n == \"7\""]);
+        assert_eq!(
+            split("!name.startsWith(\"a\")"),
+            None,
+            "a formula the form has no operator for"
+        );
+        assert_eq!(
+            compose("note.status", "is", "to read"),
+            "status == \"to read\""
+        );
+        assert_eq!(
+            [
+                compose("n", "is", "7"),
+                compose("n", "is", "true"),
+                compose("d", "<", "today()"),
+                compose("n", "is", "\"7\"")
+            ],
+            ["n == 7", "n == true", "d < today()", "n == \"7\""]
+        );
     }
 
     /// A filter goes through the form and comes back as it was; what the form adds and
@@ -207,25 +278,45 @@ mod tests {
     #[test]
     fn a_filter_is_edited_as_groups_and_written_without_what_is_empty() {
         let read = |y: &str| Filter::from_yaml(&YamlLoader::load_from_str(y).unwrap()[0]);
-        for y in ["and:\n  - a == 1\n  - or:\n    - b > 2\n    - not:\n      - c.isEmpty()\n", "not:\n  - a == 1\n", "or:\n  - a == 1\n  - nonsense: 1\n"] {
+        for y in [
+            "and:\n  - a == 1\n  - or:\n    - b > 2\n    - not:\n      - c.isEmpty()\n",
+            "not:\n  - a == 1\n",
+            "or:\n  - a == 1\n  - nonsense: 1\n",
+        ] {
             let f = read(y);
-            assert_eq!(prune(&editable(&Some(f.clone()))).map(|f| f.to_yaml()), Some(f.to_yaml()), "{y}");
+            assert_eq!(
+                prune(&editable(&Some(f.clone()))).map(|f| f.to_yaml()),
+                Some(f.to_yaml()),
+                "{y}"
+            );
         }
         // one condition alone, and no filter, are a group to the form
         let mut one = editable(&Some(read("a == 1")));
         assert_eq!((conj(&one), children(&mut one).len()), ("all", 1));
         let mut none = editable(&None);
-        assert_eq!((children(&mut none).len(), prune(&none).is_none()), (0, true));
+        assert_eq!(
+            (children(&mut none).len(), prune(&none).is_none()),
+            (0, true)
+        );
         children(&mut none).extend([leaf(String::new()), Filter::Or(vec![leaf("  ".into())])]);
         assert!(prune(&none).is_none(), "only what is empty: no filter");
         children(&mut none).push(leaf(compose("status", "is", "done")));
         set_conj(&mut none, "none");
-        assert_eq!((conj(&none), prune(&none).map(|f| f.to_yaml())), ("none", Some(read("not:\n  - status == \"done\"\n").to_yaml())));
+        assert_eq!(
+            (conj(&none), prune(&none).map(|f| f.to_yaml())),
+            (
+                "none",
+                Some(read("not:\n  - status == \"done\"\n").to_yaml())
+            )
+        );
         set_conj(&mut none, "any");
         assert_eq!((conj(&none), children(&mut none).len()), ("any", 3));
         // a condition made a group holds what it was
         let mut c = leaf("a == 1".into());
         children(&mut c).push(leaf("b == 2".into()));
-        assert_eq!(c.to_yaml(), read("and:\n  - a == 1\n  - b == 2\n").to_yaml());
+        assert_eq!(
+            c.to_yaml(),
+            read("and:\n  - a == 1\n  - b == 2\n").to_yaml()
+        );
     }
 }

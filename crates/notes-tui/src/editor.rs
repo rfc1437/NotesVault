@@ -83,7 +83,15 @@ fn state_of(text: &str, clip: &Clip) -> EditorState {
 
 impl Ed {
     pub fn new(rel: PathBuf, text: &str, rev: u64, clip: &Clip) -> Ed {
-        Ed { rel, state: RefCell::new(state_of(text, clip)), keys: EditorEventHandler::vim_mode(), on: false, rev, dismissed: None, pick: 0 }
+        Ed {
+            rel,
+            state: RefCell::new(state_of(text, clip)),
+            keys: EditorEventHandler::vim_mode(),
+            on: false,
+            rev,
+            dismissed: None,
+            pick: 0,
+        }
     }
 
     /// The buffer holds `text`, whatever its line ends (`same`).
@@ -164,7 +172,11 @@ fn put(st: &mut EditorState, text: &str, ci: usize) {
 /// The text as edtui holds it: a row per line, split at `\n` alone (a `\r` stays in its row,
 /// so the text comes back byte for byte); an empty text is one empty row.
 pub fn lines_of(text: &str) -> Lines {
-    Lines::new(text.split('\n').map(|l| l.chars().collect()).collect::<Vec<Vec<char>>>())
+    Lines::new(
+        text.split('\n')
+            .map(|l| l.chars().collect())
+            .collect::<Vec<Vec<char>>>(),
+    )
 }
 
 /// The text of the buffer.
@@ -306,9 +318,15 @@ pub fn base64(b: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
     for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for k in 0..4 {
-            s.push(if k <= c.len() { A[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+            s.push(if k <= c.len() {
+                A[(n >> (18 - 6 * k) & 63) as usize] as char
+            } else {
+                '='
+            });
         }
     }
     s

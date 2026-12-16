@@ -48,10 +48,17 @@ impl Docs for OpenDocs {
         self.canvases.get(rel).is_some_and(|c| c.dirty)
     }
     fn paths(&self) -> Vec<PathBuf> {
-        self.canvases.keys().chain(self.scripts.paths()).cloned().collect()
+        self.canvases
+            .keys()
+            .chain(self.scripts.paths())
+            .cloned()
+            .collect()
     }
     fn hand_over(&mut self) -> Vec<PathBuf> {
-        self.canvases.iter_mut().filter_map(|(rel, c)| std::mem::take(&mut c.dirty).then(|| rel.clone())).collect()
+        self.canvases
+            .iter_mut()
+            .filter_map(|(rel, c)| std::mem::take(&mut c.dirty).then(|| rel.clone()))
+            .collect()
     }
     fn reload(&mut self, rel: &Path, text: &str) {
         if let Some(c) = self.canvases.get_mut(rel) {
@@ -94,11 +101,13 @@ impl Docs for OpenDocs {
         cards
     }
     fn hold(&mut self, rel: &Path, doc: Doc) {
-        self.canvases.insert(rel.to_path_buf(), Held { doc, dirty: true });
+        self.canvases
+            .insert(rel.to_path_buf(), Held { doc, dirty: true });
         self.changes += 1;
     }
     fn show_canvas(&mut self, rel: &Path, doc: Doc) {
-        self.canvases.insert(rel.to_path_buf(), Held { doc, dirty: false });
+        self.canvases
+            .insert(rel.to_path_buf(), Held { doc, dirty: false });
         self.changes += 1;
     }
     fn show_script(&mut self, rel: &Path, text: &str) {

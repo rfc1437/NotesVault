@@ -25,10 +25,10 @@ use notes_core::app::Core;
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
 use notes_script::{Gate, Scripts, Verdict};
-use std::path::Path;
 use rig_core::completion::Message;
 use serde_json::{Map, Value};
 use std::any::Any;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -131,11 +131,21 @@ impl Asking {
     /// every character written out that would not be seen (`visible_text`: line breaks
     /// and tabs stay).
     fn of(kinds: Vec<Change>, what: String, detail: String, most: Answer) -> Asking {
-        Asking { kinds, what: notes_core::i18n::visible(&what), detail: notes_core::i18n::visible_text(&detail), most }
+        Asking {
+            kinds,
+            what: notes_core::i18n::visible(&what),
+            detail: notes_core::i18n::visible_text(&detail),
+            most,
+        }
     }
 
     /// The answers there are, from the least to the most lasting.
-    pub const ANSWERS: [Answer; 4] = [Answer::Reject, Answer::Allow, Answer::AllowSession, Answer::AllowAlways];
+    pub const ANSWERS: [Answer; 4] = [
+        Answer::Reject,
+        Answer::Allow,
+        Answer::AllowSession,
+        Answer::AllowAlways,
+    ];
 
     /// Whether `answer` is one the user is offered for this.
     pub fn offers(&self, answer: Answer) -> bool {
@@ -209,7 +219,11 @@ impl Session {
             self.history.push(Message::assistant(seen));
         }
         for item in &mut self.items {
-            if let Item::Tool(ToolUse { result: result @ None, .. }) = item {
+            if let Item::Tool(ToolUse {
+                result: result @ None,
+                ..
+            }) = item
+            {
                 *result = Some(Err(tr("Not done: the turn ended first.").to_string()));
             }
         }
@@ -220,7 +234,12 @@ impl Session {
 
     /// The tool that waits for its answer has it.
     fn answered(&mut self, given: Result<String, String>) {
-        if let Some(Item::Tool(tool)) = self.items.iter_mut().rev().find(|i| matches!(i, Item::Tool(ToolUse { result: None, .. }))) {
+        if let Some(Item::Tool(tool)) = self
+            .items
+            .iter_mut()
+            .rev()
+            .find(|i| matches!(i, Item::Tool(ToolUse { result: None, .. })))
+        {
             tool.result = Some(given);
         }
         (self.asking, self.input) = (None, None);
@@ -281,10 +300,12 @@ impl<T: Send + 'static> Asked<T> {
         let http = http::Ureq::new();
         let worker = http.clone();
         // (a thread that could not be started leaves the sender dropped: `taken` tells)
-        let _ = std::thread::Builder::new().name("notes-agent-ask".into()).spawn(move || {
-            let _ = tx.send(futures::executor::block_on(work(worker)));
-            wake();
-        });
+        let _ = std::thread::Builder::new()
+            .name("notes-agent-ask".into())
+            .spawn(move || {
+                let _ = tx.send(futures::executor::block_on(work(worker)));
+                wake();
+            });
         Asked { rx, http }
     }
 
@@ -360,7 +381,11 @@ enum Pending {
     Python { key: PathBuf, code: String },
     /// git's word on whether this edit's file is one a tool may settle, where a merge
     /// goes on (`notes_core::git::Query::Settleable`), under this ticket
-    EditCheck { edit: tools::Edit, ticket: u64, asked: bool },
+    EditCheck {
+        edit: tools::Edit,
+        ticket: u64,
+        asked: bool,
+    },
     /// the user's word on this edit, of which git could not say whether its file is in
     /// conflict (`Agent::unsure`): asked whatever is allowed, for this once
     EditUnsure(tools::Edit),
@@ -370,14 +395,21 @@ enum Pending {
     /// what this would be, as the user is asked for it, told by git's worker under this
     /// ticket: where a fetch, a pull or a push would go (`notes_core::git::Host::plan`),
     /// what a commit would be (`notes_core::git::Query::Commit`)
-    GitPlan { change: tools::GitChange, ticket: u64 },
+    GitPlan {
+        change: tools::GitChange,
+        ticket: u64,
+    },
     /// the user's word on this change of the repository; `plan`: where it goes, as they
     /// are shown it — it is done as that, or not at all. `bound`: where the repository
     /// stood when they were asked, as git's worker read it — a commit, a file marked, a
     /// merge given up is done only where it stands so still.
     // ponytail: the question stays while the repository changes under it; the yes is
     // refused by git's worker then (`bound`)
-    GitAsk { change: tools::GitChange, plan: Option<u64>, bound: Option<notes_core::git::Standing> },
+    GitAsk {
+        change: tools::GitChange,
+        plan: Option<u64>,
+        bound: Option<notes_core::git::Standing>,
+    },
     /// what becomes of the thing git was asked to do, by its number
     /// (`notes_core::git::Host::op`): its end is waited for, and nobody else's
     Git { op: u64 },
@@ -467,12 +499,21 @@ impl Agent {
 
     /// The endpoint as this session asks it.
     fn asked_endpoint(&self) -> Endpoint {
-        Endpoint { model: self.model().to_string(), ..self.endpoint.clone() }
+        Endpoint {
+            model: self.model().to_string(),
+            ..self.endpoint.clone()
+        }
     }
 
     /// What of the vault `core` has open the model is told at the start of a turn.
     pub fn loaded(&self, core: &Core) -> Loaded {
-        Loaded { agents_md: core.vault.note(Path::new(AGENTS_MD)).is_some_and(|n| !n.text.trim().is_empty()), skills: skills::all(core) }
+        Loaded {
+            agents_md: core
+                .vault
+                .note(Path::new(AGENTS_MD))
+                .is_some_and(|n| !n.text.trim().is_empty()),
+            skills: skills::all(core),
+        }
     }
 
     /// There is an endpoint to talk to: the agent is shown.
@@ -490,9 +531,19 @@ impl Agent {
     /// What the panel says in place of its input field while the agent takes no message.
     pub fn notice(&self) -> Option<String> {
         match &self.reach {
-            _ if !self.configured() => Some(tr("The agent is not set up: give it an endpoint in the settings.").to_string()),
-            _ if self.key_load.is_some() => Some(tr("The agent is getting ready: its key is read from the password store.").to_string()),
-            Reach::Unreachable(why) => Some(format!("{}\n{why}", tr("The agent is not available: its endpoint does not answer. It is looked for again every few seconds."))),
+            _ if !self.configured() => Some(
+                tr("The agent is not set up: give it an endpoint in the settings.").to_string(),
+            ),
+            _ if self.key_load.is_some() => Some(
+                tr("The agent is getting ready: its key is read from the password store.")
+                    .to_string(),
+            ),
+            Reach::Unreachable(why) => Some(format!(
+                "{}\n{why}",
+                tr(
+                    "The agent is not available: its endpoint does not answer. It is looked for again every few seconds."
+                )
+            )),
             _ => None,
         }
     }
@@ -539,7 +590,14 @@ impl Agent {
     /// typed; the model is sent that with the note named, the cursor, the selection, and the
     /// files the text mentions under it (`message::compose`). While a turn runs, the message
     /// waits for its end (`Session::queued`).
-    pub fn send_with(&mut self, text: &str, note: Option<&Path>, line: Option<usize>, selection: &str, core: &Core) -> bool {
+    pub fn send_with(
+        &mut self,
+        text: &str,
+        note: Option<&Path>,
+        line: Option<usize>,
+        selection: &str,
+        core: &Core,
+    ) -> bool {
         let text = text.trim();
         if text.is_empty() || !self.available() {
             return false;
@@ -564,7 +622,11 @@ impl Agent {
             // (kept from its first message on, under the time it began and by how it began)
             s.id = store::new_id();
             let line = text.lines().next().unwrap_or_default();
-            s.title = if line.chars().count() > TITLE { line.chars().take(TITLE - 1).chain(['…']).collect() } else { line.to_string() };
+            s.title = if line.chars().count() > TITLE {
+                line.chars().take(TITLE - 1).chain(['…']).collect()
+            } else {
+                line.to_string()
+            };
         }
         s.vault = core.vault.folder().map(Path::to_path_buf);
         s.items.push(Item::User(text.to_string()));
@@ -580,13 +642,24 @@ impl Agent {
     /// Ask the model to go on from `composed`, the message of the user the session shows last.
     fn begin(&mut self, composed: String, core: &Core) {
         let s = &mut self.session;
-        let item = s.items.iter().rposition(|i| matches!(i, Item::User(_))).unwrap_or(0);
+        let item = s
+            .items
+            .iter()
+            .rposition(|i| matches!(i, Item::User(_)))
+            .unwrap_or(0);
         s.marks.push((item, s.history.len()));
         s.context += provider::tokens(&composed);
         s.history.push(Message::user(composed));
         s.state = State::Running;
         let history = s.history.clone();
-        self.turn = Some(turn::Turn::start(&self.asked_endpoint(), &self.key, history, turn::preamble(core), turn::in_repository(core), core.wake));
+        self.turn = Some(turn::Turn::start(
+            &self.asked_endpoint(),
+            &self.key,
+            history,
+            turn::preamble(core),
+            turn::in_repository(core),
+            core.wake,
+        ));
         (self.turn_until, self.unsaved) = (None, true);
     }
 
@@ -594,7 +667,15 @@ impl Agent {
     /// what came after it is gone from the session. False where it cannot be (`can_resend`,
     /// and all that keeps `send` from sending).
     pub fn resend(&mut self, item: usize, text: &str, core: &Core) -> bool {
-        let Some((_, before)) = self.session.marks.iter().copied().find(|(at, _)| *at == item) else { return false };
+        let Some((_, before)) = self
+            .session
+            .marks
+            .iter()
+            .copied()
+            .find(|(at, _)| *at == item)
+        else {
+            return false;
+        };
         if text.trim().is_empty() || self.running() || !self.available() {
             return false;
         }
@@ -610,8 +691,12 @@ impl Agent {
 
     /// Ask again for the answer to the last message of the user.
     pub fn retry(&mut self, core: &Core) -> bool {
-        let Some((item, _)) = self.session.marks.last().copied() else { return false };
-        let Some(Item::User(text)) = self.session.items.get(item).cloned() else { return false };
+        let Some((item, _)) = self.session.marks.last().copied() else {
+            return false;
+        };
+        let Some(Item::User(text)) = self.session.items.get(item).cloned() else {
+            return false;
+        };
         self.resend(item, &text, core)
     }
 
@@ -619,7 +704,9 @@ impl Agent {
     /// the model is sent the summary in their place from then on. The session shows all
     /// that was said as before. False where there is nothing to summarise, or a turn runs.
     pub fn compact(&mut self, core: &Core) -> bool {
-        !self.running() && self.available() && self.summarise(None, self.session.items.len(), core.wake)
+        !self.running()
+            && self.available()
+            && self.summarise(None, self.session.items.len(), core.wake)
     }
 
     /// Start to summarise what the model holds of the session: what was said up to the
@@ -633,11 +720,17 @@ impl Agent {
             return false;
         }
         let transcript = match &s.summary {
-            Some(before) => format!("## {}\n\n{before}\n\n{said}", tr("Summary of what was said before")),
+            Some(before) => format!(
+                "## {}\n\n{before}\n\n{said}",
+                tr("Summary of what was said before")
+            ),
             None => said,
         };
         let (endpoint, key) = (self.asked_endpoint(), self.key.clone());
-        let asked = Asked::ask(move |http| async move { provider::summarise(&endpoint, &key, http, &transcript).await }, wake);
+        let asked = Asked::ask(
+            move |http| async move { provider::summarise(&endpoint, &key, http, &transcript).await },
+            wake,
+        );
         self.compacting = Some(Compacting { asked, then, at });
         self.session.state = State::Running;
         self.session.rev += 1;
@@ -646,19 +739,34 @@ impl Agent {
 
     /// The summary is there (or why there is none): it takes the place of what the model
     /// held of the session up to the place `at`, and the message that waited for it is sent.
-    fn summarised(&mut self, summary: Option<Result<String, provider::Failure>>, then: Option<String>, at: usize, core: &Core) {
+    fn summarised(
+        &mut self,
+        summary: Option<Result<String, provider::Failure>>,
+        then: Option<String>,
+        at: usize,
+        core: &Core,
+    ) {
         let s = &mut self.session;
         let at = at.min(s.items.len());
         match summary {
             Some(Ok(summary)) => {
                 s.context = provider::tokens(&summary);
-                s.history = vec![Message::user(format!("[What was said so far in this conversation, summarised to save room:]\n\n{summary}"))];
+                s.history = vec![Message::user(format!(
+                    "[What was said so far in this conversation, summarised to save room:]\n\n{summary}"
+                ))];
                 s.marks.clear();
                 (s.summary, s.summarised) = (Some(summary), at + 1);
                 s.usage = Usage::default();
                 s.items.insert(at, Item::Note(tr("The older turns were summarised to make room. The model goes on from the summary; what was said stays to be read here.").to_string()));
             }
-            Some(Err(f)) => s.items.insert(at, Item::Note(format!("{} {}", tr("The older turns could not be summarised:"), f.why))),
+            Some(Err(f)) => s.items.insert(
+                at,
+                Item::Note(format!(
+                    "{} {}",
+                    tr("The older turns could not be summarised:"),
+                    f.why
+                )),
+            ),
             None => {}
         }
         s.rev += 1;
@@ -682,11 +790,29 @@ impl Agent {
             history.push(Message::assistant(s.partial.clone()));
         }
         for item in &mut items {
-            if let Item::Tool(ToolUse { result: result @ None, .. }) = item {
+            if let Item::Tool(ToolUse {
+                result: result @ None,
+                ..
+            }) = item
+            {
                 *result = Some(Err(tr("Not done: the turn ended first.").to_string()));
             }
         }
-        Some((vault, store::Saved { id: s.id.clone(), title: s.title.clone(), updated: rig_core::now_ms(), model: self.model.clone(), items, history, marks: s.marks.clone(), usage: s.usage, summary: s.summary.clone(), context: s.context }))
+        Some((
+            vault,
+            store::Saved {
+                id: s.id.clone(),
+                title: s.title.clone(),
+                updated: rig_core::now_ms(),
+                model: self.model.clone(),
+                items,
+                history,
+                marks: s.marks.clone(),
+                usage: s.usage,
+                summary: s.summary.clone(),
+                context: s.context,
+            },
+        ))
     }
 
     /// Keep the session in its file, where it has changes that are not in it yet: they count
@@ -728,7 +854,9 @@ impl Agent {
         if !self.unsaved || self.keep_at.is_some_and(|at| now < at) {
             return;
         }
-        let Err(e) = self.persist() else { return self.keep_at = None };
+        let Err(e) = self.persist() else {
+            return self.keep_at = None;
+        };
         if self.keep_at.is_none() {
             out.push(Effect::Error { msg: tr("The session of the agent could not be kept ({}). It is tried again every few seconds.").replace("{}", &e.to_string()), file: None });
         }
@@ -740,7 +868,10 @@ impl Agent {
     /// no message that waited, nothing that was allowed for it, not the model picked for it.
     /// What every way out of a session ends with (`new_session`, `resume`, `delete`, `clear`).
     fn fresh(&mut self) {
-        self.session = Session { rev: self.session.rev + 1, ..Session::default() };
+        self.session = Session {
+            rev: self.session.rev + 1,
+            ..Session::default()
+        };
         self.queue.clear();
         self.allowed.new_session();
         (self.model, self.unsaved) = (None, false);
@@ -751,14 +882,22 @@ impl Agent {
     /// allowed in it. False where no such session is kept. Why the one there is could not
     /// be kept, where it could not: then it stays, with all that was said in it.
     pub fn resume(&mut self, id: &str, core: &Core) -> std::io::Result<bool> {
-        let Some(vault) = core.vault.folder().map(Path::to_path_buf) else { return Ok(false) };
+        let Some(vault) = core.vault.folder().map(Path::to_path_buf) else {
+            return Ok(false);
+        };
         // (the one there is: what is not in its file yet is not given up for its file)
         if !id.is_empty() && id == self.session.id {
             return Ok(true);
         }
-        let Some(saved) = store::load(&vault, id) else { return Ok(false) };
+        let Some(saved) = store::load(&vault, id) else {
+            return Ok(false);
+        };
         self.leave()?;
-        let summarised = saved.items.iter().rposition(|i| matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
+        let summarised = saved
+            .items
+            .iter()
+            .rposition(|i| matches!(i, Item::Note(_)))
+            .map_or(0, |i| i + 1);
         self.model = saved.model;
         self.session = Session {
             id: saved.id,
@@ -769,7 +908,11 @@ impl Agent {
             vault: Some(vault),
             history: saved.history,
             marks: saved.marks,
-            summarised: if saved.summary.is_some() { summarised } else { 0 },
+            summarised: if saved.summary.is_some() {
+                summarised
+            } else {
+                0
+            },
             summary: saved.summary,
             rev: self.session.rev + 1,
             ..Session::default()
@@ -784,7 +927,9 @@ impl Agent {
             (self.session.rev, self.unsaved) = (self.session.rev + 1, true);
             return self.persist();
         }
-        let Some(vault) = core.vault.folder() else { return Ok(()) };
+        let Some(vault) = core.vault.folder() else {
+            return Ok(());
+        };
         store::rename(vault, id, title)
     }
 
@@ -794,7 +939,9 @@ impl Agent {
     /// could not be taken away, where it could not: then nothing is changed, and the session
     /// there is stays with all that was said in it.
     pub fn delete(&mut self, id: &str, core: &Core) -> std::io::Result<()> {
-        let Some(vault) = core.vault.folder() else { return Ok(()) };
+        let Some(vault) = core.vault.folder() else {
+            return Ok(());
+        };
         store::delete(vault, id)?;
         if !id.is_empty() && id == self.session.id {
             self.stop();
@@ -814,7 +961,14 @@ impl Agent {
         (self.turn, self.compacting, self.unsaved) = (None, None, true);
         match self.pending.take() {
             Some(Pending::Python { key, .. }) => self.orphans.push(key),
-            Some(Pending::GitRead { ticket, .. } | Pending::GitPlan { ticket, .. } | Pending::EditCheck { ticket, .. } | Pending::GitAsk { plan: Some(ticket), .. }) => self.unread.push(ticket),
+            Some(
+                Pending::GitRead { ticket, .. }
+                | Pending::GitPlan { ticket, .. }
+                | Pending::EditCheck { ticket, .. }
+                | Pending::GitAsk {
+                    plan: Some(ticket), ..
+                },
+            ) => self.unread.push(ticket),
             // (what git was asked to do is done, or not: its outcome is the panel's to tell)
             _ => {}
         }
@@ -896,7 +1050,10 @@ impl Agent {
     pub fn test(&mut self, endpoint: Endpoint, key: Option<String>, wake: fn()) {
         let key = key.unwrap_or_else(|| self.key.clone());
         self.tested = Tested::Asking;
-        self.testing = Some(Asked::ask(move |http| async move { provider::test(&endpoint, &key, http).await }, wake));
+        self.testing = Some(Asked::ask(
+            move |http| async move { provider::test(&endpoint, &key, http).await },
+            wake,
+        ));
     }
 
     /// The test is not shown any more: one that is asked for is let go.
@@ -911,7 +1068,10 @@ impl Agent {
         // (no key typed: the one the agent has)
         let key = key.unwrap_or_else(|| self.key.clone());
         self.models = Models::Asking;
-        self.listing = Some(Asked::ask(move |http| async move { provider::list(&endpoint, &key, http).await }, wake));
+        self.listing = Some(Asked::ask(
+            move |http| async move { provider::list(&endpoint, &key, http).await },
+            wake,
+        ));
     }
 
     /// Ask the agent's own endpoint for its models: what the picker of the panel lists.
@@ -943,7 +1103,10 @@ impl Agent {
             self.reach = Reach::Checking;
         }
         let (endpoint, key) = (self.endpoint.clone(), self.key.clone());
-        self.probe = Some(Asked::ask(move |http| async move { provider::list(&endpoint, &key, http).await }, wake));
+        self.probe = Some(Asked::ask(
+            move |http| async move { provider::list(&endpoint, &key, http).await },
+            wake,
+        ));
     }
 
     /// No answer came from the endpoint: `why`. It is looked for again after `RETRY`.
@@ -954,11 +1117,23 @@ impl Agent {
     /// The user's word on the change the agent asks for (`Session::asking`): it is made,
     /// this once or with every later one of its kind, or it is not — which the model is
     /// told, and goes on from.
-    pub fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-        let Some(asking) = self.session.asking.take() else { return };
+    pub fn decide(
+        &mut self,
+        core: &mut Core,
+        answer: Answer,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
+        let Some(asking) = self.session.asking.take() else {
+            return;
+        };
         self.session.rev += 1;
         // (an answer that is not offered for this is the most lasting one that is)
-        let answer = if asking.offers(answer) { answer } else { asking.most };
+        let answer = if asking.offers(answer) {
+            answer
+        } else {
+            asking.most
+        };
         // (what was taken back elsewhere meanwhile is not allowed here either)
         self.allowed.follow(core.vault.folder());
         for kind in asking.kinds {
@@ -976,25 +1151,41 @@ impl Agent {
                 Answer::Reject | Answer::Allow => {}
             }
         }
-        let rejected = || Err("The user did not allow this change. Do not try it again in another way: go on without it, or ask the user what they want instead.".to_string());
+        let rejected = || {
+            Err("The user did not allow this change. Do not try it again in another way: go on without it, or ask the user what they want instead.".to_string())
+        };
         match self.pending.take() {
             Some(Pending::GitAsk { plan, .. }) if answer == Answer::Reject => {
                 self.unread.extend(plan);
                 self.answer_tool(rejected());
             }
-            Some(Pending::Edit(_) | Pending::EditUnsure(_)) if answer == Answer::Reject => self.answer_tool(rejected()),
+            Some(Pending::Edit(_) | Pending::EditUnsure(_)) if answer == Answer::Reject => {
+                self.answer_tool(rejected())
+            }
             // (it may be a file in conflict: what it holds is kept first, as of one)
             Some(Pending::EditUnsure(edit)) => self.write(core, &edit, true, docs, out),
             Some(Pending::Edit(edit)) => self.apply(core, &edit, true, docs, out),
-            Some(Pending::GitAsk { change, plan, bound, .. }) => self.run_git(&change, plan, bound, core, docs, out),
-            Some(waiting @ (Pending::GitRead { .. } | Pending::GitPlan { .. } | Pending::EditCheck { .. } | Pending::Git { .. })) => self.pending = Some(waiting),
+            Some(Pending::GitAsk {
+                change,
+                plan,
+                bound,
+                ..
+            }) => self.run_git(&change, plan, bound, core, docs, out),
+            Some(
+                waiting @ (Pending::GitRead { .. }
+                | Pending::GitPlan { .. }
+                | Pending::EditCheck { .. }
+                | Pending::Git { .. }),
+            ) => self.pending = Some(waiting),
             Some(Pending::Python { key, code }) => {
                 let verdict = match answer {
                     Answer::Reject => Verdict::Reject,
                     Answer::Allow => Verdict::Once,
                     Answer::AllowSession | Answer::AllowAlways => Verdict::Kind,
                 };
-                with_scripts(core, |scripts, core| scripts.decide(core, &key, verdict, docs, out));
+                with_scripts(core, |scripts, core| {
+                    scripts.decide(core, &key, verdict, docs, out)
+                });
                 self.pending = Some(Pending::Python { key, code });
                 self.watch(core);
             }
@@ -1003,11 +1194,23 @@ impl Agent {
     }
 
     /// The user's answer to what the agent's Python asks them (`Session::input`).
-    pub fn answer(&mut self, core: &mut Core, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-        let (Some(_), Some(Pending::Python { key, .. })) = (self.session.input.take(), &self.pending) else { return };
+    pub fn answer(
+        &mut self,
+        core: &mut Core,
+        answer: String,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
+        let (Some(_), Some(Pending::Python { key, .. })) =
+            (self.session.input.take(), &self.pending)
+        else {
+            return;
+        };
         self.session.rev += 1;
         let key = key.clone();
-        with_scripts(core, |scripts, core| notes_core::script::Host::answer(scripts, core, &key, answer, docs, out));
+        with_scripts(core, |scripts, core| {
+            notes_core::script::Host::answer(scripts, core, &key, answer, docs, out)
+        });
         self.watch(core);
     }
 
@@ -1039,25 +1242,53 @@ impl Agent {
     ///
     /// `asked`: the user allowed it (now, or by what is allowed). Else git is asked first,
     /// and the user after: so that they are asked once, for what git said of the file.
-    fn apply(&mut self, core: &mut Core, edit: &tools::Edit, asked: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn apply(
+        &mut self,
+        core: &mut Core,
+        edit: &tools::Edit,
+        asked: bool,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         // In a repository, a file may be one a merge left in conflict that is the user's
         // alone to settle: asked of git's worker for every edit, of the index as it is at
         // this moment — what the app last read of the repository may be older than a merge
         // another program began — before anything is written. Without an answer nothing
         // is written unasked: the user decides (`unsure`).
         use notes_core::git::State;
-        if !core.git.as_ref().is_some_and(|git| matches!(git.state(), State::Repo(_) | State::Failed(_))) {
-            return if asked { self.write(core, edit, false, docs, out) } else { self.ask(edit) };
+        if !core
+            .git
+            .as_ref()
+            .is_some_and(|git| matches!(git.state(), State::Repo(_) | State::Failed(_)))
+        {
+            return if asked {
+                self.write(core, edit, false, docs, out)
+            } else {
+                self.ask(edit)
+            };
         }
-        match core.git_read(notes_core::git::Query::Settleable { rel: edit.rel.clone() }) {
-            Some(ticket) => self.pending = Some(Pending::EditCheck { edit: edit.clone(), ticket, asked }),
+        match core.git_read(notes_core::git::Query::Settleable {
+            rel: edit.rel.clone(),
+        }) {
+            Some(ticket) => {
+                self.pending = Some(Pending::EditCheck {
+                    edit: edit.clone(),
+                    ticket,
+                    asked,
+                })
+            }
             None => self.unsure(edit, tr("git is not at work")),
         }
     }
 
     /// The user is asked for `edit`: for this once, or for edits from now on.
     fn ask(&mut self, edit: &tools::Edit) {
-        self.session.asking = Some(Asking::of(vec![edit.kind()], edit.what(), edit.change(), Answer::AllowAlways));
+        self.session.asking = Some(Asking::of(
+            vec![edit.kind()],
+            edit.what(),
+            edit.change(),
+            Answer::AllowAlways,
+        ));
         self.session.rev += 1;
         self.pending = Some(Pending::Edit(edit.clone()));
     }
@@ -1067,16 +1298,27 @@ impl Agent {
     /// repository that stays unreadable is asked about with every edit.
     fn unsure(&mut self, edit: &tools::Edit, why: &str) {
         let unasked = tr("Git could not be asked whether this file is in a merge conflict ({}). If it is, this edit may take away one of its sides.").replace("{}", why);
-        self.session.asking = Some(Asking::of(vec![edit.kind()], edit.what(), format!("{unasked}\n\n{}", edit.change()), Answer::Allow));
+        self.session.asking = Some(Asking::of(
+            vec![edit.kind()],
+            edit.what(),
+            format!("{unasked}\n\n{}", edit.change()),
+            Answer::Allow,
+        ));
         self.session.rev += 1;
         self.pending = Some(Pending::EditUnsure(edit.clone()));
     }
 
     /// The edit that waited for git's word on its file (`Pending::EditCheck`) has it.
     fn checked(&mut self, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-        let Some(Pending::EditCheck { ticket, .. }) = &self.pending else { return };
-        let Some(read) = core.git_take_read(*ticket) else { return };
-        let Some(Pending::EditCheck { edit, asked, .. }) = self.pending.take() else { return };
+        let Some(Pending::EditCheck { ticket, .. }) = &self.pending else {
+            return;
+        };
+        let Some(read) = core.git_take_read(*ticket) else {
+            return;
+        };
+        let Some(Pending::EditCheck { edit, asked, .. }) = self.pending.take() else {
+            return;
+        };
         match read.as_deref() {
             Ok("yours") => self.answer_tool(Err(tools::yours(&edit.rel))),
             Ok(conflict) if asked => self.write(core, &edit, !conflict.is_empty(), docs, out),
@@ -1087,12 +1329,24 @@ impl Agent {
 
     /// `apply`, once the file is known to be one that may be edited; `conflict`: git's
     /// worker found it in conflict just now.
-    fn write(&mut self, core: &mut Core, edit: &tools::Edit, conflict: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn write(
+        &mut self,
+        core: &mut Core,
+        edit: &tools::Edit,
+        conflict: bool,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         // A note a merge left in conflict holds both sides, marked: the edit that settles
         // it takes one of them away. What it held is kept as a snapshot first — whenever
         // the last one was made — so that the file recovery has both sides also after the
         // merge is concluded.
-        let conflicted = conflict || core.git_changes().is_some_and(|changes| changes.files().iter().any(|change| change.rel == edit.rel && change.kind == notes_core::git::Kind::Conflicted));
+        let conflicted = conflict
+            || core.git_changes().is_some_and(|changes| {
+                changes.files().iter().any(|change| {
+                    change.rel == edit.rel && change.kind == notes_core::git::Kind::Conflicted
+                })
+            });
         if let (true, Some(was)) = (conflicted, &edit.source)
             && core.vault.keep_snapshot(&edit.rel, was) == notes_core::vault::Keeping::Failed
         {
@@ -1101,26 +1355,55 @@ impl Agent {
             out.push(Effect::Error { msg: tr("“{}” is in conflict, and a recovery snapshot of it could not be kept: the agent's edit was not made, so that both sides stay in the file.").replace("{}", &name), file: None });
             return self.answer_tool(Err(format!("“{name}” was not edited: the app could not keep a recovery snapshot of it (both sides of the conflict), and does not overwrite it without one. Tell the user; they can settle this file themselves.")));
         }
-        let made = notes_script::write_file(core, &edit.rel, &edit.text, edit.source.as_deref(), docs, out).map(|()| edit.done());
+        let made = notes_script::write_file(
+            core,
+            &edit.rel,
+            &edit.text,
+            edit.source.as_deref(),
+            docs,
+            out,
+        )
+        .map(|()| edit.done());
         self.answer_tool(made);
     }
 
     /// The model calls the tool `name` with `args`: it is answered at once where it only
     /// reads, or may do what it does; else the user is asked, or its code is started.
-    fn call(&mut self, name: String, args: Map<String, Value>, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-        self.session.items.push(Item::Tool(ToolUse { name: name.clone(), args: args.clone(), result: None }));
+    fn call(
+        &mut self,
+        name: String,
+        args: Map<String, Value>,
+        core: &mut Core,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
+        self.session.items.push(Item::Tool(ToolUse {
+            name: name.clone(),
+            args: args.clone(),
+            result: None,
+        }));
         self.session.rev += 1;
         match name.as_str() {
             "edit" => match tools::plan_edit(core, docs, &args) {
                 Err(refused) => self.answer_tool(Err(refused)),
                 // (a file in conflict that is the user's alone to settle is not edited)
-                Ok(edit) if core.git_conflicts().is_some_and(|conflicts| conflicts.yours.contains(&edit.rel)) => self.answer_tool(Err(tools::yours(&edit.rel))),
+                Ok(edit)
+                    if core
+                        .git_conflicts()
+                        .is_some_and(|conflicts| conflicts.yours.contains(&edit.rel)) =>
+                {
+                    self.answer_tool(Err(tools::yours(&edit.rel)))
+                }
                 Ok(edit) => {
                     let asked = self.allowed_now(core, edit.kind());
                     self.apply(core, &edit, asked, docs, out)
                 }
             },
-            "run_python" => match args.get("code").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) {
+            "run_python" => match args
+                .get("code")
+                .and_then(Value::as_str)
+                .filter(|c| !c.trim().is_empty())
+            {
                 None => self.answer_tool(Err("The argument “code” is missing.".into())),
                 Some(code) => self.run_python(code.to_string(), core),
             },
@@ -1136,13 +1419,31 @@ impl Agent {
     /// and answered in a later frame (`watch`): nothing is read of the repository on this
     /// thread. What changes it is asked of the user first, unless its kind is allowed — and
     /// giving up a merge always, whatever is allowed.
-    fn git(&mut self, name: &str, args: &Map<String, Value>, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn git(
+        &mut self,
+        name: &str,
+        args: &Map<String, Value>,
+        core: &mut Core,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         use notes_core::git::State as Git;
         match core.git.as_ref().map(|git| git.state()) {
             Some(Git::Repo(_)) => {}
-            Some(Git::Unknown) => return self.answer_tool(Err("The repository is still being read. Ask again in a moment.".into())),
-            Some(Git::Failed(problem)) => return self.answer_tool(Err(format!("The repository could not be read: {}", problem.text()))),
-            Some(Git::NoRepo) | None => return self.answer_tool(Err("This vault is not a git repository.".into())),
+            Some(Git::Unknown) => {
+                return self.answer_tool(Err(
+                    "The repository is still being read. Ask again in a moment.".into(),
+                ));
+            }
+            Some(Git::Failed(problem)) => {
+                return self.answer_tool(Err(format!(
+                    "The repository could not be read: {}",
+                    problem.text()
+                )));
+            }
+            Some(Git::NoRepo) | None => {
+                return self.answer_tool(Err("This vault is not a git repository.".into()));
+            }
         }
         match tools::plan_git(name, args) {
             None => self.answer_tool(Err(format!("There is no tool “{name}”."))),
@@ -1151,7 +1452,11 @@ impl Agent {
                 // (with where the repository stands: what git did last, as the user was
                 // told it — what a model asked about a problem looks for first)
                 let query = match query {
-                    notes_core::git::Query::Status { .. } => notes_core::git::Query::Status { last: core.git_outcome().map(|(_, outcome)| tools::git_outcome(outcome).unwrap_or_else(|why| why)) },
+                    notes_core::git::Query::Status { .. } => notes_core::git::Query::Status {
+                        last: core.git_outcome().map(|(_, outcome)| {
+                            tools::git_outcome(outcome).unwrap_or_else(|why| why)
+                        }),
+                    },
                     query => query,
                 };
                 match core.git_read(query) {
@@ -1161,8 +1466,17 @@ impl Agent {
             }
             Some(Ok(tools::GitCall::Change(change))) => {
                 // (nothing to ask the user for where there is no merge to settle or give up)
-                let merging = core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging);
-                if !merging && matches!(change, tools::GitChange::AbortMerge | tools::GitChange::Resolve { .. }) {
+                let merging = core
+                    .git
+                    .as_ref()
+                    .and_then(|git| git.state().repo())
+                    .is_some_and(|repo| repo.merging);
+                if !merging
+                    && matches!(
+                        change,
+                        tools::GitChange::AbortMerge | tools::GitChange::Resolve { .. }
+                    )
+                {
                     return self.answer_tool(Err("No merge is in progress.".into()));
                 }
                 // What talks to the remote: where it would go is told apart first, on
@@ -1176,7 +1490,9 @@ impl Agent {
                 let kinds = change.kinds();
                 // (a file in conflict that is the user's alone to settle is not marked for them)
                 if let tools::GitChange::Resolve { rel } = &change
-                    && core.git_conflicts().is_some_and(|conflicts| conflicts.yours.contains(rel))
+                    && core
+                        .git_conflicts()
+                        .is_some_and(|conflicts| conflicts.yours.contains(rel))
                 {
                     return self.answer_tool(Err(tools::yours(rel)));
                 }
@@ -1190,11 +1506,22 @@ impl Agent {
                 if let tools::GitChange::Commit { message } = &change {
                     let mut said = vec![];
                     if !core.git_save_first(docs, &mut said) {
-                        let why: Vec<String> = said.into_iter().filter_map(|effect| if let Effect::Error { msg, .. } = effect { Some(msg) } else { None }).collect();
+                        let why: Vec<String> = said
+                            .into_iter()
+                            .filter_map(|effect| {
+                                if let Effect::Error { msg, .. } = effect {
+                                    Some(msg)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
                         return self.answer_tool(Err(why.join("\n")));
                     }
                     out.extend(said);
-                    return match core.git_read(notes_core::git::Query::Commit { message: message.clone() }) {
+                    return match core.git_read(notes_core::git::Query::Commit {
+                        message: message.clone(),
+                    }) {
                         Some(ticket) => self.pending = Some(Pending::GitPlan { change, ticket }),
                         None => self.answer_tool(Err("This vault is not a git repository.".into())),
                     };
@@ -1219,14 +1546,34 @@ impl Agent {
     /// that, and not at all where the repository is set up to go elsewhere by now.
     /// `bound`: where the repository stood when the user was asked: done only where it
     /// stands so still, as git's worker finds it right before.
-    fn run_git(&mut self, change: &tools::GitChange, plan: Option<u64>, bound: Option<notes_core::git::Standing>, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn run_git(
+        &mut self,
+        change: &tools::GitChange,
+        plan: Option<u64>,
+        bound: Option<notes_core::git::Standing>,
+        core: &mut Core,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         if core.git_doing().is_some() {
             self.unread.extend(plan);
-            return self.answer_tool(Err("Something else is being done with the repository. Try again when it is finished.".into()));
+            return self.answer_tool(Err(
+                "Something else is being done with the repository. Try again when it is finished."
+                    .into(),
+            ));
         }
         // (a merge that was given up or concluded while the user was asked: said as that)
-        let merging = core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging);
-        if !merging && matches!(change, tools::GitChange::AbortMerge | tools::GitChange::Resolve { .. }) {
+        let merging = core
+            .git
+            .as_ref()
+            .and_then(|git| git.state().repo())
+            .is_some_and(|repo| repo.merging);
+        if !merging
+            && matches!(
+                change,
+                tools::GitChange::AbortMerge | tools::GitChange::Resolve { .. }
+            )
+        {
             self.unread.extend(plan);
             return self.answer_tool(Err("No merge is in progress any more: it was aborted or concluded meanwhile. Tell the user, and stop settling its conflicts.".into()));
         }
@@ -1238,7 +1585,10 @@ impl Agent {
                 // (as it was decided on, where the user was asked; and as a tool's: a
                 // file that is the user's alone to settle is not marked for them, as
                 // git's worker finds the merge when it comes to it)
-                core.git_expecting(Some(notes_core::git::Expecting { standing: bound, agent: true }));
+                core.git_expecting(Some(notes_core::git::Expecting {
+                    standing: bound,
+                    agent: true,
+                }));
                 let fx = core.run(change.command(), docs);
                 // (used up by what was begun; nothing was: expected of nothing else)
                 core.git_expecting(None);
@@ -1262,16 +1612,26 @@ impl Agent {
             }
         }
         out.extend(other);
-        self.answer_tool(Err(if why.is_empty() { "Nothing was done: there is nothing to do it to.".to_string() } else { why.join("\n") }));
+        self.answer_tool(Err(if why.is_empty() {
+            "Nothing was done: there is nothing to do it to.".to_string()
+        } else {
+            why.join("\n")
+        }));
     }
 
     /// Where what a tool asks of the remote would go is told apart (`Pending::GitPlan`): it
     /// is done as that where its kind is allowed; else the user is asked, and shown it.
     fn planned(&mut self, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-        let Some(Pending::GitPlan { ticket, .. }) = &self.pending else { return };
+        let Some(Pending::GitPlan { ticket, .. }) = &self.pending else {
+            return;
+        };
         let ticket = *ticket;
-        let Some(read) = core.git_take_read(ticket) else { return };
-        let Some(Pending::GitPlan { change, .. }) = self.pending.take() else { return };
+        let Some(read) = core.git_take_read(ticket) else {
+            return;
+        };
+        let Some(Pending::GitPlan { change, .. }) = self.pending.take() else {
+            return;
+        };
         let goes = match read {
             Ok(goes) => goes,
             // (it cannot be done at all, as things are: said, and the user is not asked)
@@ -1285,8 +1645,14 @@ impl Agent {
         }
         // (where the repository stands, as the worker wrote it: `Query::Standing`)
         let stood = |written: &str| {
-            let mut lines = written.split('\n').map(|line| Some(line.to_string()).filter(|line| !line.is_empty()));
-            Some(notes_core::git::Standing { branch: lines.next()?, head: lines.next()?, merge: lines.next()? })
+            let mut lines = written
+                .split('\n')
+                .map(|line| Some(line.to_string()).filter(|line| !line.is_empty()));
+            Some(notes_core::git::Standing {
+                branch: lines.next()?,
+                head: lines.next()?,
+                merge: lines.next()?,
+            })
         };
         let mut bound = None;
         let (change, detail) = match change {
@@ -1307,21 +1673,41 @@ impl Agent {
                 // (a line of what is counted, three of where the repository stands, the message)
                 let mut parts = goes.splitn(5, '\n');
                 let counted = parts.next().unwrap_or_default();
-                let stands = [parts.next(), parts.next(), parts.next()].map(Option::unwrap_or_default).join("\n");
+                let stands = [parts.next(), parts.next(), parts.next()]
+                    .map(Option::unwrap_or_default)
+                    .join("\n");
                 let message = parts.next().unwrap_or_default();
                 let (files, merging) = counted.split_once(' ').unwrap_or((counted, "0"));
                 bound = stood(&stands);
-                let takes = if merging == "1" { tr("It concludes the merge, with {} changed files as of now.") } else { tr("{} changed files as of now are committed.") };
+                let takes = if merging == "1" {
+                    tr("It concludes the merge, with {} changed files as of now.")
+                } else {
+                    tr("{} changed files as of now are committed.")
+                };
                 let detail = format!("{}\n\n{}", message.trim_end(), takes.replace("{}", files));
-                (tools::GitChange::Commit { message: message.to_string() }, detail)
+                (
+                    tools::GitChange::Commit {
+                        message: message.to_string(),
+                    },
+                    detail,
+                )
             }
             change => {
                 // (a push: about how many commits it sends, as far as that is known —
                 // counted against what was last fetched of the remote's branch. Which
                 // commit it sends is held to: `Host::plan`.)
-                let ahead = core.git.as_ref().and_then(|git| git.state().repo()).and_then(|repo| repo.upstream.as_ref()).map(|upstream| upstream.ahead);
+                let ahead = core
+                    .git
+                    .as_ref()
+                    .and_then(|git| git.state().repo())
+                    .and_then(|repo| repo.upstream.as_ref())
+                    .map(|upstream| upstream.ahead);
                 let sends = match (&change, ahead) {
-                    (tools::GitChange::Push, Some(ahead)) => format!("\n{}", tr("About {} commits are sent, as of the last fetch.").replace("{}", &ahead.to_string())),
+                    (tools::GitChange::Push, Some(ahead)) => format!(
+                        "\n{}",
+                        tr("About {} commits are sent, as of the last fetch.")
+                            .replace("{}", &ahead.to_string())
+                    ),
                     _ => String::new(),
                 };
                 let detail = format!("{goes}{sends}\n\n{}", change.detail());
@@ -1330,7 +1716,11 @@ impl Agent {
         };
         self.session.asking = Some(Asking::of(kinds, change.what(), detail, change.most()));
         self.session.rev += 1;
-        self.pending = Some(Pending::GitAsk { change, plan, bound });
+        self.pending = Some(Pending::GitAsk {
+            change,
+            plan,
+            bound,
+        });
     }
 
     /// Changes of this kind are made without asking, as it stands at this moment: also
@@ -1351,12 +1741,27 @@ impl Agent {
         // (a name no file of a vault has: folders that start with a dot are not listed)
         let key = PathBuf::from(".agent").join(format!("python-{}.py", self.codes));
         self.allowed.follow(core.vault.folder());
-        let may = Change::PYTHON.iter().filter(|(_, change)| self.allowed.has(*change)).map(|(kind, _)| *kind).collect();
+        let may = Change::PYTHON
+            .iter()
+            .filter(|(_, change)| self.allowed.has(*change))
+            .map(|(kind, _)| *kind)
+            .collect();
         let wake = core.wake;
-        let started = notes_script::scripts_mut(core).map(|scripts| scripts.run_code(key.clone(), code.clone(), &vault, None, Gate::Agent { may }, wake));
+        let started = notes_script::scripts_mut(core).map(|scripts| {
+            scripts.run_code(
+                key.clone(),
+                code.clone(),
+                &vault,
+                None,
+                Gate::Agent { may },
+                wake,
+            )
+        });
         match started {
             Some(()) => self.pending = Some(Pending::Python { key, code }),
-            None => self.answer_tool(Err("Python is not available in this build of the app.".into())),
+            None => self.answer_tool(Err(
+                "Python is not available in this build of the app.".into()
+            )),
         }
     }
 
@@ -1370,14 +1775,23 @@ impl Agent {
                 }
                 return;
             }
-            Some(Pending::GitPlan { .. } | Pending::GitAsk { .. } | Pending::EditCheck { .. }) => return,
+            Some(Pending::GitPlan { .. } | Pending::GitAsk { .. } | Pending::EditCheck { .. }) => {
+                return;
+            }
             // (over once git has told what came of this very thing: a pull is two steps of
             // one, and a commit may wait for who makes it — which is an outcome too)
             Some(Pending::Git { op }) => {
                 let git = core.git.as_ref();
-                let (ended, begun, doing) = (git.and_then(|git| git.outcome_op()), git.map(|git| git.op()), core.git_doing());
+                let (ended, begun, doing) = (
+                    git.and_then(|git| git.outcome_op()),
+                    git.map(|git| git.op()),
+                    core.git_doing(),
+                );
                 if ended == Some(*op) && (doing.is_none() || begun != Some(*op)) {
-                    let said = core.git_outcome().map_or_else(|| Err("Nothing is known of how it ended.".into()), |(_, outcome)| tools::git_outcome(outcome));
+                    let said = core.git_outcome().map_or_else(
+                        || Err("Nothing is known of how it ended.".into()),
+                        |(_, outcome)| tools::git_outcome(outcome),
+                    );
                     self.answer_tool(said);
                 } else if begun != Some(*op) || doing.is_none() {
                     // (the vault was left, or git stopped: what is done there now, or
@@ -1388,7 +1802,9 @@ impl Agent {
             }
             _ => {}
         }
-        let Some(Pending::Python { key, code }) = &self.pending else { return };
+        let Some(Pending::Python { key, code }) = &self.pending else {
+            return;
+        };
         let Some(run) = notes_script::run_of(core, key) else {
             return self.answer_tool(Err("The code was stopped.".into()));
         };
@@ -1403,7 +1819,12 @@ impl Agent {
             notes_script::State::Asking(what) => {
                 if s.asking.is_none() {
                     let kinds = run.asking.map(Change::of).into_iter().collect();
-                    s.asking = Some(Asking::of(kinds, what.clone(), code.clone(), Answer::AllowAlways));
+                    s.asking = Some(Asking::of(
+                        kinds,
+                        what.clone(),
+                        code.clone(),
+                        Answer::AllowAlways,
+                    ));
                     s.rev += 1;
                 }
             }
@@ -1416,11 +1837,17 @@ impl Agent {
             over => {
                 let printed = run.text().to_string();
                 let given = match over {
-                    notes_script::State::Done if printed.trim().is_empty() => Ok("(The code ran, and printed nothing.)\n".to_string()),
+                    notes_script::State::Done if printed.trim().is_empty() => {
+                        Ok("(The code ran, and printed nothing.)\n".to_string())
+                    }
                     notes_script::State::Done => Ok(printed),
-                    notes_script::State::Stopped => Err(format!("{printed}\n[The user stopped the code.]\n")),
+                    notes_script::State::Stopped => {
+                        Err(format!("{printed}\n[The user stopped the code.]\n"))
+                    }
                     // (its traceback is the end of what it printed; what else went wrong is said)
-                    notes_script::State::Failed(why) => Err(format!("{printed}\n{why}").trim_end().to_string() + "\n"),
+                    notes_script::State::Failed(why) => {
+                        Err(format!("{printed}\n{why}").trim_end().to_string() + "\n")
+                    }
                     _ => Err(printed),
                 };
                 let key = key.clone();
@@ -1434,7 +1861,13 @@ impl Agent {
 
     /// Take in what was answered since the last look, answer the tools the model called,
     /// and look again for an endpoint that was out of reach, where that is due.
-    fn take_in(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn take_in(
+        &mut self,
+        core: &mut Core,
+        now: Instant,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         // (no file is read for this while the vault stays the same: what another running
         // app changed is read before anything is decided by it — `call`, `run_python`,
         // `run_python`, `decide` — and, every `LOOK`, while the settings show it)
@@ -1446,7 +1879,9 @@ impl Agent {
         if let Some(read) = self.key_load.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(read) => Some(read),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(key::Unavailable(tr("The request could not be started.").to_string()))),
+            Err(TryRecvError::Disconnected) => Some(Err(key::Unavailable(
+                tr("The request could not be started.").to_string(),
+            ))),
         }) {
             self.key_load = None;
             match read {
@@ -1455,7 +1890,10 @@ impl Agent {
                     if read.moved {
                         core.stored.agent_key = Default::default();
                     }
-                    self.key_state = Some(KeyState::Read { set: read.key.is_some(), place: read.place });
+                    self.key_state = Some(KeyState::Read {
+                        set: read.key.is_some(),
+                        place: read.place,
+                    });
                     self.key = read.key.unwrap_or_default();
                 }
                 Err(key::Unavailable(why)) => self.key_state = Some(KeyState::Unavailable(why)),
@@ -1524,22 +1962,39 @@ impl Agent {
                 // (the user's time is not the turn's)
                 self.turn_until = None;
             } else if now >= *self.turn_until.get_or_insert(now + MAX_TURN) {
-                self.end_turn(State::Failed(tr("Stopped: the turn took longer than {} minutes.").replace("{}", &(MAX_TURN.as_secs() / 60).to_string())));
+                self.end_turn(State::Failed(
+                    tr("Stopped: the turn took longer than {} minutes.")
+                        .replace("{}", &(MAX_TURN.as_secs() / 60).to_string()),
+                ));
             }
         }
         self.keep(now, out);
-        out.extend(self.told.drain(..).map(|msg| Effect::Error { msg, file: None }));
+        out.extend(
+            self.told
+                .drain(..)
+                .map(|msg| Effect::Error { msg, file: None }),
+        );
         if matches!(self.reach, Reach::Unreachable(_)) && self.probe.is_none() {
             if self.probe_at.is_none_or(|due| due <= now) {
                 self.check(core.wake);
                 self.probe_at = Some(now + RETRY);
             }
             // (the frontend looks in again when the next look is due)
-            out.push(Effect::WakeAfter(self.probe_at.map_or(RETRY, |at| at.saturating_duration_since(now))));
+            out.push(Effect::WakeAfter(
+                self.probe_at
+                    .map_or(RETRY, |at| at.saturating_duration_since(now)),
+            ));
         }
     }
 
-    fn take(&mut self, up: turn::Up, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn take(
+        &mut self,
+        up: turn::Up,
+        core: &mut Core,
+        now: Instant,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         let s = &mut self.session;
         match up {
             turn::Up::Text(text) => {
@@ -1549,15 +2004,32 @@ impl Agent {
             turn::Up::Thinking(text) => s.grow(text, true),
             turn::Up::Call { name, args } => self.call(name, args, core, docs, out),
             turn::Up::Waiting(wait) => {
-                s.waiting = Some(tr("The endpoint is busy: asking again in {} s.").replace("{}", &wait.as_secs().max(1).to_string()));
+                s.waiting = Some(
+                    tr("The endpoint is busy: asking again in {} s.")
+                        .replace("{}", &wait.as_secs().max(1).to_string()),
+                );
                 s.rev += 1;
             }
             turn::Up::Step { messages, usage } => {
                 // how full the context is: the endpoint's count of this request and what it
                 // answered, and what the tools gave on top; all of it estimated where it counts nothing
-                let size = |ms: &[&Message]| if ms.is_empty() { 0 } else { provider::tokens(&serde_json::to_string(ms).unwrap_or_default()) };
+                let size = |ms: &[&Message]| {
+                    if ms.is_empty() {
+                        0
+                    } else {
+                        provider::tokens(&serde_json::to_string(ms).unwrap_or_default())
+                    }
+                };
                 s.context = match usage.context {
-                    Some(counted) => counted + size(&messages.iter().filter(|m| matches!(m, Message::User { .. })).collect::<Vec<_>>()),
+                    Some(counted) => {
+                        counted
+                            + size(
+                                &messages
+                                    .iter()
+                                    .filter(|m| matches!(m, Message::User { .. }))
+                                    .collect::<Vec<_>>(),
+                            )
+                    }
                     None => s.context + size(&messages.iter().collect::<Vec<_>>()),
                 };
                 s.waiting = None;
@@ -1576,7 +2048,11 @@ impl Agent {
                 }
             }
             turn::Up::Failed(f) => {
-                let why = if f.why.is_empty() { tr("The endpoint did not answer.").to_string() } else { f.why };
+                let why = if f.why.is_empty() {
+                    tr("The endpoint did not answer.").to_string()
+                } else {
+                    f.why
+                };
                 self.end_turn(State::Failed(why.clone()));
                 if f.unreachable {
                     self.lost(why, now);
@@ -1611,13 +2087,21 @@ impl notes_core::agent::Host for Agent {
 
     fn rename(&mut self, core: &mut Core, id: &str, title: &str, out: &mut Vec<Effect>) {
         if let Err(e) = Agent::rename(self, id, title, core) {
-            out.push(Effect::Error { msg: tr("The session of the agent could not be renamed ({}).").replace("{}", &e.to_string()), file: None });
+            out.push(Effect::Error {
+                msg: tr("The session of the agent could not be renamed ({}).")
+                    .replace("{}", &e.to_string()),
+                file: None,
+            });
         }
     }
 
     fn delete(&mut self, core: &mut Core, id: &str, out: &mut Vec<Effect>) {
         if let Err(e) = Agent::delete(self, id, core) {
-            out.push(Effect::Error { msg: tr("The session of the agent could not be deleted ({}). It stays as it is.").replace("{}", &e.to_string()), file: None });
+            out.push(Effect::Error {
+                msg: tr("The session of the agent could not be deleted ({}). It stays as it is.")
+                    .replace("{}", &e.to_string()),
+                file: None,
+            });
         }
     }
 
@@ -1633,7 +2117,14 @@ impl notes_core::agent::Host for Agent {
         Agent::compact(self, core);
     }
 
-    fn send(&mut self, core: &mut Core, text: String, note: Option<PathBuf>, line: Option<usize>, selection: String) {
+    fn send(
+        &mut self,
+        core: &mut Core,
+        text: String,
+        note: Option<PathBuf>,
+        line: Option<usize>,
+        selection: String,
+    ) {
         Agent::send_with(self, &text, note.as_deref(), line, &selection, core);
     }
 
@@ -1655,7 +2146,10 @@ impl notes_core::agent::Host for Agent {
         self.unsaved |= self.running();
         let kept = self.persist();
         // (what failed is told by who asked, and tried again as ever: `Agent::keep`)
-        self.keep_at = kept.as_ref().err().map(|_| self.keep_at.unwrap_or_else(Instant::now));
+        self.keep_at = kept
+            .as_ref()
+            .err()
+            .map(|_| self.keep_at.unwrap_or_else(Instant::now));
         kept.map_err(|e| e.to_string())
     }
 
@@ -1671,11 +2165,23 @@ impl notes_core::agent::Host for Agent {
         made.is_ok()
     }
 
-    fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn decide(
+        &mut self,
+        core: &mut Core,
+        answer: Answer,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         Agent::decide(self, core, answer, docs, out);
     }
 
-    fn answer(&mut self, core: &mut Core, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn answer(
+        &mut self,
+        core: &mut Core,
+        answer: String,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         Agent::answer(self, core, answer, docs, out);
     }
 
@@ -1686,15 +2192,36 @@ impl notes_core::agent::Host for Agent {
     }
 
     fn transcript(&self) -> Option<(String, String)> {
-        let name = tr("Agent session {}").replace("{}", &notes_core::clock::now().strftime("%Y-%m-%d %H%M").to_string());
+        let name = tr("Agent session {}").replace(
+            "{}",
+            &notes_core::clock::now()
+                .strftime("%Y-%m-%d %H%M")
+                .to_string(),
+        );
         Some((name, self.markdown()?))
     }
 
     fn last_answer(&self) -> Option<String> {
-        self.session.items.iter().rev().find_map(|i| if let Item::Text(said) = i { Some(said.trim().to_string()) } else { None }).filter(|said| !said.is_empty())
+        self.session
+            .items
+            .iter()
+            .rev()
+            .find_map(|i| {
+                if let Item::Text(said) = i {
+                    Some(said.trim().to_string())
+                } else {
+                    None
+                }
+            })
+            .filter(|said| !said.is_empty())
     }
 
-    fn ask_once(&mut self, core: &Core, system: String, prompt: String) -> Result<u64, notes_core::agent::Unasked> {
+    fn ask_once(
+        &mut self,
+        core: &Core,
+        system: String,
+        prompt: String,
+    ) -> Result<u64, notes_core::agent::Unasked> {
         use notes_core::agent::Unasked;
         if !self.configured() || matches!(self.reach, Reach::Unreachable(_)) {
             return Err(Unasked::Nobody);
@@ -1716,7 +2243,15 @@ impl notes_core::agent::Host for Agent {
         let answer = self.once[at].1.taken()?;
         self.once.remove(at);
         // (none: its thread ended without a word)
-        Some(answer.unwrap_or_else(|| Err(provider::Failure::ours(tr("The request could not be started.").to_string()))).map_err(|failure| failure.why))
+        Some(
+            answer
+                .unwrap_or_else(|| {
+                    Err(provider::Failure::ours(
+                        tr("The request could not be started.").to_string(),
+                    ))
+                })
+                .map_err(|failure| failure.why),
+        )
     }
 
     fn drop_once(&mut self, ticket: u64) {
@@ -1740,10 +2275,17 @@ pub fn setup(core: &mut Core) {
     agent.restore = true;
     let (tx, rx) = channel();
     let store = key::store();
-    let started = std::thread::Builder::new().name("notes-agent-key".into()).spawn(move || {
-        let _ = tx.send(key::load(&*store, key::AGENT_KEY, Some(&in_settings), key::FALLBACK));
-        wake();
-    });
+    let started = std::thread::Builder::new()
+        .name("notes-agent-key".into())
+        .spawn(move || {
+            let _ = tx.send(key::load(
+                &*store,
+                key::AGENT_KEY,
+                Some(&in_settings),
+                key::FALLBACK,
+            ));
+            wake();
+        });
     (agent.key_state, agent.key_load) = (Some(KeyState::Reading), started.is_ok().then_some(rx));
 }
 
@@ -1762,26 +2304,42 @@ pub fn hold_key(core: &mut Core) -> std::sync::mpsc::Sender<Result<key::Loaded, 
 /// was typed (an empty one: none any more): put into the settings of `core` and into the
 /// password store, and taken by the agent at once. Why the key could not be kept, where it
 /// could not; the endpoint is taken all the same.
-pub fn save_settings(core: &mut Core, endpoint: Endpoint, new_key: Option<String>) -> Result<(), String> {
+pub fn save_settings(
+    core: &mut Core,
+    endpoint: Endpoint,
+    new_key: Option<String>,
+) -> Result<(), String> {
     core.stored.agent = serde_json::to_value(&endpoint).unwrap_or_default();
     let mut kept = Ok(());
     let mut placed = None;
     if let Some(new) = &new_key {
         match key::save(&*key::store(), key::AGENT_KEY, new, key::FALLBACK) {
             Ok(place) => {
-                core.stored.agent_key = if place == key::Place::Settings { key::Secret::new(new.clone()) } else { Default::default() };
+                core.stored.agent_key = if place == key::Place::Settings {
+                    key::Secret::new(new.clone())
+                } else {
+                    Default::default()
+                };
                 placed = Some(place);
             }
             Err(key::Unavailable(why)) => kept = Err(why),
         }
     }
-    let Some(agent) = agent_mut(core) else { return kept };
+    let Some(agent) = agent_mut(core) else {
+        return kept;
+    };
     let key = match (&new_key, &kept) {
         (Some(new), Ok(())) => new.clone(),
         _ => agent.key.clone(),
     };
     if let Some(place) = placed {
-        (agent.key_state, agent.key_load) = (Some(KeyState::Read { set: !key.is_empty(), place }), None);
+        (agent.key_state, agent.key_load) = (
+            Some(KeyState::Read {
+                set: !key.is_empty(),
+                place,
+            }),
+            None,
+        );
     }
     agent.configure(endpoint, key);
     kept
@@ -1792,7 +2350,9 @@ pub fn save_settings(core: &mut Core, endpoint: Endpoint, new_key: Option<String
 fn with_scripts<R>(core: &mut Core, f: impl FnOnce(&mut Scripts, &mut Core) -> R) -> Option<R> {
     let mut host = core.scripts.take()?;
     let any: &mut dyn Any = host.as_mut();
-    let done = any.downcast_mut::<Scripts>().map(|scripts| f(scripts, core));
+    let done = any
+        .downcast_mut::<Scripts>()
+        .map(|scripts| f(scripts, core));
     core.scripts = Some(host);
     done
 }

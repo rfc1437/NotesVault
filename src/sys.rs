@@ -8,7 +8,9 @@ pub fn png_bytes(img: &eframe::egui::ColorImage) -> std::io::Result<Vec<u8>> {
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-    enc.write_header().and_then(|mut w| w.write_image_data(&bytes)).map_err(std::io::Error::other)?;
+    enc.write_header()
+        .and_then(|mut w| w.write_image_data(&bytes))
+        .map_err(std::io::Error::other)?;
     Ok(out)
 }
 
@@ -66,7 +68,9 @@ pub fn install_url_handler() {
     let h: Retained<Handler> = unsafe { msg_send![Handler::alloc(), init] };
     let cls = objc2::class!(NSAppleEventManager);
     let mgr: Retained<AnyObject> = unsafe { msg_send![cls, sharedAppleEventManager] };
-    let _: () = unsafe { msg_send![&*mgr, setEventHandler: &*h, andSelector: sel!(handleGetURL:withReplyEvent:), forEventClass: GURL, andEventID: GURL] };
+    let _: () = unsafe {
+        msg_send![&*mgr, setEventHandler: &*h, andSelector: sel!(handleGetURL:withReplyEvent:), forEventClass: GURL, andEventID: GURL]
+    };
     // the manager keeps a weak reference; the handler lives as long as the app
     std::mem::forget(h);
 }
@@ -88,7 +92,10 @@ pub use notes_core::sys::{open_external, reveal, speak};
 #[cfg(target_os = "macos")]
 pub fn share_services() -> Vec<String> {
     // the system answers for a file that exists; ours is a new empty one and nobody else's
-    with_share_probe(&std::env::temp_dir(), |probe| services_for(probe).into_iter().map(|(t, _)| t).collect()).unwrap_or_default()
+    with_share_probe(&std::env::temp_dir(), |probe| {
+        services_for(probe).into_iter().map(|(t, _)| t).collect()
+    })
+    .unwrap_or_default()
 }
 
 /// Run `ask` with a new empty Markdown file in `dir` that this call alone made, and take that
@@ -100,7 +107,11 @@ fn with_share_probe<T>(dir: &Path, ask: impl FnOnce(&Path) -> T) -> std::io::Res
     let (probe, made) = loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let probe = dir.join(format!("Notes Vault share {}-{n}.md", std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
             Ok(made) => break (probe, made),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
@@ -118,7 +129,9 @@ pub fn share_services() -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn file_items(path: &Path) -> objc2::rc::Retained<objc2_foundation::NSArray<objc2_foundation::NSURL>> {
+fn file_items(
+    path: &Path,
+) -> objc2::rc::Retained<objc2_foundation::NSArray<objc2_foundation::NSURL>> {
     use objc2_foundation::{NSArray, NSString, NSURL};
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     NSArray::from_retained_slice(&[url])
@@ -132,7 +145,8 @@ fn services_for(path: &Path) -> Vec<(String, objc2::rc::Retained<objc2::runtime:
     use objc2::{class, msg_send};
     use objc2_foundation::NSString;
     let items = file_items(path);
-    let list: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSSharingService), sharingServicesForItems: &*items] };
+    let list: Option<Retained<AnyObject>> =
+        unsafe { msg_send![class!(NSSharingService), sharingServicesForItems: &*items] };
     let Some(list) = list else { return vec![] };
     let n: usize = unsafe { msg_send![&*list, count] };
     (0..n)
@@ -176,7 +190,10 @@ mod dpi_drag {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS, WM_DPICHANGED, WM_NCDESTROY, WM_WINDOWPOSCHANGING};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS, WM_DPICHANGED, WM_NCDESTROY,
+        WM_WINDOWPOSCHANGING,
+    };
 
     const ID: usize = 0x4e56;
 
@@ -228,7 +245,14 @@ mod dpi_drag {
         })
     }
 
-    unsafe extern "system" fn hook(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    unsafe extern "system" fn hook(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
         match msg {
             WM_DPICHANGED => {
                 SUGGESTED.set(Some(unsafe { *(lp as *const RECT) }));
@@ -265,10 +289,17 @@ mod tests {
     struct Own(std::path::PathBuf);
     impl Own {
         fn new(name: &str) -> Own {
-            (0..).map(|i| std::env::temp_dir().join(format!("nv-{name}-{}-{i}", std::process::id()))).find(|d| std::fs::create_dir(d).is_ok()).map(Own).unwrap()
+            (0..)
+                .map(|i| std::env::temp_dir().join(format!("nv-{name}-{}-{i}", std::process::id())))
+                .find(|d| std::fs::create_dir(d).is_ok())
+                .map(Own)
+                .unwrap()
         }
         fn names(&self) -> Vec<String> {
-            let mut v: Vec<_> = std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            let mut v: Vec<_> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
             v.sort();
             v
         }
@@ -285,8 +316,20 @@ mod tests {
         // files of other owners under every name the next calls would try, and the old fixed name
         let mut theirs = vec![dir.0.join("Notes Vault share.md")];
         let first = super::with_share_probe(&dir.0, |p| p.to_path_buf()).unwrap();
-        let n: u64 = first.file_stem().unwrap().to_str().unwrap().rsplit('-').next().unwrap().parse().unwrap();
-        theirs.extend((n + 1..n + 40).map(|i| dir.0.join(format!("Notes Vault share {}-{i}.md", std::process::id()))));
+        let n: u64 = first
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .rsplit('-')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        theirs.extend((n + 1..n + 40).map(|i| {
+            dir.0
+                .join(format!("Notes Vault share {}-{i}.md", std::process::id()))
+        }));
         for t in &theirs {
             std::fs::write(t, "someone's work").unwrap();
         }
@@ -298,7 +341,10 @@ mod tests {
                     s.spawn(|| {
                         super::with_share_probe(&dir.0, |p| {
                             gate.wait();
-                            assert!(std::fs::read(p).unwrap().is_empty() && p.extension().unwrap() == "md");
+                            assert!(
+                                std::fs::read(p).unwrap().is_empty()
+                                    && p.extension().unwrap() == "md"
+                            );
                             p.to_path_buf()
                         })
                         .unwrap()
@@ -311,11 +357,18 @@ mod tests {
         assert_eq!(distinct.len(), 16, "every call has a file of its own");
         assert!(made.iter().all(|m| !theirs.contains(m)));
         // the probes are gone, with nothing left of their removal; the others' files are whole
-        let mut kept: Vec<_> = theirs.iter().map(|t| t.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        let mut kept: Vec<_> = theirs
+            .iter()
+            .map(|t| t.file_name().unwrap().to_str().unwrap().to_string())
+            .collect();
         kept.sort();
         assert_eq!(dir.names(), kept);
         for t in &theirs {
-            assert_eq!(std::fs::read_to_string(t).unwrap(), "someone's work", "{t:?}");
+            assert_eq!(
+                std::fs::read_to_string(t).unwrap(),
+                "someone's work",
+                "{t:?}"
+            );
         }
     }
 

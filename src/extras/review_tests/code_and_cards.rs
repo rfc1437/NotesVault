@@ -29,22 +29,46 @@ fn assert_links(app: &App, file: &str, to: &str, count: usize) {
     let links = &app.core.vault.note(Path::new(file)).unwrap().links;
     assert_eq!(links.len(), count, "{file}: {links:?}");
     for link in links {
-        assert_eq!(app.core.vault.resolve(link).as_deref(), Some(Path::new(to)), "{file}: {link}");
+        assert_eq!(
+            app.core.vault.resolve(link).as_deref(),
+            Some(Path::new(to)),
+            "{file}: {link}"
+        );
     }
 }
 
 #[test]
 fn code_examples_are_neither_counted_nor_renamed() {
-    let (vault, mut app) = Vault::open("code-rename", &[("Old.md", SOURCE.as_bytes()), ("Guide.md", guide("Old").as_bytes()), ("Examples.md", EXAMPLES.as_bytes())]);
+    let (vault, mut app) = Vault::open(
+        "code-rename",
+        &[
+            ("Old.md", SOURCE.as_bytes()),
+            ("Guide.md", guide("Old").as_bytes()),
+            ("Examples.md", EXAMPLES.as_bytes()),
+        ],
+    );
     assert_links(&app, "Guide.md", "Old.md", 8);
     assert_links(&app, "Examples.md", "Old.md", 0);
-    let back: Vec<_> = app.core.vault.backlinks(Path::new("Old.md")).iter().map(|n| rel_str(&n.rel)).collect();
-    assert_eq!(back, ["Guide.md"], "a note that only shows how to link does not link");
+    let back: Vec<_> = app
+        .core
+        .vault
+        .backlinks(Path::new("Old.md"))
+        .iter()
+        .map(|n| rel_str(&n.rel))
+        .collect();
+    assert_eq!(
+        back,
+        ["Guide.md"],
+        "a note that only shows how to link does not link"
+    );
 
     app.rename("Old.md".into(), "New".into());
     assert_eq!(read(&vault, "Guide.md"), guide("New"));
     assert_eq!(read(&vault, "Examples.md"), EXAMPLES);
-    assert_eq!(read(&vault, "New.md"), SOURCE.replace("self [[Old#", "self [[New#"));
+    assert_eq!(
+        read(&vault, "New.md"),
+        SOURCE.replace("self [[Old#", "self [[New#")
+    );
     assert_links(&app, "Guide.md", "New.md", 8);
 }
 
@@ -59,7 +83,14 @@ fn nested(name: &str) -> String {
 #[test]
 fn nested_and_tilde_fences_and_wrapped_code_spans_keep_their_literals() {
     for merge in [false, true] {
-        let (vault, mut app) = Vault::open(if merge { "fence-merge" } else { "fence-rename" }, &[("Old.md", b"source"), ("Other.md", b"other"), ("Syntax.md", nested("Old").as_bytes())]);
+        let (vault, mut app) = Vault::open(
+            if merge { "fence-merge" } else { "fence-rename" },
+            &[
+                ("Old.md", b"source"),
+                ("Other.md", b"other"),
+                ("Syntax.md", nested("Old").as_bytes()),
+            ],
+        );
         assert_links(&app, "Syntax.md", "Old.md", 4);
         let to = if merge {
             app.open("Old.md".into(), false);
@@ -83,7 +114,10 @@ fn code_examples_stay_when_a_note_moves_to_another_folder() {
     app.rescan();
     app.move_path("Dir/Old.md".into(), "Archive".into());
     assert!(vault.0.join("Archive/Old.md").is_file());
-    assert_eq!(read(&vault, "Refs.md"), "[[Archive/Old#h|label]] and `[[Dir/Old]]`\n```\n![[Dir/Old]]\n```\n| [[Archive/Old\\|cell]] |");
+    assert_eq!(
+        read(&vault, "Refs.md"),
+        "[[Archive/Old#h|label]] and `[[Dir/Old]]`\n```\n![[Dir/Old]]\n```\n| [[Archive/Old\\|cell]] |"
+    );
     assert_links(&app, "Refs.md", "Archive/Old.md", 2);
 }
 
@@ -91,13 +125,23 @@ fn code_examples_stay_when_a_note_moves_to_another_folder() {
 fn merge_leaves_code_examples_and_retargets_cards_in_open_and_closed_canvases() {
     let (vault, mut app) = Vault::open(
         "code-merge",
-        &[("Old.md", SOURCE.as_bytes()), ("Other.md", b"other `[[Old]]`"), ("Guide.md", guide("Old").as_bytes()), ("Examples.md", EXAMPLES.as_bytes()), ("Closed.canvas", BOARD), ("Open.canvas", BOARD)],
+        &[
+            ("Old.md", SOURCE.as_bytes()),
+            ("Other.md", b"other `[[Old]]`"),
+            ("Guide.md", guide("Old").as_bytes()),
+            ("Examples.md", EXAMPLES.as_bytes()),
+            ("Closed.canvas", BOARD),
+            ("Open.canvas", BOARD),
+        ],
     );
     app.open("Open.canvas".into(), false);
     app.open("Old.md".into(), true);
     app.merge_into("Other.md".into());
     assert!(!vault.0.join("Old.md").exists());
-    assert_eq!(read(&vault, "Other.md"), "other `[[Old]]`\n\nsource `[[Old]]` self [[Other#Intro]]");
+    assert_eq!(
+        read(&vault, "Other.md"),
+        "other `[[Old]]`\n\nsource `[[Old]]` self [[Other#Intro]]"
+    );
     assert_eq!(read(&vault, "Guide.md"), guide("Other"));
     assert_eq!(read(&vault, "Examples.md"), EXAMPLES);
     assert_links(&app, "Guide.md", "Other.md", 8);
@@ -109,9 +153,18 @@ fn merge_leaves_code_examples_and_retargets_cards_in_open_and_closed_canvases() 
     for name in ["Closed.canvas", "Open.canvas"] {
         assert_canvas_eq(&board(&fs::read(vault.0.join(name)).unwrap()), &expected);
     }
-    assert_canvas_eq(&serde_json::to_value(&app.canvases[Path::new("Open.canvas")].doc).unwrap(), &expected);
-    assert!(!app.canvases.contains_key(Path::new("Closed.canvas")), "a board without a tab is let go once its cards are saved");
-    assert!(app.core.vault.dirty().is_empty(), "a whole merge leaves nothing behind");
+    assert_canvas_eq(
+        &serde_json::to_value(&app.canvases[Path::new("Open.canvas")].doc).unwrap(),
+        &expected,
+    );
+    assert!(
+        !app.canvases.contains_key(Path::new("Closed.canvas")),
+        "a board without a tab is let go once its cards are saved"
+    );
+    assert!(
+        app.core.vault.dirty().is_empty(),
+        "a whole merge leaves nothing behind"
+    );
 }
 
 /// The merge is whole on disk, also for the vault opened again.
@@ -121,15 +174,29 @@ fn assert_finished(vault: &Vault, mut expected: serde_json::Value) {
     }
     for _ in 0..2 {
         let app = reopen(&vault.0);
-        assert_canvas_eq(&board(&fs::read(vault.0.join("Closed.canvas")).unwrap()), &expected);
+        assert_canvas_eq(
+            &board(&fs::read(vault.0.join("Closed.canvas")).unwrap()),
+            &expected,
+        );
         assert_eq!(read(vault, "Other.md"), "other\n\nsource");
         assert_eq!(read(vault, "Refs.md"), "[[Other]] `[[Old]]`");
         assert!(!vault.0.join("Old.md").exists() && vault.0.join(".trash/Old.md").is_file());
-        assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty() && app.error.is_none(), "{:?}", app.error);
+        assert!(
+            app.core.vault.dirty().is_empty()
+                && app.core.vault.conflicts().is_empty()
+                && app.error.is_none(),
+            "{:?}",
+            app.error
+        );
     }
 }
 
-const MERGE_FILES: [(&str, &[u8]); 4] = [("Old.md", b"source"), ("Other.md", b"other"), ("Refs.md", b"[[Old]] `[[Old]]`"), ("Closed.canvas", BOARD)];
+const MERGE_FILES: [(&str, &[u8]); 4] = [
+    ("Old.md", b"source"),
+    ("Other.md", b"other"),
+    ("Refs.md", b"[[Old]] `[[Old]]`"),
+    ("Closed.canvas", BOARD),
+];
 
 /// The card update of a closed board cannot be written during the merge. With `sync`, another
 /// program also changes the board before the app gets to it again.
@@ -150,7 +217,13 @@ fn merge_with_blocked_board(name: &str, sync: bool) {
     assert!(path.is_dir(), "the board write was not reached");
     assert_eq!(read(&vault, "Other.md"), "other\n\nsource");
     assert_eq!(read(&vault, "Refs.md"), "[[Other]] `[[Old]]`");
-    assert!(app.core.vault.dirty().contains_key(Path::new("Closed.canvas")), "the card is an edit that waits");
+    assert!(
+        app.core
+            .vault
+            .dirty()
+            .contains_key(Path::new("Closed.canvas")),
+        "the card is an edit that waits"
+    );
     fs::remove_dir(&path).unwrap();
     fs::rename(path.with_extension("backup"), &path).unwrap();
     let mut expected = board(BOARD);
@@ -162,7 +235,12 @@ fn merge_with_blocked_board(name: &str, sync: bool) {
         // waits for the user's answer
         app.flush();
         assert_eq!(board(&fs::read(&path).unwrap()), expected);
-        assert!(app.core.vault.dirty().contains_key(Path::new("Closed.canvas")));
+        assert!(
+            app.core
+                .vault
+                .dirty()
+                .contains_key(Path::new("Closed.canvas"))
+        );
         return;
     }
     // the next save writes the card

@@ -66,12 +66,22 @@ pub struct Listed {
 
 /// What the properties at the top of a skill's note say of it, and where its text begins.
 fn front(text: &str) -> (Option<String>, Option<String>, &str) {
-    let Some(rest) = text.strip_prefix("---\n") else { return (None, None, text) };
-    let Some(end) = rest.find("\n---") else { return (None, None, text) };
-    let value = |key: &str| {
-        rest[..end].lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).map(|v| v.trim().trim_matches(['"', '\'']).to_string()).filter(|v| !v.is_empty())
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return (None, None, text);
     };
-    let body = rest[end + 4..].trim_start_matches(['-']).trim_start_matches('\n');
+    let Some(end) = rest.find("\n---") else {
+        return (None, None, text);
+    };
+    let value = |key: &str| {
+        rest[..end]
+            .lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
+            .map(|v| v.trim().trim_matches(['"', '\'']).to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let body = rest[end + 4..]
+        .trim_start_matches(['-'])
+        .trim_start_matches('\n');
     (value("name"), value("description"), body)
 }
 
@@ -83,14 +93,22 @@ fn of_vault(core: &Core) -> Vec<Listed> {
         .iter()
         .filter_map(|n| {
             let parts: Vec<_> = n.rel.components().collect();
-            let [top, dir, file] = parts.as_slice() else { return None };
-            let is = |c: &std::path::Component, name: &str| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(name);
+            let [top, dir, file] = parts.as_slice() else {
+                return None;
+            };
+            let is = |c: &std::path::Component, name: &str| {
+                c.as_os_str().to_string_lossy().eq_ignore_ascii_case(name)
+            };
             if !is(top, FOLDER) || !is(file, "SKILL.md") {
                 return None;
             }
             let (name, description, _) = front(&n.text);
             let name = name.unwrap_or_else(|| dir.as_os_str().to_string_lossy().into_owned());
-            Some(Listed { name, description: description.unwrap_or_default(), note: Some(n.rel.clone()) })
+            Some(Listed {
+                name,
+                description: description.unwrap_or_default(),
+                note: Some(n.rel.clone()),
+            })
         })
         .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -104,7 +122,11 @@ pub fn all(core: &Core) -> Vec<Listed> {
     let mut skills = of_vault(core);
     for s in &BUILTIN {
         if !skills.iter().any(|v| v.name == s.name) {
-            skills.push(Listed { name: s.name.to_string(), description: s.description.to_string(), note: None });
+            skills.push(Listed {
+                name: s.name.to_string(),
+                description: s.description.to_string(),
+                note: None,
+            });
         }
     }
     skills
@@ -114,7 +136,10 @@ pub fn all(core: &Core) -> Vec<Listed> {
 pub fn text(core: &Core, name: &str) -> Option<String> {
     let skill = all(core).into_iter().find(|s| s.name == name)?;
     match &skill.note {
-        Some(rel) => core.vault.note(Path::new(rel)).map(|n| front(&n.text).2.to_string()),
+        Some(rel) => core
+            .vault
+            .note(Path::new(rel))
+            .map(|n| front(&n.text).2.to_string()),
         None => BUILTIN.iter().find(|s| s.name == name).map(Skill::text),
     }
 }
@@ -122,12 +147,23 @@ pub fn text(core: &Core, name: &str) -> Option<String> {
 /// The text of the skill that `path` names (`skill:name`); none where it names no skill.
 pub fn read(core: &Core, path: &str) -> Option<Result<String, String>> {
     let name = path.trim().strip_prefix(PREFIX)?.trim();
-    Some(text(core, name).ok_or_else(|| format!("There is no skill “{name}”. The skills are: {}.", all(core).iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))))
+    Some(text(core, name).ok_or_else(|| {
+        format!(
+            "There is no skill “{name}”. The skills are: {}.",
+            all(core)
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }))
 }
 
 /// What the model is told of the skills at the start: each by name, with what it is for.
 pub fn index(core: &Core) -> String {
-    let mut text = format!("Skills hold instructions for particular work. Read one with the `read` tool, under the path `{PREFIX}<name>`, when what you are asked to do is what it is for:\n");
+    let mut text = format!(
+        "Skills hold instructions for particular work. Read one with the `read` tool, under the path `{PREFIX}<name>`, when what you are asked to do is what it is for:\n"
+    );
     for s in all(core) {
         text.push_str(&format!("- `{PREFIX}{}`: {}\n", s.name, s.description));
     }
@@ -140,14 +176,25 @@ fn vault_python() -> String {
     let table = |title: &str, pick: &dyn Fn(&str) -> bool| {
         let mut t = format!("### {title}\n\n| Function | What it does |\n| --- | --- |\n");
         for (_, call, does) in API.iter().filter(|(name, _, _)| pick(name)) {
-            t.push_str(&format!("| `vault.{}` | {} |\n", call.replace('|', "\\|"), does.replace('|', "\\|")));
+            t.push_str(&format!(
+                "| `vault.{}` | {} |\n",
+                call.replace('|', "\\|"),
+                does.replace('|', "\\|")
+            ));
         }
         t
     };
     let api = [
-        table("Reading (never asked for)", &|n| !CHANGES.contains(&n) && !TAKES.contains(&n)),
-        table("Changing the vault (the user is asked once)", &|n| CHANGES.contains(&n)),
-        table("Renaming, moving, trashing, merging (the user is asked, separately)", &|n| TAKES.contains(&n)),
+        table("Reading (never asked for)", &|n| {
+            !CHANGES.contains(&n) && !TAKES.contains(&n)
+        }),
+        table("Changing the vault (the user is asked once)", &|n| {
+            CHANGES.contains(&n)
+        }),
+        table(
+            "Renaming, moving, trashing, merging (the user is asked, separately)",
+            &|n| TAKES.contains(&n),
+        ),
     ]
     .join("\n");
     include_str!("../skills/vault-python.md").replace("{API}", api.trim_end())
@@ -164,11 +211,20 @@ mod tests {
         let text = vault_python();
         assert!(!text.contains("{API}"));
         for (name, call, does) in API {
-            assert!(text.contains(&format!("| `vault.{}` | ", call.replace('|', "\\|"))), "vault.{name} is not in the skill");
-            assert!(text.contains(&does.replace('|', "\\|")), "what vault.{name} does is not in the skill");
+            assert!(
+                text.contains(&format!("| `vault.{}` | ", call.replace('|', "\\|"))),
+                "vault.{name} is not in the skill"
+            );
+            assert!(
+                text.contains(&does.replace('|', "\\|")),
+                "what vault.{name} does is not in the skill"
+            );
         }
         // (each under the heading that says what it is asked for)
-        let (changes, takes) = (text.find("### Changing").unwrap(), text.find("### Renaming").unwrap());
+        let (changes, takes) = (
+            text.find("### Changing").unwrap(),
+            text.find("### Renaming").unwrap(),
+        );
         assert!(text.find("`vault.read(path)`").unwrap() < changes);
         assert!((changes..takes).contains(&text.find("`vault.write(path, text)`").unwrap()));
         assert!(text.find("`vault.trash(path)`").unwrap() > takes);

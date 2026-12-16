@@ -32,7 +32,10 @@ pub(crate) struct Canvas {
 
 impl From<Board> for Canvas {
     fn from(board: Board) -> Self {
-        Canvas { board, ..Default::default() }
+        Canvas {
+            board,
+            ..Default::default()
+        }
     }
 }
 
@@ -71,13 +74,23 @@ impl Canvas {
     /// Take the last change back, or make the one taken back last again (`redo`). Whether
     /// there was one. Nothing is edited after it, and a card that is gone is not selected.
     pub fn undo(&mut self, redo: bool) -> bool {
-        let (from, to) = if redo { (&mut self.undone, &mut self.past) } else { (&mut self.past, &mut self.undone) };
+        let (from, to) = if redo {
+            (&mut self.undone, &mut self.past)
+        } else {
+            (&mut self.past, &mut self.undone)
+        };
         let Some(doc) = from.pop() else { return false };
         to.push(std::mem::replace(&mut self.board.doc, doc));
         self.typing = None;
         self.board.editing = None;
         self.board.linking = None;
-        if !self.board.doc.nodes.iter().any(|n| Some(&n.id) == self.board.sel.as_ref()) {
+        if !self
+            .board
+            .doc
+            .nodes
+            .iter()
+            .any(|n| Some(&n.id) == self.board.sel.as_ref())
+        {
             self.board.sel = None;
         }
         self.board.dirty = true;
@@ -111,7 +124,9 @@ impl Docs {
     /// Notes are gone (in the trash, or no longer there when the vault was read again): no
     /// base holds anything of them any more (`Shown::gone`).
     pub fn gone(&mut self, gone: &dyn Fn(&Path) -> bool) {
-        self.bases.values_mut().for_each(|(_, shown)| shown.gone(gone));
+        self.bases
+            .values_mut()
+            .for_each(|(_, shown)| shown.gone(gone));
     }
 }
 
@@ -131,13 +146,24 @@ impl notes_core::vault::Docs for Docs {
     }
     /// Also a cell of a base that holds typed text.
     fn busy(&self, rel: &Path) -> bool {
-        self.unsaved(rel) || self.bases.get(rel).is_some_and(|(_, shown)| shown.edit.is_some() || shown.draft.is_some())
+        self.unsaved(rel)
+            || self
+                .bases
+                .get(rel)
+                .is_some_and(|(_, shown)| shown.edit.is_some() || shown.draft.is_some())
     }
     fn paths(&self) -> Vec<PathBuf> {
-        self.canvases.keys().chain(self.bases.keys()).cloned().collect()
+        self.canvases
+            .keys()
+            .chain(self.bases.keys())
+            .cloned()
+            .collect()
     }
     fn hand_over(&mut self) -> Vec<PathBuf> {
-        self.canvases.iter_mut().filter_map(|(rel, board)| std::mem::take(&mut board.dirty).then(|| rel.clone())).collect()
+        self.canvases
+            .iter_mut()
+            .filter_map(|(rel, board)| std::mem::take(&mut board.dirty).then(|| rel.clone()))
+            .collect()
     }
     fn reload(&mut self, rel: &Path, text: &str) {
         if let Some(board) = self.canvases.get_mut(rel) {
@@ -150,7 +176,12 @@ impl notes_core::vault::Docs for Docs {
             // what it types after this is not taken, `canvas::apply`)
             board.editing = None;
             board.linking = None;
-            if !board.doc.nodes.iter().any(|n| Some(&n.id) == board.sel.as_ref()) {
+            if !board
+                .doc
+                .nodes
+                .iter()
+                .any(|n| Some(&n.id) == board.sel.as_ref())
+            {
                 board.sel = None;
             }
         }
@@ -177,7 +208,9 @@ impl notes_core::vault::Docs for Docs {
         rekey(&mut self.canvases, remap);
         rekey(&mut self.bases, remap);
         // what the open bases hold of the notes (undo, an open cell, the selection) goes along
-        self.bases.values_mut().for_each(|(_, shown)| shown.moved(remap));
+        self.bases
+            .values_mut()
+            .for_each(|(_, shown)| shown.moved(remap));
     }
     fn recard(&mut self, follow: &dyn Fn(&Path, &mut Doc) -> bool) -> Vec<PathBuf> {
         let mut cards = vec![];
@@ -191,12 +224,21 @@ impl notes_core::vault::Docs for Docs {
         cards
     }
     fn hold(&mut self, rel: &Path, doc: Doc) {
-        self.canvases.insert(rel.to_path_buf(), Board { dirty: true, ..Board::new(doc) }.into());
+        self.canvases.insert(
+            rel.to_path_buf(),
+            Board {
+                dirty: true,
+                ..Board::new(doc)
+            }
+            .into(),
+        );
     }
     fn show_canvas(&mut self, rel: &Path, doc: Doc) {
-        self.canvases.insert(rel.to_path_buf(), Board::new(doc).into());
+        self.canvases
+            .insert(rel.to_path_buf(), Board::new(doc).into());
     }
     fn show_base(&mut self, rel: &Path, base: Base) {
-        self.bases.insert(rel.to_path_buf(), (base, Shown::default()));
+        self.bases
+            .insert(rel.to_path_buf(), (base, Shown::default()));
     }
 }

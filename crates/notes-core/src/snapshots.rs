@@ -26,7 +26,8 @@ pub fn snaps_in(dirs: &[PathBuf]) -> Vec<Snap> {
             let name = e.file_name().into_string().ok()?;
             let ts: i64 = name.strip_suffix(".md")?.parse().ok()?;
             // (the type of the entry itself: a link is a link, wherever it leads)
-            (ts >= 0 && format!("{ts}.md") == name && e.file_type().is_ok_and(|t| t.is_file())).then(|| Snap { ts, path: e.path() })
+            (ts >= 0 && format!("{ts}.md") == name && e.file_type().is_ok_and(|t| t.is_file()))
+                .then(|| Snap { ts, path: e.path() })
         })
         .collect();
     v.sort_by_key(|s| -s.ts);
@@ -44,7 +45,9 @@ pub fn own_dir(dir: &Path) -> bool {
 
 /// The metadata of a snapshot file, if it is a file of its own in a snapshot folder of its own.
 pub fn snapshot_meta(path: &Path) -> Option<fs::Metadata> {
-    if !own_dir(path.parent()?) { return None; }
+    if !own_dir(path.parent()?) {
+        return None;
+    }
     fs::symlink_metadata(path).ok().filter(|m| m.is_file())
 }
 
@@ -71,12 +74,21 @@ pub fn read_snap(path: &Path) -> std::io::Result<String> {
 pub fn snap_holds(path: &Path, text: &[u8]) -> bool {
     use std::io::Read as _;
     let mut bytes = vec![];
-    open_snap(path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() && bytes == text
+    open_snap(path)
+        .and_then(|mut f| f.read_to_end(&mut bytes))
+        .is_ok()
+        && bytes == text
 }
 
 /// A snapshot's second as the local date and time, as the picker shows it.
 pub fn fmt_ts(ts: i64) -> String {
-    jiff::Timestamp::from_second(ts).map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+    jiff::Timestamp::from_second(ts)
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 /// The lines a picker shows for the snapshots of these seconds, in their order: each its
@@ -93,7 +105,11 @@ pub fn snap_labels(seconds: &[i64]) -> Vec<String> {
             let label = fmt_ts(*ts);
             let n = seen.entry(label.clone()).or_default();
             *n += 1;
-            if *n == 1 { label } else { format!("{label} ({n})") }
+            if *n == 1 {
+                label
+            } else {
+                format!("{label} ({n})")
+            }
         })
         .collect()
 }
@@ -107,7 +123,11 @@ pub fn snap_labels(seconds: &[i64]) -> Vec<String> {
 // ponytail: a Windows name that is not Unicode is written as U+FFFD and is not read back as
 // itself; write its UTF-16 units out if such names ever have to be told apart
 pub fn snap_name(rel: &Path) -> String {
-    let hex = |name: &mut String, bytes: &[u8]| bytes.iter().for_each(|b| name.push_str(&format!("%{b:02X}")));
+    let hex = |name: &mut String, bytes: &[u8]| {
+        bytes
+            .iter()
+            .for_each(|b| name.push_str(&format!("%{b:02X}")))
+    };
     let mut name = String::new();
     for chunk in path_bytes(rel).utf8_chunks() {
         for c in chunk.valid().chars() {
@@ -161,7 +181,9 @@ pub fn short_key(name: String) -> (String, bool) {
         return (name, false);
     }
     // FNV-1a: the same number for the same path in every version of the app
-    let number = name.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let number = name.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    });
     let mut end = 230;
     while !name.is_char_boundary(end) {
         end -= 1;
@@ -200,7 +222,12 @@ pub const SNAP_PATH: &str = "path";
 pub fn snap_said(dir: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
     const MOST: u64 = 1 << 16;
-    let file = open_regular(&dir.join(SNAP_PATH), fs::OpenOptions::new().read(true), false).ok()?;
+    let file = open_regular(
+        &dir.join(SNAP_PATH),
+        fs::OpenOptions::new().read(true),
+        false,
+    )
+    .ok()?;
     let mut said = vec![];
     file.take(MOST + 1).read_to_end(&mut said).ok()?;
     (said.len() as u64 <= MOST).then_some(said)
@@ -221,7 +248,12 @@ pub enum Diff {
 pub fn line_diff<'a>(old: &'a str, new: &'a str) -> Vec<(Diff, &'a str)> {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.split('\n').collect(), new.split('\n').collect());
     let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let suf = a[pre..]
+        .iter()
+        .rev()
+        .zip(b[pre..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
     let (ma, mb) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
     let mut out: Vec<(Diff, &str)> = a[..pre].iter().map(|l| (Diff::Same, *l)).collect();
     if ma.len().saturating_mul(mb.len()) > 4_000_000 {
@@ -233,7 +265,11 @@ pub fn line_diff<'a>(old: &'a str, new: &'a str) -> Vec<(Diff, &'a str)> {
         let mut lcs = vec![0u32; (ma.len() + 1) * w];
         for i in (0..ma.len()).rev() {
             for j in (0..mb.len()).rev() {
-                lcs[i * w + j] = if ma[i] == mb[j] { lcs[(i + 1) * w + j + 1] + 1 } else { lcs[(i + 1) * w + j].max(lcs[i * w + j + 1]) };
+                lcs[i * w + j] = if ma[i] == mb[j] {
+                    lcs[(i + 1) * w + j + 1] + 1
+                } else {
+                    lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
+                };
             }
         }
         let (mut i, mut j) = (0, 0);
@@ -241,7 +277,8 @@ pub fn line_diff<'a>(old: &'a str, new: &'a str) -> Vec<(Diff, &'a str)> {
             if i < ma.len() && j < mb.len() && ma[i] == mb[j] {
                 out.push((Diff::Same, ma[i]));
                 (i, j) = (i + 1, j + 1);
-            } else if i < ma.len() && (j == mb.len() || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
+            } else if i < ma.len() && (j == mb.len() || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1])
+            {
                 out.push((Diff::Gone, ma[i]));
                 i += 1;
             } else {
@@ -262,9 +299,27 @@ mod diff_tests {
     #[test]
     fn a_line_diff_marks_what_changed() {
         let got = line_diff("# T\none\ntwo\nthree\nend", "# T\none\n2\nthree\nnew\nend");
-        assert_eq!(got, [(Diff::Same, "# T"), (Diff::Same, "one"), (Diff::Gone, "two"), (Diff::Added, "2"), (Diff::Same, "three"), (Diff::Added, "new"), (Diff::Same, "end")]);
-        assert!(line_diff("a\nb", "a\nb").iter().all(|(d, _)| *d == Diff::Same));
+        assert_eq!(
+            got,
+            [
+                (Diff::Same, "# T"),
+                (Diff::Same, "one"),
+                (Diff::Gone, "two"),
+                (Diff::Added, "2"),
+                (Diff::Same, "three"),
+                (Diff::Added, "new"),
+                (Diff::Same, "end")
+            ]
+        );
+        assert!(
+            line_diff("a\nb", "a\nb")
+                .iter()
+                .all(|(d, _)| *d == Diff::Same)
+        );
         assert_eq!(line_diff("", "x"), [(Diff::Gone, ""), (Diff::Added, "x")]);
-        assert_eq!(line_diff("a\nb", "b"), [(Diff::Gone, "a"), (Diff::Same, "b")]);
+        assert_eq!(
+            line_diff("a\nb", "b"),
+            [(Diff::Gone, "a"), (Diff::Same, "b")]
+        );
     }
 }

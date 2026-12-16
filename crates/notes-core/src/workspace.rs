@@ -35,7 +35,10 @@ pub enum Tab {
     /// the vault against the last commit, or (`rev`: the name of a commit) in that commit
     /// against the one before it, or (`rev`: `crate::git::INCOMING`) what a
     /// pull would bring to it. No file, and not kept from one session to the next.
-    Diff { rel: PathBuf, rev: Option<String> },
+    Diff {
+        rel: PathBuf,
+        rev: Option<String>,
+    },
     /// the session of the agent (`crate::agent`), where the sidebar is too narrow for it:
     /// no file, and not kept from one session of the app to the next
     Agent,
@@ -90,9 +93,17 @@ impl Tab {
 /// The title of a tab, as the tab strip shows it.
 pub fn tab_title(t: &Tab) -> String {
     match t {
-        Tab::Note(r) | Tab::Canvas(r) | Tab::Base(r) | Tab::File(r) => r.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        Tab::Note(r) | Tab::Canvas(r) | Tab::Base(r) | Tab::File(r) => r
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         // (a script by its whole name: `plan.py` beside the note `plan`)
-        Tab::Script(r) => r.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        Tab::Script(r) => r
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         Tab::Output(r) => format!("▶ {}", r.file_stem().unwrap_or_default().to_string_lossy()),
         // (the file by its whole name, and which of its changes: a commit by its short name,
         // what a pull would bring as such)
@@ -102,12 +113,22 @@ pub fn tab_title(t: &Tab) -> String {
                 Some(rev) if crate::git::is_incoming_rev(rev) => crate::i18n::tr("incoming"),
                 Some(id) => id.get(..7).unwrap_or(id),
             };
-            format!("{} ({which})", rel.file_name().unwrap_or_default().to_string_lossy())
+            format!(
+                "{} ({which})",
+                rel.file_name().unwrap_or_default().to_string_lossy()
+            )
         }
         Tab::Graph => crate::i18n::tr("Graph view").into(),
         Tab::Agent => crate::i18n::tr("Agent").into(),
         Tab::Empty => crate::i18n::tr("New tab").into(),
-        Tab::Web(u) => u.split("://").nth(1).unwrap_or(u).split('/').next().unwrap_or(u).to_string(),
+        Tab::Web(u) => u
+            .split("://")
+            .nth(1)
+            .unwrap_or(u)
+            .split('/')
+            .next()
+            .unwrap_or(u)
+            .to_string(),
     }
 }
 
@@ -123,7 +144,11 @@ pub struct TabS {
 impl TabS {
     pub fn new(tab: Tab, mode: Mode) -> Self {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        TabS { tab, mode, id: N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+        TabS {
+            tab,
+            mode,
+            id: N.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
     }
 }
 
@@ -148,17 +173,33 @@ pub struct Workspace {
 
 impl Default for Workspace {
     fn default() -> Self {
-        Workspace { tabs: vec![], active: 0, hist: vec![], hist_pos: 0, collapsed: BTreeSet::new(), recent: vec![], bookmarks: vec![], default_mode: Mode::Live, default_reading: false }
+        Workspace {
+            tabs: vec![],
+            active: 0,
+            hist: vec![],
+            hist_pos: 0,
+            collapsed: BTreeSet::new(),
+            recent: vec![],
+            bookmarks: vec![],
+            default_mode: Mode::Live,
+            default_reading: false,
+        }
     }
 }
 
 impl Workspace {
     /// What the active tab shows.
     pub fn tab(&self) -> Tab {
-        self.tabs.get(self.active).map(|t| t.tab.clone()).unwrap_or(Tab::Empty)
+        self.tabs
+            .get(self.active)
+            .map(|t| t.tab.clone())
+            .unwrap_or(Tab::Empty)
     }
     pub fn mode(&self) -> Mode {
-        self.tabs.get(self.active).map(|t| t.mode).unwrap_or(self.default_mode)
+        self.tabs
+            .get(self.active)
+            .map(|t| t.mode)
+            .unwrap_or(self.default_mode)
     }
     /// The file the active tab shows.
     pub fn current(&self) -> Option<PathBuf> {
@@ -166,7 +207,11 @@ impl Workspace {
     }
     /// The mode a new tab on a file gets.
     pub fn new_mode(&self) -> Mode {
-        if self.default_reading { Mode::Reading } else { self.default_mode }
+        if self.default_reading {
+            Mode::Reading
+        } else {
+            self.default_mode
+        }
     }
 
     /// Open tabs as text: first line the active index, then "mode<TAB>file" per tab, then
@@ -181,7 +226,9 @@ impl Workspace {
                 Mode::Reading => "reading",
             };
             let what = match &t.tab {
-                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) => rel_text(p),
+                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) => {
+                    rel_text(p)
+                }
                 // (named so that the active tab is still counted right; never brought back)
                 Tab::Output(_) | Tab::Agent | Tab::Diff { .. } => "\u{1}output".into(),
                 Tab::Graph => "\u{1}graph".into(),
@@ -190,7 +237,11 @@ impl Workspace {
             };
             out.push(format!("{mode}\t{what}"));
         }
-        out.extend(self.collapsed.iter().map(|f| format!("closed\t{}", rel_text(f))));
+        out.extend(
+            self.collapsed
+                .iter()
+                .map(|f| format!("closed\t{}", rel_text(f))),
+        );
         out.join("\n")
     }
 
@@ -202,7 +253,9 @@ impl Workspace {
         let saved: usize = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
         let (mut active, mut tabs) = (0, vec![]);
         for (i, l) in lines.enumerate() {
-            let Some((mode, what)) = l.split_once('\t') else { continue };
+            let Some((mode, what)) = l.split_once('\t') else {
+                continue;
+            };
             if mode == "closed" {
                 continue; // a closed folder: `read_collapsed`
             }
@@ -218,7 +271,9 @@ impl Workspace {
                 // the output of a run is not kept: there is none to show
                 "\u{1}output" => continue,
                 // (a line that names a file outside the vault is no tab of the vault)
-                f => match text_path(f).filter(|f| crate::paths::inside(f) && root.join(f).is_file()) {
+                f => match text_path(f)
+                    .filter(|f| crate::paths::inside(f) && root.join(f).is_file())
+                {
                     Some(f) => Tab::of_file(f),
                     None => continue,
                 },
@@ -233,8 +288,12 @@ impl Workspace {
 
     /// The closed folders saved by `session` that are still folders of the vault at `root`.
     pub fn read_collapsed(s: &str, root: &Path) -> BTreeSet<PathBuf> {
-        let folders = s.lines().filter_map(|l| text_path(l.strip_prefix("closed\t")?));
-        folders.filter(|f| crate::paths::inside(f) && root.join(f).is_dir()).collect()
+        let folders = s
+            .lines()
+            .filter_map(|l| text_path(l.strip_prefix("closed\t")?));
+        folders
+            .filter(|f| crate::paths::inside(f) && root.join(f).is_dir())
+            .collect()
     }
 
     /// Take the tab at `i` out of the strip; the last one leaves an empty tab.
@@ -280,12 +339,21 @@ impl Workspace {
     /// The files of the tabs, shown or in the history, and the closed folders follow a move
     /// (`remap`: old path -> new path).
     pub fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
-        for p in self.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.hist).filter_map(Tab::path_mut) {
+        for p in self
+            .tabs
+            .iter_mut()
+            .map(|t| &mut t.tab)
+            .chain(&mut self.hist)
+            .filter_map(Tab::path_mut)
+        {
             if let Some(n) = remap(p) {
                 *p = n;
             }
         }
-        self.collapsed = std::mem::take(&mut self.collapsed).into_iter().map(|p| remap(&p).unwrap_or(p)).collect();
+        self.collapsed = std::mem::take(&mut self.collapsed)
+            .into_iter()
+            .map(|p| remap(&p).unwrap_or(p))
+            .collect();
     }
 
     /// A tab whose file is `lost` shows nothing from now on.
@@ -306,21 +374,46 @@ mod tests {
     /// one shown is then the nearest before it that is left (the first where it was the first).
     #[test]
     fn a_diff_tab_is_not_kept_in_the_session() {
-        let root = crate::test_hooks::temp_dir().join(format!("nv-session-diff-{}", std::process::id()));
+        let root =
+            crate::test_hooks::temp_dir().join(format!("nv-session-diff-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         for name in ["A.md", "B.md"] {
             std::fs::write(root.join(name), "text\n").unwrap();
         }
         let (a, b) = (Tab::Note("A.md".into()), Tab::Note("B.md".into()));
-        let diff = |rev: Option<&str>| Tab::Diff { rel: "A.md".into(), rev: rev.map(str::to_string) };
-        let kept = |tabs: Vec<Tab>, active: usize| {
-            let ws = Workspace { tabs: tabs.into_iter().map(|tab| TabS::new(tab, Mode::Reading)).collect(), active, ..Workspace::default() };
-            Workspace::read_session(&ws.session(), &root).map(|(tabs, active)| (tabs.into_iter().map(|(tab, _)| tab).collect::<Vec<_>>(), active))
+        let diff = |rev: Option<&str>| Tab::Diff {
+            rel: "A.md".into(),
+            rev: rev.map(str::to_string),
         };
-        assert_eq!(kept(vec![a.clone(), diff(None), b.clone()], 1), Some((vec![a.clone(), b.clone()], 0)));
-        assert_eq!(kept(vec![a.clone(), diff(Some("0123abc")), b.clone()], 2), Some((vec![a.clone(), b.clone()], 1)));
-        assert_eq!(kept(vec![diff(None), a.clone(), b.clone()], 0), Some((vec![a.clone(), b.clone()], 0)));
+        let kept = |tabs: Vec<Tab>, active: usize| {
+            let ws = Workspace {
+                tabs: tabs
+                    .into_iter()
+                    .map(|tab| TabS::new(tab, Mode::Reading))
+                    .collect(),
+                active,
+                ..Workspace::default()
+            };
+            Workspace::read_session(&ws.session(), &root).map(|(tabs, active)| {
+                (
+                    tabs.into_iter().map(|(tab, _)| tab).collect::<Vec<_>>(),
+                    active,
+                )
+            })
+        };
+        assert_eq!(
+            kept(vec![a.clone(), diff(None), b.clone()], 1),
+            Some((vec![a.clone(), b.clone()], 0))
+        );
+        assert_eq!(
+            kept(vec![a.clone(), diff(Some("0123abc")), b.clone()], 2),
+            Some((vec![a.clone(), b.clone()], 1))
+        );
+        assert_eq!(
+            kept(vec![diff(None), a.clone(), b.clone()], 0),
+            Some((vec![a.clone(), b.clone()], 0))
+        );
         assert_eq!(kept(vec![diff(None)], 0), None, "no tab is left");
         let _ = std::fs::remove_dir_all(&root);
     }

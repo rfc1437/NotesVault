@@ -55,7 +55,13 @@ impl Run {
         // SAFETY: two system calls between fork and exec, on the program's own input
         unsafe {
             use std::os::unix::process::CommandExt;
-            program.pre_exec(|| if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+            program.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
         }
         let child = program
             .arg(&vault)
@@ -69,8 +75,18 @@ impl Run {
             .stderr(Stdio::from(slave.try_clone().unwrap()))
             .spawn()
             .unwrap();
-        let data = [home.join(format!("notesvault-test-data-{}", child.id())), home.join("notesvault")];
-        let run = Run { child, master, slave, seen, vault, data };
+        let data = [
+            home.join(format!("notesvault-test-data-{}", child.id())),
+            home.join("notesvault"),
+        ];
+        let run = Run {
+            child,
+            master,
+            slave,
+            seen,
+            vault,
+            data,
+        };
         run.shows("the note is shown", "hello");
         assert_eq!(modes(&run.slave), (false, false), "raw mode");
         run
@@ -90,7 +106,9 @@ impl Run {
     }
 
     fn keys(&self, keys: &[u8]) {
-        File::from(self.master.try_clone().unwrap()).write_all(keys).unwrap();
+        File::from(self.master.try_clone().unwrap())
+            .write_all(keys)
+            .unwrap();
     }
 
     /// The note is edited (" world" typed at its end) and the edit not saved yet: the
@@ -113,13 +131,25 @@ impl Run {
             status = self.child.try_wait().unwrap();
             status.is_some()
         });
-        assert_eq!(modes(&self.slave), (true, true), "canonical mode and echo are back");
+        assert_eq!(
+            modes(&self.slave),
+            (true, true),
+            "canonical mode and echo are back"
+        );
         // (what it wrote last may still be on its way)
         std::thread::sleep(std::time::Duration::from_millis(100));
         let out = self.out();
         let (enter, leave) = (find(&out, ENTER).unwrap(), find(&out, LEAVE));
-        let leave = leave.filter(|l| *l > enter).unwrap_or_else(|| panic!("the alternate screen was not left: {:?}", String::from_utf8_lossy(&out)));
-        (status.unwrap(), String::from_utf8_lossy(&out[leave..]).into_owned())
+        let leave = leave.filter(|l| *l > enter).unwrap_or_else(|| {
+            panic!(
+                "the alternate screen was not left: {:?}",
+                String::from_utf8_lossy(&out)
+            )
+        });
+        (
+            status.unwrap(),
+            String::from_utf8_lossy(&out[leave..]).into_owned(),
+        )
     }
 
     fn note(&self) -> String {
@@ -135,10 +165,21 @@ fn root(name: &str) -> PathBuf {
 
 /// All can be saved: a signal to end saves the edit and ends the program well, and so does `q`.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn a_signal_to_a_running_app_saves_and_ends_well() {
     let root = root("shutdown-well");
-    for (n, sig) in [Some(libc::SIGTERM), Some(libc::SIGHUP), Some(libc::SIGINT), None].into_iter().enumerate() {
+    for (n, sig) in [
+        Some(libc::SIGTERM),
+        Some(libc::SIGHUP),
+        Some(libc::SIGINT),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut run = Run::start(&root, &format!("{n}"));
         run.type_world();
         match sig {
@@ -153,11 +194,21 @@ fn a_signal_to_a_running_app_saves_and_ends_well() {
             }
         }
         let (status, after) = run.ended();
-        assert_eq!((status.code(), status.signal()), (Some(0), None), "{sig:?}: {status:?} {after:?}");
+        assert_eq!(
+            (status.code(), status.signal()),
+            (Some(0), None),
+            "{sig:?}: {status:?} {after:?}"
+        );
         assert_eq!(run.note(), "hello world", "{sig:?}");
         assert!(!after.contains("notes-vault-tui:"), "{sig:?}: {after:?}");
         // the settings and the tabs are written
-        assert!(run.data.iter().any(|d| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md"))), "{sig:?}");
+        assert!(
+            run.data
+                .iter()
+                .any(|d| fs::read_to_string(d.join("settings.json"))
+                    .is_ok_and(|s| s.contains("Welcome.md"))),
+            "{sig:?}"
+        );
     }
     fs::remove_dir_all(&root).unwrap();
 }
@@ -178,8 +229,18 @@ fn a_signal_with_settings_that_cannot_be_written_ends_as_a_failure() {
         run.type_world();
         run.signal(sig);
         let (status, after) = run.ended();
-        assert_eq!((status.code(), status.signal()), (Some(1), None), "{status:?} {after:?}");
-        assert!(after.contains("notes-vault-tui: the program ended without saving the settings and the open tabs") && after.contains("the lock file of the settings could not be opened") && after.contains("the notes are saved"), "{after:?}");
+        assert_eq!(
+            (status.code(), status.signal()),
+            (Some(1), None),
+            "{status:?} {after:?}"
+        );
+        assert!(
+            after.contains(
+                "notes-vault-tui: the program ended without saving the settings and the open tabs"
+            ) && after.contains("the lock file of the settings could not be opened")
+                && after.contains("the notes are saved"),
+            "{after:?}"
+        );
         assert_eq!(run.note(), "hello world");
         assert!(!run.data.iter().any(|d| d.join("settings.json").exists()));
     }
@@ -214,16 +275,32 @@ fn a_signal_with_an_edit_that_can_be_kept_nowhere_ends_as_a_failure() {
         fs::write(&run.vault, "blocked").unwrap();
         run.signal(libc::SIGTERM);
         let (status, after) = run.ended();
-        assert_eq!((status.code(), status.signal()), (Some(1), None), "{status:?} {after:?}");
+        assert_eq!(
+            (status.code(), status.signal()),
+            (Some(1), None),
+            "{status:?} {after:?}"
+        );
         assert!(after.contains("notes-vault-tui: the program ended with changes that could be saved nowhere, and they are lost:") && after.contains("“Welcome.md”"), "{after:?}");
-        assert_eq!(fs::read_to_string(moved.join("Welcome.md")).unwrap(), "hello");
+        assert_eq!(
+            fs::read_to_string(moved.join("Welcome.md")).unwrap(),
+            "hello"
+        );
         assert_eq!(fs::read_to_string(&run.vault).unwrap(), "blocked");
-        let written = run.data.iter().any(|d| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md")));
+        let written = run.data.iter().any(|d| {
+            fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md"))
+        });
         if settings_blocked {
-            assert!(after.contains("the settings and the open tabs could not be saved either") && after.contains("the lock file of the settings could not be opened"), "{after:?}");
+            assert!(
+                after.contains("the settings and the open tabs could not be saved either")
+                    && after.contains("the lock file of the settings could not be opened"),
+                "{after:?}"
+            );
             assert!(!written);
         } else {
-            assert!(written, "the tabs were not saved because an edit could not be: {after:?}");
+            assert!(
+                written,
+                "the tabs were not saved because an edit could not be: {after:?}"
+            );
             assert!(!after.contains("settings"), "{after:?}");
         }
     }
@@ -236,7 +313,10 @@ fn a_signal_with_an_edit_that_can_be_kept_nowhere_ends_as_a_failure() {
 /// failed nothing it was not told to give up), the edit saved, the settings not written.
 /// With the obstacle gone, `q` in the question saves them and ends.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
     let root = root("quit-held");
     for (n, unblock) in [false, true].into_iter().enumerate() {
@@ -256,7 +336,10 @@ fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
         run.keys(&[b'q'; 40]);
         run.keys(b"\x1b");
         std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(run.child.try_wait().unwrap().is_none(), "a burst of q ended the program");
+        assert!(
+            run.child.try_wait().unwrap().is_none(),
+            "a burst of q ended the program"
+        );
         assert_eq!(run.note(), "hello world");
         run.keys(b"q");
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -270,10 +353,16 @@ fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
             run.keys(b"y");
         }
         let (status, after) = run.ended();
-        assert_eq!((status.code(), status.signal()), (Some(0), None), "{unblock}: {status:?} {after:?}");
+        assert_eq!(
+            (status.code(), status.signal()),
+            (Some(0), None),
+            "{unblock}: {status:?} {after:?}"
+        );
         assert!(!after.contains("notes-vault-tui:"), "{unblock}: {after:?}");
         assert_eq!(run.note(), "hello world");
-        let written = run.data.iter().any(|d| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md")));
+        let written = run.data.iter().any(|d| {
+            fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md"))
+        });
         assert_eq!(written, unblock);
     }
     fs::remove_dir_all(&root).unwrap();
@@ -292,13 +381,19 @@ fn another_program_holds_the_settings() {
 /// and let go, `q` ends the program well: the edit saved, and the settings holding what
 /// both wrote.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn a_quit_takes_keys_while_another_program_holds_the_settings() {
     use notes_core::test_hooks::Peer;
     let root = root("quit-lock");
     let mut run = Run::start(&root, "0");
     // (whichever folder the program keeps its data in)
-    let peers = run.data.each_ref().map(|data| Peer::hold(data, "another_program_holds_the_settings"));
+    let peers = run
+        .data
+        .each_ref()
+        .map(|data| Peer::hold(data, "another_program_holds_the_settings"));
     run.type_world();
     for key in [b"\x1b", b"\x1b", b"q"] {
         run.keys(key);
@@ -309,8 +404,14 @@ fn a_quit_takes_keys_while_another_program_holds_the_settings() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     run.keys(b"eA again");
     run.shows("what is typed after the quit was given up", "again");
-    assert!(run.child.try_wait().unwrap().is_none(), "the program ended while the settings were not saved");
-    assert!(!run.data.iter().any(|d| d.join("settings.json").exists()), "written without the lock");
+    assert!(
+        run.child.try_wait().unwrap().is_none(),
+        "the program ended while the settings were not saved"
+    );
+    assert!(
+        !run.data.iter().any(|d| d.join("settings.json").exists()),
+        "written without the lock"
+    );
     // the other program saves a layout of its own, and lets go
     for peer in peers {
         peer.release(r#"{"workspaces": {"Theirs": "true\tfalse\n0"}}"#);
@@ -320,10 +421,23 @@ fn a_quit_takes_keys_while_another_program_holds_the_settings() {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
     let (status, after) = run.ended();
-    assert_eq!((status.code(), status.signal()), (Some(0), None), "{status:?} {after:?}");
+    assert_eq!(
+        (status.code(), status.signal()),
+        (Some(0), None),
+        "{status:?} {after:?}"
+    );
     assert!(!after.contains("notes-vault-tui:"), "{after:?}");
     assert_eq!(run.note(), "hello world again");
-    let both = |d: &PathBuf| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md") && s.contains("Theirs"));
-    assert!(run.data.iter().any(both), "{:?}", run.data.each_ref().map(|d| fs::read_to_string(d.join("settings.json"))));
+    let both = |d: &PathBuf| {
+        fs::read_to_string(d.join("settings.json"))
+            .is_ok_and(|s| s.contains("Welcome.md") && s.contains("Theirs"))
+    };
+    assert!(
+        run.data.iter().any(both),
+        "{:?}",
+        run.data
+            .each_ref()
+            .map(|d| fs::read_to_string(d.join("settings.json")))
+    );
     fs::remove_dir_all(&root).unwrap();
 }

@@ -9,11 +9,14 @@ pub use super::shown::{Change, Out, Shown as BaseUi};
 #[cfg(test)]
 use super::shown::{cell_key, edit_text};
 // what a cell shows, and the exports, are the core's
-pub use super::table::{csv, markdown_table};
 use super::table::{Cover, fmt_value, head};
+pub use super::table::{csv, markdown_table};
 use crate::icons;
 use crate::md::{Pal, bold};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense,
+    Stroke, Vec2,
+};
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 
@@ -27,7 +30,12 @@ fn history_keys(ui: &mut egui::Ui, st: &mut BaseUi, out: &mut Vec<Out>) {
     let mut todo = vec![];
     ui.input_mut(|i| {
         i.events.retain(|e| match e {
-            egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. } if modifiers.command => {
+            egui::Event::Key {
+                key: egui::Key::Z,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.command => {
                 todo.push(modifiers.shift);
                 false
             }
@@ -39,12 +47,22 @@ fn history_keys(ui: &mut egui::Ui, st: &mut BaseUi, out: &mut Vec<Out>) {
     }
 }
 
-
-const ROW_HEIGHTS: [(&str, &str, f32); 4] = [("short", "Short", 30.0), ("medium", "Medium", 46.0), ("tall", "Tall", 70.0), ("extra", "Extra tall", 100.0)];
+const ROW_HEIGHTS: [(&str, &str, f32); 4] = [
+    ("short", "Short", 30.0),
+    ("medium", "Medium", 46.0),
+    ("tall", "Tall", 70.0),
+    ("extra", "Extra tall", 100.0),
+];
 
 #[test]
 fn editing_a_base_cell_preserves_commas_inside_list_items() {
-    let (vault, mut app) = crate::extras::review_tests::Vault::open("base-list-edit", &[("Trip.md", b"---\ncities: [\"Berlin, Germany\", Paris]\n---\nbody")]);
+    let (vault, mut app) = crate::extras::review_tests::Vault::open(
+        "base-list-edit",
+        &[(
+            "Trip.md",
+            b"---\ncities: [\"Berlin, Germany\", Paris]\n---\nbody",
+        )],
+    );
     let ix = app.core.vault.base_index();
     let (key, value) = &ix.rows[0].props[0];
     assert_eq!(key, "cities");
@@ -53,12 +71,24 @@ fn editing_a_base_cell_preserves_commas_inside_list_items() {
     assert_ne!(edited, original);
     // Undo sends the original editor text back through the same SetProp action.
     for (input, last) in [(edited, "Rome"), (original, "Paris")] {
-        app.base_outs(vec![Out::SetProp("Trip.md".into(), key.clone(), Some(input))], None, &mut vec![]);
+        app.base_outs(
+            vec![Out::SetProp("Trip.md".into(), key.clone(), Some(input))],
+            None,
+            &mut vec![],
+        );
         let disk = std::fs::read_to_string(vault.0.join("Trip.md")).unwrap();
-        let yaml = disk.strip_prefix("---\n").unwrap().split_once("\n---").unwrap().0;
+        let yaml = disk
+            .strip_prefix("---\n")
+            .unwrap()
+            .split_once("\n---")
+            .unwrap()
+            .0;
         let doc = yaml_rust2::YamlLoader::load_from_str(yaml).unwrap();
         let cities = doc[0]["cities"].as_vec().unwrap();
-        assert_eq!(cities.iter().map(|v| v.as_str()).collect::<Vec<_>>(), [Some("Berlin, Germany"), Some(last)]);
+        assert_eq!(
+            cities.iter().map(|v| v.as_str()).collect::<Vec<_>>(),
+            [Some("Berlin, Germany"), Some(last)]
+        );
     }
 }
 
@@ -77,7 +107,16 @@ fn tool_btn(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> egui
     if resp.hovered() || on {
         ui.painter().rect_filled(r, 5.0, p.hover);
     }
-    icons::draw(ui.painter(), r, icon, if on || resp.hovered() { p.text } else { p.muted });
+    icons::draw(
+        ui.painter(),
+        r,
+        icon,
+        if on || resp.hovered() {
+            p.text
+        } else {
+            p.muted
+        },
+    );
     resp.on_hover_text(tip)
 }
 
@@ -95,7 +134,11 @@ fn menu<R>(resp: &egui::Response, add: impl FnOnce(&mut egui::Ui) -> R) -> Optio
     let inner_popup = egui::Popup::is_any_open(&ctx);
     let r = egui::Popup::menu(resp)
         .open_bool(&mut open)
-        .close_behavior(if inner_popup { PopupCloseBehavior::IgnoreClicks } else { PopupCloseBehavior::CloseOnClickOutside })
+        .close_behavior(if inner_popup {
+            PopupCloseBehavior::IgnoreClicks
+        } else {
+            PopupCloseBehavior::CloseOnClickOutside
+        })
         .show(add)
         .map(|r| r.inner);
     ctx.data_mut(|d| d.insert_temp(key, open));
@@ -106,7 +149,11 @@ fn menu<R>(resp: &egui::Response, add: impl FnOnce(&mut egui::Ui) -> R) -> Optio
 fn value_ui(ui: &mut egui::Ui, v: &Value, ix: &Index, p: &Pal, out: &mut Vec<Out>) {
     match v {
         Value::Link(t, _) => {
-            let r = ui.add(egui::Label::new(RichText::new(display(ix, v)).color(p.accent)).sense(Sense::click()).truncate());
+            let r = ui.add(
+                egui::Label::new(RichText::new(display(ix, v)).color(p.accent))
+                    .sense(Sense::click())
+                    .truncate(),
+            );
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 if let Some(i) = ix.resolve(t) {
                     out.push(Out::Open(ix.rows[i].rel.clone(), false));
@@ -116,7 +163,14 @@ fn value_ui(ui: &mut egui::Ui, v: &Value, ix: &Index, p: &Pal, out: &mut Vec<Out
             }
         }
         Value::File(i) => {
-            if ui.add(egui::Label::new(RichText::new(&ix.rows[*i].basename).color(p.accent)).sense(Sense::click()).truncate()).clicked() {
+            if ui
+                .add(
+                    egui::Label::new(RichText::new(&ix.rows[*i].basename).color(p.accent))
+                        .sense(Sense::click())
+                        .truncate(),
+                )
+                .clicked()
+            {
                 out.push(Out::Open(ix.rows[*i].rel.clone(), false));
             }
         }
@@ -124,7 +178,11 @@ fn value_ui(ui: &mut egui::Ui, v: &Value, ix: &Index, p: &Pal, out: &mut Vec<Out
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for x in l {
-                    egui::Frame::new().fill(p.hover).corner_radius(10.0).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| value_ui(ui, x, ix, p, out));
+                    egui::Frame::new()
+                        .fill(p.hover)
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(7, 1))
+                        .show(ui, |ui| value_ui(ui, x, ix, p, out));
                 }
             });
         }
@@ -139,7 +197,9 @@ fn value_ui(ui: &mut egui::Ui, v: &Value, ix: &Index, p: &Pal, out: &mut Vec<Out
 
 /// What was typed into a cell that is no longer shown: kept in sight, to copy or to dismiss.
 fn draft_ui(ui: &mut egui::Ui, st: &mut BaseUi, p: &Pal) {
-    let Some((path, key, text)) = &st.draft else { return };
+    let Some((path, key, text)) = &st.draft else {
+        return;
+    };
     let mut dismiss = false;
     egui::Frame::new().stroke(Stroke::new(1.0, p.accent)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
         let note = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -160,7 +220,17 @@ fn draft_ui(ui: &mut egui::Ui, st: &mut BaseUi, p: &Pal) {
 /// Draw the base. `embedded`: inside a note (no editing of the base itself). `keys`: the
 /// keyboard works on this base (it is the active tab of the focused pane).
 #[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, this: Option<usize>, folder: &str, p: &Pal, embedded: bool, keys: bool) -> Vec<Out> {
+pub fn show(
+    ui: &mut egui::Ui,
+    base: &mut Base,
+    st: &mut BaseUi,
+    ix: &Index,
+    this: Option<usize>,
+    folder: &str,
+    p: &Pal,
+    embedded: bool,
+    keys: bool,
+) -> Vec<Out> {
     if let Some(error) = &base.error {
         ui.label(error);
         return vec![];
@@ -180,27 +250,70 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
     // a view was deleted: what is drawn below is the view that is shown now, not the one that went
     let (vi, res) = if base.views.len() < views {
         st.view = st.view.min(base.views.len().saturating_sub(1));
-        (st.view, run(base, st.view, ix, this, st.search.as_deref().unwrap_or("")))
+        (
+            st.view,
+            run(base, st.view, ix, this, st.search.as_deref().unwrap_or("")),
+        )
     } else {
         (vi, res)
     };
     summary_form(ui, base, st, p, &mut out);
     draft_ui(ui, st, p);
     for e in res.errors.iter().take(3) {
-        ui.label(RichText::new(format!("⚠ {e}")).size(12.5).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+        ui.label(
+            RichText::new(format!("⚠ {e}"))
+                .size(12.5)
+                .color(Color32::from_rgb(0xe0, 0x6c, 0x6c)),
+        );
     }
     ui.add_space(6.0);
     let view = base.views[vi].clone();
     match view.kind.as_str() {
-        "cards" => grouped(ui, &res, st, p, |ui, _, g, st, out| cards(ui, base, &view, g, ix, st, p, out), &mut out),
-        "list" => grouped(ui, &res, st, p, |ui, _, g, _, out| list(ui, base, &view, g, &res.cols, ix, p, out), &mut out),
-        "map" => super::map::map(ui, base, &view, &res, ix, &mut st.map, p, embedded, &mut out),
+        "cards" => grouped(
+            ui,
+            &res,
+            st,
+            p,
+            |ui, _, g, st, out| cards(ui, base, &view, g, ix, st, p, out),
+            &mut out,
+        ),
+        "list" => grouped(
+            ui,
+            &res,
+            st,
+            p,
+            |ui, _, g, _, out| list(ui, base, &view, g, &res.cols, ix, p, out),
+            &mut out,
+        ),
+        "map" => super::map::map(
+            ui,
+            base,
+            &view,
+            &res,
+            ix,
+            &mut st.map,
+            p,
+            embedded,
+            &mut out,
+        ),
         "kanban" => kanban(ui, base, &view, &res, ix, folder, p, embedded, &mut out),
         _ => {
             let mut changed = false;
-            grouped(ui, &res, st, p, |ui, gi, g, st, out| {
-                egui::ScrollArea::horizontal().id_salt("table-x").auto_shrink([false, true]).show(ui, |ui| changed |= table(ui, base, vi, gi, g, &res, ix, st, p, embedded, out));
-            }, &mut out);
+            grouped(
+                ui,
+                &res,
+                st,
+                p,
+                |ui, gi, g, st, out| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("table-x")
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            changed |= table(ui, base, vi, gi, g, &res, ix, st, p, embedded, out)
+                        });
+                },
+                &mut out,
+            );
             if changed {
                 out.push(Out::Save);
             }
@@ -214,21 +327,47 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
 }
 
 /// Draw each group (with a collapsible heading when grouped).
-fn grouped(ui: &mut egui::Ui, res: &Results, st: &mut BaseUi, p: &Pal, mut each: impl FnMut(&mut egui::Ui, usize, &Group, &mut BaseUi, &mut Vec<Out>), out: &mut Vec<Out>) {
+fn grouped(
+    ui: &mut egui::Ui,
+    res: &Results,
+    st: &mut BaseUi,
+    p: &Pal,
+    mut each: impl FnMut(&mut egui::Ui, usize, &Group, &mut BaseUi, &mut Vec<Out>),
+    out: &mut Vec<Out>,
+) {
     for (gi, g) in res.groups.iter().enumerate() {
         if g.key.is_some() {
             let open = !st.collapsed.contains(&g.label);
             ui.add_space(if gi == 0 { 2.0 } else { 12.0 });
             let r = ui.horizontal(|ui| {
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                icons::draw(ui.painter(), ir, if open { "chev-down" } else { "chev-right" }, p.muted);
-                ui.label(bold(RichText::new(if g.label.is_empty() { "None".to_string() } else { g.label.clone() }).size(15.0)));
+                icons::draw(
+                    ui.painter(),
+                    ir,
+                    if open { "chev-down" } else { "chev-right" },
+                    p.muted,
+                );
+                ui.label(bold(
+                    RichText::new(if g.label.is_empty() {
+                        "None".to_string()
+                    } else {
+                        g.label.clone()
+                    })
+                    .size(15.0),
+                ));
                 ui.label(RichText::new(g.rows.len().to_string()).color(p.faint));
                 for s in g.summaries.iter().flatten() {
                     ui.label(RichText::new(s).size(12.5).color(p.muted));
                 }
             });
-            if ui.interact(r.response.rect, Id::unique(("grp", gi, &g.label)), Sense::click()).clicked() {
+            if ui
+                .interact(
+                    r.response.rect,
+                    Id::unique(("grp", gi, &g.label)),
+                    Sense::click(),
+                )
+                .clicked()
+            {
                 st.fold(&g.label);
             }
             if !open {
@@ -240,7 +379,17 @@ fn grouped(ui: &mut egui::Ui, res: &Results, st: &mut BaseUi, p: &Pal, mut each:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn toolbar(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, res: &Results, folder: &str, p: &Pal, embedded: bool, out: &mut Vec<Out>) {
+fn toolbar(
+    ui: &mut egui::Ui,
+    base: &mut Base,
+    st: &mut BaseUi,
+    ix: &Index,
+    res: &Results,
+    folder: &str,
+    p: &Pal,
+    embedded: bool,
+    out: &mut Vec<Out>,
+) {
     let vi = st.view;
     let props = known_props(base, ix);
     let mut save = false;
@@ -581,27 +730,66 @@ fn toolbar(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, res:
 
 /// Table layout; returns true when the base definition changed.
 #[allow(clippy::too_many_arguments)]
-fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, res: &Results, ix: &Index, st: &mut BaseUi, p: &Pal, embedded: bool, out: &mut Vec<Out>) -> bool {
+fn table(
+    ui: &mut egui::Ui,
+    base: &mut Base,
+    vi: usize,
+    gi: usize,
+    g: &Group,
+    res: &Results,
+    ix: &Index,
+    st: &mut BaseUi,
+    p: &Pal,
+    embedded: bool,
+    out: &mut Vec<Out>,
+) -> bool {
     use egui_extras::{Column, TableBuilder};
     let cols = &res.cols;
     let view = base.views[vi].clone();
     let mut changed = false;
-    let row_h = view.opt("rowHeight").and_then(|k| ROW_HEIGHTS.iter().find(|h| h.0 == k)).map_or(30.0, |h| h.2);
+    let row_h = view
+        .opt("rowHeight")
+        .and_then(|k| ROW_HEIGHTS.iter().find(|h| h.0 == k))
+        .map_or(30.0, |h| h.2);
     st.reconcile(res, ix);
     table_keys(ui, gi, g, cols, ix, st, embedded, out);
-    let cells = Cells { gi, group: g, cols, ix, embedded };
+    let cells = Cells {
+        gi,
+        group: g,
+        cols,
+        ix,
+        embedded,
+    };
     let mut editor_shown = false; // one editor, also where two columns show the same property
-    let sel = st.sel.filter(|s| s.0 == gi).map(|(_, a, c)| ((a.0.min(c.0), a.1.min(c.1)), (a.0.max(c.0), a.1.max(c.1)), c));
+    let sel = st.sel.filter(|s| s.0 == gi).map(|(_, a, c)| {
+        (
+            (a.0.min(c.0), a.1.min(c.1)),
+            (a.0.max(c.0), a.1.max(c.1)),
+            c,
+        )
+    });
     let has_summary = g.summaries.iter().any(|s| s.is_some());
-    let mut tb = TableBuilder::new(ui).striped(false).resizable(true).vscroll(false).cell_layout(Layout::left_to_right(Align::Center));
+    let mut tb = TableBuilder::new(ui)
+        .striped(false)
+        .resizable(true)
+        .vscroll(false)
+        .cell_layout(Layout::left_to_right(Align::Center));
     for c in cols {
-        tb = tb.column(Column::initial(if c == "file.name" { 200.0 } else { 130.0 }).at_least(50.0).clip(true));
+        tb = tb.column(
+            Column::initial(if c == "file.name" { 200.0 } else { 130.0 })
+                .at_least(50.0)
+                .clip(true),
+        );
     }
     tb.header(30.0, |mut h| {
         for c in cols {
             h.col(|ui| {
                 let label = head(base, &view, c);
-                let r = ui.add(egui::Label::new(RichText::new(label).size(13.0).color(p.muted)).sense(Sense::click()).truncate());
+                let r = ui.add(
+                    egui::Label::new(RichText::new(label).size(13.0).color(p.muted))
+                        .sense(Sense::click())
+                        .truncate(),
+                );
                 if embedded {
                     return;
                 }
@@ -611,15 +799,31 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                 }
                 r.context_menu(|ui| {
                     if ui.button(crate::i18n::tr("Sort A → Z")).clicked() {
-                        changed |= st.apply(base, Op::SortBy { prop: c.clone(), desc: false });
+                        changed |= st.apply(
+                            base,
+                            Op::SortBy {
+                                prop: c.clone(),
+                                desc: false,
+                            },
+                        );
                         ui.close();
                     }
                     if ui.button(crate::i18n::tr("Sort Z → A")).clicked() {
-                        changed |= st.apply(base, Op::SortBy { prop: c.clone(), desc: true });
+                        changed |= st.apply(
+                            base,
+                            Op::SortBy {
+                                prop: c.clone(),
+                                desc: true,
+                            },
+                        );
                         ui.close();
                     }
                     ui.menu_button(crate::i18n::tr("Summarize…"), |ui| {
-                        let names: Vec<String> = SUMMARIES.iter().map(|s| s.to_string()).chain(base.custom_summaries.iter().map(|(k, _)| k.clone())).collect();
+                        let names: Vec<String> = SUMMARIES
+                            .iter()
+                            .map(|s| s.to_string())
+                            .chain(base.custom_summaries.iter().map(|(k, _)| k.clone()))
+                            .collect();
                         if ui.button(crate::i18n::tr("+  Add summary…")).clicked() {
                             st.new_summary = Some((c.clone(), String::new(), String::new()));
                             ui.close();
@@ -627,7 +831,13 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         ui.separator();
                         for n in std::iter::once("None".to_string()).chain(names) {
                             if ui.button(&n).clicked() {
-                                changed |= st.apply(base, Op::Summary { prop: c.clone(), name: Some(n).filter(|n| n != "None") });
+                                changed |= st.apply(
+                                    base,
+                                    Op::Summary {
+                                        prop: c.clone(),
+                                        name: Some(n).filter(|n| n != "None"),
+                                    },
+                                );
                                 ui.close();
                             }
                         }
@@ -650,13 +860,26 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         // cell selection: click, shift-click extends
                         ui.style_mut().interaction.selectable_labels = false;
                         let cell_rect = ui.max_rect();
-                        let hit = ui.interact(cell_rect, ui.scope_id().with(("cell", orow.row, ci)), Sense::click());
+                        let hit = ui.interact(
+                            cell_rect,
+                            ui.scope_id().with(("cell", orow.row, ci)),
+                            Sense::click(),
+                        );
                         if let Some(((r0, c0), (r1, c1), cur)) = sel {
                             if (r0..=r1).contains(&ri) && (c0..=c1).contains(&ci) {
-                                ui.painter().rect_filled(cell_rect, 0.0, p.accent.gamma_multiply(0.16));
+                                ui.painter().rect_filled(
+                                    cell_rect,
+                                    0.0,
+                                    p.accent.gamma_multiply(0.16),
+                                );
                             }
                             if cur == (ri, ci) {
-                                ui.painter().rect_stroke(cell_rect.shrink(1.0), 2.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
+                                ui.painter().rect_stroke(
+                                    cell_rect.shrink(1.0),
+                                    2.0,
+                                    Stroke::new(1.5, p.accent),
+                                    egui::StrokeKind::Inside,
+                                );
                             }
                         }
                         if hit.clicked() {
@@ -669,28 +892,41 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                             ui.ctx().memory_mut(|m| m.stop_text_input());
                         }
                         if c == "file.name" || c == "file.basename" {
-                            let rr = ui.add(egui::Label::new(RichText::new(&row.basename).color(p.text)).sense(Sense::click()).truncate());
+                            let rr = ui.add(
+                                egui::Label::new(RichText::new(&row.basename).color(p.text))
+                                    .sense(Sense::click())
+                                    .truncate(),
+                            );
                             if rr.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                out.push(Out::Open(row.rel.clone(), ui.input(|i| i.modifiers.command)));
+                                out.push(Out::Open(
+                                    row.rel.clone(),
+                                    ui.input(|i| i.modifiers.command),
+                                ));
                             }
                             return;
                         }
                         let key = cells.key((ri, ci));
                         // editing this cell?
                         if let Some(k) = &key
-                            && !editor_shown && st.edits(&cells, ri, k)
-                            && let Some((_, _, buf)) = &mut st.edit {
-                                editor_shown = true;
-                                // its own id: the focus stays with it when the row moves
-                                let te = ui.add(egui::TextEdit::singleline(buf).id(Id::unique(("base-cell-edit", &g.label, &row.rel, k))).desired_width(f32::INFINITY));
-                                if !te.has_focus() && !te.lost_focus() {
-                                    te.request_focus();
-                                }
-                                if te.lost_focus() {
-                                    st.commit(&cells, (ri, ci), out);
-                                }
-                                return;
+                            && !editor_shown
+                            && st.edits(&cells, ri, k)
+                            && let Some((_, _, buf)) = &mut st.edit
+                        {
+                            editor_shown = true;
+                            // its own id: the focus stays with it when the row moves
+                            let te = ui.add(
+                                egui::TextEdit::singleline(buf)
+                                    .id(Id::unique(("base-cell-edit", &g.label, &row.rel, k)))
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if !te.has_focus() && !te.lost_focus() {
+                                te.request_focus();
                             }
+                            if te.lost_focus() {
+                                st.commit(&cells, (ri, ci), out);
+                            }
+                            return;
+                        }
                         if let (Value::Bool(b), true) = (v, key.is_some()) {
                             let mut b = *b;
                             if ui.checkbox(&mut b, "").changed() {
@@ -723,67 +959,144 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
 }
 
 /// A view option chosen from fixed values (one settings grid row): the choice that was made.
-fn opt_combo(ui: &mut egui::Ui, view: &View, label: &str, key: &str, choices: &[(&str, &str)], default: &str) -> Option<Op> {
+fn opt_combo(
+    ui: &mut egui::Ui,
+    view: &View,
+    label: &str,
+    key: &str,
+    choices: &[(&str, &str)],
+    default: &str,
+) -> Option<Op> {
     let mut op = None;
     ui.label(label);
     let cur = view.opt(key).unwrap_or_else(|| default.to_string());
-    egui::ComboBox::from_id_salt(key).selected_text(choices.iter().find(|c| c.0 == cur).map_or(cur.as_str(), |c| c.1).to_string()).show_ui(ui, |ui| {
-        for (k, l) in choices {
-            if ui.selectable_label(cur == *k, *l).clicked() {
-                op = Some(Op::Opt { key: key.into(), value: Some(k.to_string()) });
+    egui::ComboBox::from_id_salt(key)
+        .selected_text(
+            choices
+                .iter()
+                .find(|c| c.0 == cur)
+                .map_or(cur.as_str(), |c| c.1)
+                .to_string(),
+        )
+        .show_ui(ui, |ui| {
+            for (k, l) in choices {
+                if ui.selectable_label(cur == *k, *l).clicked() {
+                    op = Some(Op::Opt {
+                        key: key.into(),
+                        value: Some(k.to_string()),
+                    });
+                }
             }
-        }
-    });
+        });
     ui.end_row();
     op
 }
 
 /// A view option that names a property (one settings grid row): the choice that was made.
-fn prop_combo(ui: &mut egui::Ui, base: &Base, view: &View, props: &[String], label: &str, key: &str) -> Option<Op> {
+fn prop_combo(
+    ui: &mut egui::Ui,
+    base: &Base,
+    view: &View,
+    props: &[String],
+    label: &str,
+    key: &str,
+) -> Option<Op> {
     let mut op = None;
     ui.label(label);
     let cur = view.opt(key);
-    egui::ComboBox::from_id_salt(key).selected_text(cur.as_deref().map(|c| base.label(c)).unwrap_or_else(|| "None".into())).show_ui(ui, |ui| {
-        if ui.selectable_label(cur.is_none(), "None").clicked() {
-            op = Some(Op::Opt { key: key.into(), value: None });
-        }
-        for pr in props.iter().filter(|p| p.starts_with("note.") || p.starts_with("formula.")) {
-            if ui.selectable_label(cur.as_deref() == Some(pr.as_str()), base.label(pr)).clicked() {
-                op = Some(Op::Opt { key: key.into(), value: Some(pr.clone()) });
+    egui::ComboBox::from_id_salt(key)
+        .selected_text(
+            cur.as_deref()
+                .map(|c| base.label(c))
+                .unwrap_or_else(|| "None".into()),
+        )
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(cur.is_none(), "None").clicked() {
+                op = Some(Op::Opt {
+                    key: key.into(),
+                    value: None,
+                });
             }
-        }
-    });
+            for pr in props
+                .iter()
+                .filter(|p| p.starts_with("note.") || p.starts_with("formula."))
+            {
+                if ui
+                    .selectable_label(cur.as_deref() == Some(pr.as_str()), base.label(pr))
+                    .clicked()
+                {
+                    op = Some(Op::Opt {
+                        key: key.into(),
+                        value: Some(pr.clone()),
+                    });
+                }
+            }
+        });
     ui.end_row();
     op
 }
 
 /// Form for a new custom summary (a formula over `values`).
 fn summary_form(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, p: &Pal, out: &mut Vec<Out>) {
-    let Some((col, name, src)) = &mut st.new_summary else { return };
+    let Some((col, name, src)) = &mut st.new_summary else {
+        return;
+    };
     let mut done = false;
     let mut made = None;
-    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
-        ui.label(bold(RichText::new(format!("New summary for “{}”", base.label(col))).size(13.5)));
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(name).hint_text(crate::i18n::tr("Name")).desired_width(140.0));
-            ui.add(egui::TextEdit::singleline(src).hint_text("values.filter(value > 3).length").desired_width(280.0).font(egui::TextStyle::Monospace));
-        });
-        let parsed = expr::parse(src);
-        if let (Err(e), false) = (&parsed, src.is_empty()) {
-            ui.label(RichText::new(e).size(12.0).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
-        }
-        ui.label(RichText::new(crate::i18n::tr("The formula sees the column's values as “values”.")).size(11.5).color(p.faint));
-        ui.horizontal(|ui| {
-            let ok = !name.trim().is_empty() && parsed.is_ok();
-            if ui.add_enabled(ok, egui::Button::new(crate::i18n::tr("Save"))).clicked() {
-                made = Some(Op::NewSummary { prop: col.clone(), name: name.trim().to_string(), formula: src.clone() });
-                done = true;
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(6.0)
+        .inner_margin(10.0)
+        .show(ui, |ui| {
+            ui.label(bold(
+                RichText::new(format!("New summary for “{}”", base.label(col))).size(13.5),
+            ));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text(crate::i18n::tr("Name"))
+                        .desired_width(140.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(src)
+                        .hint_text("values.filter(value > 3).length")
+                        .desired_width(280.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+            });
+            let parsed = expr::parse(src);
+            if let (Err(e), false) = (&parsed, src.is_empty()) {
+                ui.label(
+                    RichText::new(e)
+                        .size(12.0)
+                        .color(Color32::from_rgb(0xe0, 0x6c, 0x6c)),
+                );
             }
-            if ui.button(crate::i18n::tr("Cancel")).clicked() {
-                done = true;
-            }
+            ui.label(
+                RichText::new(crate::i18n::tr(
+                    "The formula sees the column's values as “values”.",
+                ))
+                .size(11.5)
+                .color(p.faint),
+            );
+            ui.horizontal(|ui| {
+                let ok = !name.trim().is_empty() && parsed.is_ok();
+                if ui
+                    .add_enabled(ok, egui::Button::new(crate::i18n::tr("Save")))
+                    .clicked()
+                {
+                    made = Some(Op::NewSummary {
+                        prop: col.clone(),
+                        name: name.trim().to_string(),
+                        formula: src.clone(),
+                    });
+                    done = true;
+                }
+                if ui.button(crate::i18n::tr("Cancel")).clicked() {
+                    done = true;
+                }
+            });
         });
-    });
     if done {
         st.new_summary = None;
     }
@@ -794,10 +1107,25 @@ fn summary_form(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, p: &Pal, ou
 
 /// Keyboard work on the selected cells: move, extend, copy, paste, clear, edit, undo.
 #[allow(clippy::too_many_arguments)]
-fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Index, st: &mut BaseUi, embedded: bool, out: &mut Vec<Out>) {
+fn table_keys(
+    ui: &mut egui::Ui,
+    gi: usize,
+    g: &Group,
+    cols: &[String],
+    ix: &Index,
+    st: &mut BaseUi,
+    embedded: bool,
+    out: &mut Vec<Out>,
+) {
     use super::shown::Key as Cell;
     use egui::{Event, Key};
-    let cells = Cells { gi, group: g, cols, ix, embedded };
+    let cells = Cells {
+        gi,
+        group: g,
+        cols,
+        ix,
+        embedded,
+    };
     // (a selection whose cells are gone is dropped there: no key may reach whatever is there now)
     if !st.selected_in(&cells) {
         return;
@@ -807,15 +1135,36 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
     }
     let handled = |e: &Event| match e {
         Event::Copy | Event::Paste(_) => true,
-        Event::Key { key, pressed: true, modifiers, .. } => {
-            matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Tab | Key::Enter | Key::Escape | Key::Backspace | Key::Delete)
-                || (modifiers.command && matches!(key, Key::A | Key::Z | Key::C))
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => {
+            matches!(
+                key,
+                Key::ArrowUp
+                    | Key::ArrowDown
+                    | Key::ArrowLeft
+                    | Key::ArrowRight
+                    | Key::Home
+                    | Key::End
+                    | Key::PageUp
+                    | Key::PageDown
+                    | Key::Tab
+                    | Key::Enter
+                    | Key::Escape
+                    | Key::Backspace
+                    | Key::Delete
+            ) || (modifiers.command && matches!(key, Key::A | Key::Z | Key::C))
                 || (*key == Key::Space && (modifiers.shift || modifiers.ctrl))
         }
         _ => false,
     };
     let evs: Vec<Event> = ui.input_mut(|i| {
-        let (mine, rest): (Vec<Event>, Vec<Event>) = std::mem::take(&mut i.events).into_iter().partition(|e| handled(e));
+        let (mine, rest): (Vec<Event>, Vec<Event>) = std::mem::take(&mut i.events)
+            .into_iter()
+            .partition(|e| handled(e));
         i.events = rest;
         mine
     });
@@ -823,10 +1172,18 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
     let keys = evs.into_iter().filter_map(|e| match e {
         Event::Copy => Some(Cell::Copy),
         Event::Paste(t) => Some(Cell::Paste(t)),
-        Event::Key { key, modifiers: m, .. } => {
+        Event::Key {
+            key, modifiers: m, ..
+        } => {
             // with ⌘ and Shift an arrow goes as far as the table does
             let far = if m.command && m.shift { isize::MAX } else { 1 };
-            let step = |rows: isize, cols: isize| Some(Cell::Move { rows, cols, extend: m.shift });
+            let step = |rows: isize, cols: isize| {
+                Some(Cell::Move {
+                    rows,
+                    cols,
+                    extend: m.shift,
+                })
+            };
             match key {
                 Key::ArrowUp => step(-far, 0),
                 Key::ArrowDown => step(far, 0),
@@ -856,32 +1213,62 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
 }
 
 /// Cover image for a card: an attachment, a picture on the web, or a color.
-fn card_image(ui: &mut egui::Ui, cover: &Cover, size: Vec2, p: &Pal, vault: &std::path::Path, fill: bool) {
+fn card_image(
+    ui: &mut egui::Ui,
+    cover: &Cover,
+    size: Vec2,
+    p: &Pal,
+    vault: &std::path::Path,
+    fill: bool,
+) {
     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-    let round = egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
+    let round = egui::CornerRadius {
+        nw: 8,
+        ne: 8,
+        sw: 0,
+        se: 0,
+    };
     let uri = match cover {
         Cover::File(rel) => crate::md::file_uri(&vault.join(rel)),
         Cover::Url(url) => url.clone(),
         Cover::Color(_) | Cover::Blank => {
-            let fill = if let Cover::Color([red, green, blue]) = cover { Color32::from_rgb(*red, *green, *blue) } else { p.hover };
+            let fill = if let Cover::Color([red, green, blue]) = cover {
+                Color32::from_rgb(*red, *green, *blue)
+            } else {
+                p.hover
+            };
             ui.painter().rect_filled(r, round, fill);
             return;
         }
     };
     let img = egui::Image::new(uri).corner_radius(round);
     // cover: crop to fill; contain: fit inside
-    let isz = img.load_for_size(ui.ctx(), size).ok().and_then(|t| t.size());
+    let isz = img
+        .load_for_size(ui.ctx(), size)
+        .ok()
+        .and_then(|t| t.size());
     match (isz, fill) {
         (Some(isz), true) => {
             let (ia, ba) = (isz.x / isz.y.max(1.0), size.x / size.y.max(1.0));
             let uv = if ia > ba {
                 let w = ba / ia;
-                Rect::from_min_max(egui::pos2(0.5 - w / 2.0, 0.0), egui::pos2(0.5 + w / 2.0, 1.0))
+                Rect::from_min_max(
+                    egui::pos2(0.5 - w / 2.0, 0.0),
+                    egui::pos2(0.5 + w / 2.0, 1.0),
+                )
             } else {
                 let h = ia / ba;
-                Rect::from_min_max(egui::pos2(0.0, 0.5 - h / 2.0), egui::pos2(1.0, 0.5 + h / 2.0))
+                Rect::from_min_max(
+                    egui::pos2(0.0, 0.5 - h / 2.0),
+                    egui::pos2(1.0, 0.5 + h / 2.0),
+                )
             };
-            ui.put(r, img.uv(uv).fit_to_exact_size(size).maintain_aspect_ratio(false));
+            ui.put(
+                r,
+                img.uv(uv)
+                    .fit_to_exact_size(size)
+                    .maintain_aspect_ratio(false),
+            );
         }
         _ => {
             ui.painter().rect_filled(r, round, p.code_bg);
@@ -900,39 +1287,83 @@ pub fn set_vault(v: &std::path::Path) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn card(ui: &mut egui::Ui, base: &Base, view: &View, cols: &[String], orow: &OutRow, ix: &Index, width: f32, p: &Pal, out: &mut Vec<Out>) {
+fn card(
+    ui: &mut egui::Ui,
+    base: &Base,
+    view: &View,
+    cols: &[String],
+    orow: &OutRow,
+    ix: &Index,
+    width: f32,
+    p: &Pal,
+    out: &mut Vec<Out>,
+) {
     let row = &ix.rows[orow.row];
-    let frame = egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(8.0);
+    let frame = egui::Frame::new()
+        .fill(p.side)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(8.0);
     let r = frame
-        .show(ui, |ui| ui.vertical(|ui| {
-            ui.set_width(width);
-            if let Some(cover) = super::table::cover(base, view, ix, orow.row) {
-                let vault = VAULT.with(|x| x.borrow().clone());
-                let ratio = view.opt_f("imageAspectRatio").unwrap_or(1.0).clamp(0.1, 3.0);
-                card_image(ui, &cover, Vec2::new(width, width * ratio), p, &vault, view.opt("imageFit").as_deref() != Some("contain"));
-            }
-            egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
-                ui.set_width(width - 20.0);
-                ui.add(egui::Label::new(bold(RichText::new(&row.basename).size(14.5))).truncate());
-                for (ci, c) in cols.iter().enumerate() {
-                    if c == "file.name" || orow.cells[ci].is_empty() {
-                        continue;
-                    }
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(base.label(c)).size(11.5).color(p.faint));
-                    value_ui(ui, &orow.cells[ci], ix, p, out);
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                if let Some(cover) = super::table::cover(base, view, ix, orow.row) {
+                    let vault = VAULT.with(|x| x.borrow().clone());
+                    let ratio = view
+                        .opt_f("imageAspectRatio")
+                        .unwrap_or(1.0)
+                        .clamp(0.1, 3.0);
+                    card_image(
+                        ui,
+                        &cover,
+                        Vec2::new(width, width * ratio),
+                        p,
+                        &vault,
+                        view.opt("imageFit").as_deref() != Some("contain"),
+                    );
                 }
-            });
-        }))
+                egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
+                    ui.set_width(width - 20.0);
+                    ui.add(
+                        egui::Label::new(bold(RichText::new(&row.basename).size(14.5))).truncate(),
+                    );
+                    for (ci, c) in cols.iter().enumerate() {
+                        if c == "file.name" || orow.cells[ci].is_empty() {
+                            continue;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(base.label(c)).size(11.5).color(p.faint));
+                        value_ui(ui, &orow.cells[ci], ix, p, out);
+                    }
+                });
+            })
+        })
         .response;
-    if ui.interact(r.rect, Id::unique(("card", orow.row)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if ui
+        .interact(r.rect, Id::unique(("card", orow.row)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
         out.push(Out::Open(row.rel.clone(), false));
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cards(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, ix: &Index, _st: &mut BaseUi, p: &Pal, out: &mut Vec<Out>) {
-    let cols: Vec<String> = if view.order.is_empty() { vec!["file.name".into()] } else { view.order.clone() };
+fn cards(
+    ui: &mut egui::Ui,
+    base: &Base,
+    view: &View,
+    g: &Group,
+    ix: &Index,
+    _st: &mut BaseUi,
+    p: &Pal,
+    out: &mut Vec<Out>,
+) {
+    let cols: Vec<String> = if view.order.is_empty() {
+        vec!["file.name".into()]
+    } else {
+        view.order.clone()
+    };
     // rows of cards as wide as the visible area (the base scrolls sideways for wide tables)
     let w = view.opt_f("cardSize").unwrap_or(220.0).clamp(100.0, 600.0);
     let visible = ui.clip_rect().right().min(ui.max_rect().right()) - ui.cursor().left();
@@ -942,14 +1373,25 @@ fn cards(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, ix: &Index, _st
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             for orow in chunk {
-                ui.push_id(orow.row, |ui| card(ui, base, view, &cols, orow, ix, w, p, out));
+                ui.push_id(orow.row, |ui| {
+                    card(ui, base, view, &cols, orow, ix, w, p, out)
+                });
             }
         });
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn list(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, cols: &[String], ix: &Index, p: &Pal, out: &mut Vec<Out>) {
+fn list(
+    ui: &mut egui::Ui,
+    base: &Base,
+    view: &View,
+    g: &Group,
+    cols: &[String],
+    ix: &Index,
+    p: &Pal,
+    out: &mut Vec<Out>,
+) {
     let markers = view.opt("markers").unwrap_or_else(|| "bullet".into());
     let indent = view.opt_bool("indentProperties");
     // the first property is the list item; the others follow it
@@ -960,26 +1402,45 @@ fn list(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, cols: &[String],
             ui.add_space(6.0);
             match markers.as_str() {
                 "number" => {
-                    ui.add_sized([24.0, 22.0], egui::Label::new(RichText::new(format!("{}.", n + 1)).color(p.muted)));
+                    ui.add_sized(
+                        [24.0, 22.0],
+                        egui::Label::new(RichText::new(format!("{}.", n + 1)).color(p.muted)),
+                    );
                 }
                 "none" => {}
                 _ => {
                     let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, 22.0), Sense::hover());
-                    ui.painter().circle_filled(r.left_center() + Vec2::new(3.0, 0.0), 2.5, p.faint);
+                    ui.painter()
+                        .circle_filled(r.left_center() + Vec2::new(3.0, 0.0), 2.5, p.faint);
                 }
             }
             if first == "file.name" || first == "file.basename" {
-                if ui.add(egui::Label::new(RichText::new(&row.basename).color(p.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if ui
+                    .add(
+                        egui::Label::new(RichText::new(&row.basename).color(p.accent))
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     out.push(Out::Open(row.rel.clone(), false));
                 }
             } else if let Some(v) = orow.cells.first() {
-                let r = ui.add(egui::Label::new(RichText::new(fmt_value(v, ix)).color(p.accent)).sense(Sense::click()));
+                let r = ui.add(
+                    egui::Label::new(RichText::new(fmt_value(v, ix)).color(p.accent))
+                        .sense(Sense::click()),
+                );
                 if r.clicked() {
                     out.push(Out::Open(row.rel.clone(), false));
                 }
             }
             if !indent {
-                let rest: Vec<String> = cols.iter().enumerate().skip(1).map(|(i, _)| fmt_value(&orow.cells[i], ix)).collect();
+                let rest: Vec<String> = cols
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(i, _)| fmt_value(&orow.cells[i], ix))
+                    .collect();
                 let rest = super::table::list_rest(view, &rest);
                 if !rest.is_empty() {
                     ui.label(RichText::new(rest).color(p.muted));
@@ -1003,58 +1464,91 @@ fn list(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, cols: &[String],
 }
 
 #[allow(clippy::too_many_arguments)]
-fn kanban(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index, folder: &str, p: &Pal, embedded: bool, out: &mut Vec<Out>) {
+fn kanban(
+    ui: &mut egui::Ui,
+    base: &Base,
+    view: &View,
+    res: &Results,
+    ix: &Index,
+    folder: &str,
+    p: &Pal,
+    embedded: bool,
+    out: &mut Vec<Out>,
+) {
     if view.group.is_none() {
         ui.label(RichText::new(crate::i18n::tr("A Kanban view needs a property to group by. Open Group in the toolbar and choose one.")).color(p.muted));
         return;
     }
     // embedded in a note the board is read only: no new cards, none dragged; a card still opens its note
     let key = super::table::column_key(view, embedded);
-    let cols: Vec<String> = if view.order.is_empty() { vec!["file.name".into()] } else { view.order.clone() };
-    egui::ScrollArea::horizontal().id_salt("kanban").show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            for (gi, g) in res.groups.iter().enumerate() {
-                let label = if g.label.is_empty() { "None".to_string() } else { g.label.clone() };
-                let frame = egui::Frame::new().fill(p.code_bg).corner_radius(10.0).inner_margin(10.0);
-                let column = |ui: &mut egui::Ui| ui.vertical(|ui| {
-                    ui.set_width(250.0);
-                    ui.horizontal(|ui| {
-                        ui.label(bold(RichText::new(&label).size(14.5)));
-                        ui.label(RichText::new(g.rows.len().to_string()).color(p.faint));
-                        if let Some(k) = &key {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if tool_btn(ui, "plus", "New note in this column", false, p).clicked() {
-                                    out.push(super::table::new_card(folder, k, &g.label));
+    let cols: Vec<String> = if view.order.is_empty() {
+        vec!["file.name".into()]
+    } else {
+        view.order.clone()
+    };
+    egui::ScrollArea::horizontal()
+        .id_salt("kanban")
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for (gi, g) in res.groups.iter().enumerate() {
+                    let label = if g.label.is_empty() {
+                        "None".to_string()
+                    } else {
+                        g.label.clone()
+                    };
+                    let frame = egui::Frame::new()
+                        .fill(p.code_bg)
+                        .corner_radius(10.0)
+                        .inner_margin(10.0);
+                    let column = |ui: &mut egui::Ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(250.0);
+                            ui.horizontal(|ui| {
+                                ui.label(bold(RichText::new(&label).size(14.5)));
+                                ui.label(RichText::new(g.rows.len().to_string()).color(p.faint));
+                                if let Some(k) = &key {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if tool_btn(ui, "plus", "New note in this column", false, p)
+                                            .clicked()
+                                        {
+                                            out.push(super::table::new_card(folder, k, &g.label));
+                                        }
+                                    });
                                 }
                             });
-                        }
-                    });
-                    ui.add_space(6.0);
-                    for orow in &g.rows {
-                        ui.push_id((gi, orow.row), |ui| {
-                            if embedded {
-                                card(ui, base, view, &cols, orow, ix, 250.0, p, out);
-                            } else {
-                                ui.dnd_drag_source(Id::unique(("kcard", gi, orow.row)), orow.row, |ui| card(ui, base, view, &cols, orow, ix, 250.0, p, out));
+                            ui.add_space(6.0);
+                            for orow in &g.rows {
+                                ui.push_id((gi, orow.row), |ui| {
+                                    if embedded {
+                                        card(ui, base, view, &cols, orow, ix, 250.0, p, out);
+                                    } else {
+                                        ui.dnd_drag_source(
+                                            Id::unique(("kcard", gi, orow.row)),
+                                            orow.row,
+                                            |ui| {
+                                                card(ui, base, view, &cols, orow, ix, 250.0, p, out)
+                                            },
+                                        );
+                                    }
+                                });
+                                ui.add_space(6.0);
                             }
-                        });
-                        ui.add_space(6.0);
+                            ui.allocate_space(Vec2::new(250.0, 30.0));
+                        })
+                    };
+                    let dropped = if embedded {
+                        frame.show(ui, column);
+                        None
+                    } else {
+                        ui.dnd_drop_zone::<usize, _>(frame, column).1
+                    };
+                    if let (Some(row), Some(k)) = (dropped, &key) {
+                        out.extend(super::table::card_move(ix, *row, k, &g.label));
                     }
-                    ui.allocate_space(Vec2::new(250.0, 30.0));
-                });
-                let dropped = if embedded {
-                    frame.show(ui, column);
-                    None
-                } else {
-                    ui.dnd_drop_zone::<usize, _>(frame, column).1
-                };
-                if let (Some(row), Some(k)) = (dropped, &key) {
-                    out.extend(super::table::card_move(ix, *row, k, &g.label));
                 }
-            }
+            });
         });
-    });
     let _ = Align2::CENTER_CENTER;
     let _ = FontId::default();
 }

@@ -12,8 +12,8 @@ mod docs;
 mod draw;
 mod editor;
 mod git;
-mod pick;
 mod keys;
+mod pick;
 mod read;
 mod term;
 #[cfg(test)]
@@ -46,7 +46,9 @@ pub fn parse(args: &[OsString]) -> Cli {
             Some("--help" | "-h") => return Cli::Help,
             Some("--version" | "-V") => return Cli::Version,
             Some("--keys") => return Cli::Keys,
-            Some(s) if s.starts_with('-') && s.len() > 1 => return Cli::Wrong(format!("unknown option “{s}”")),
+            Some(s) if s.starts_with('-') && s.len() > 1 => {
+                return Cli::Wrong(format!("unknown option “{s}”"));
+            }
             _ if dir.is_some() => return Cli::Wrong("only one vault folder can be given".into()),
             _ => dir = Some(PathBuf::from(a)),
         }
@@ -116,9 +118,18 @@ pub fn main(args: &[OsString], prog: &str) -> u8 {
 /// `Start-Process -Wait -NoNewWindow notes-vault -ArgumentList --tui` (PowerShell) waits.
 #[cfg(target_os = "windows")]
 pub fn attach_console() {
-    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING};
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR, FILE_TYPE_DISK,
+        FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole, GetStdHandle, STD_ERROR_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
 
     struct Win;
 
@@ -140,7 +151,12 @@ pub fn attach_console() {
             let h = unsafe { GetStdHandle(id(std)) };
             // a file, a pipe, or a device (`NUL`, a console the program has already); what a
             // GUI program is left with of its parent's console is none of them
-            let open = h != 0 && h != INVALID_HANDLE_VALUE && matches!(unsafe { GetFileType(h) }, FILE_TYPE_DISK | FILE_TYPE_PIPE | FILE_TYPE_CHAR);
+            let open = h != 0
+                && h != INVALID_HANDLE_VALUE
+                && matches!(
+                    unsafe { GetFileType(h) },
+                    FILE_TYPE_DISK | FILE_TYPE_PIPE | FILE_TYPE_CHAR
+                );
             open.then_some(h)
         }
 
@@ -161,8 +177,21 @@ pub fn attach_console() {
         }
 
         fn open(&mut self, input: bool) -> Option<HANDLE> {
-            let w: Vec<u16> = if input { "CONIN$" } else { "CONOUT$" }.encode_utf16().chain([0]).collect();
-            let h = unsafe { CreateFileW(w.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, 0) };
+            let w: Vec<u16> = if input { "CONIN$" } else { "CONOUT$" }
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let h = unsafe {
+                CreateFileW(
+                    w.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    0,
+                )
+            };
             (h != INVALID_HANDLE_VALUE).then_some(h)
         }
 
@@ -276,7 +305,14 @@ mod console_tests {
 
     impl Fake {
         fn new(open: [bool; 3], parent: Attach) -> Fake {
-            Fake { std: [(1, open[0]), (2, open[1]), (3, open[2])], parent, can_alloc: true, can_open: true, calls: vec![], opened: 20 }
+            Fake {
+                std: [(1, open[0]), (2, open[1]), (3, open[2])],
+                parent,
+                can_alloc: true,
+                can_open: true,
+                calls: vec![],
+                opened: 20,
+            }
         }
 
         fn clobber(&mut self) {
@@ -329,11 +365,20 @@ mod console_tests {
     fn missing_handles_are_pointed_at_the_console() {
         let mut c = Fake::new([false; 3], Attach::Attached);
         wire_console(&mut c);
-        assert_eq!((c.handles(), &c.calls[..]), ([21, 22, 22], &["attach", "open in", "open out"][..]));
+        assert_eq!(
+            (c.handles(), &c.calls[..]),
+            ([21, 22, 22], &["attach", "open in", "open out"][..])
+        );
         // no console of a parent (started from the desktop): a new one
         let mut c = Fake::new([false; 3], Attach::NoParent);
         wire_console(&mut c);
-        assert_eq!((c.handles(), &c.calls[..]), ([21, 22, 22], &["attach", "alloc", "open in", "open out"][..]));
+        assert_eq!(
+            (c.handles(), &c.calls[..]),
+            (
+                [21, 22, 22],
+                &["attach", "alloc", "open in", "open out"][..]
+            )
+        );
     }
 
     /// What was redirected stays, although taking the console put the console's handles in
@@ -351,11 +396,19 @@ mod console_tests {
             assert_eq!(c.handles(), [21, 22, 3], "{parent:?}");
             let mut c = Fake::new([true, false, false], parent);
             wire_console(&mut c);
-            assert_eq!((c.handles(), c.calls.contains(&"open in")), ([1, 21, 21], false), "{parent:?}");
+            assert_eq!(
+                (c.handles(), c.calls.contains(&"open in")),
+                ([1, 21, 21], false),
+                "{parent:?}"
+            );
             // output and error (`> out 2>&1`): only the input is the console's
             let mut c = Fake::new([false, true, true], parent);
             wire_console(&mut c);
-            assert_eq!((c.handles(), c.calls.contains(&"open out")), ([21, 2, 3], false), "{parent:?}");
+            assert_eq!(
+                (c.handles(), c.calls.contains(&"open out")),
+                ([21, 2, 3], false),
+                "{parent:?}"
+            );
         }
     }
 
@@ -365,7 +418,11 @@ mod console_tests {
     fn with_nothing_missing_no_console_is_taken() {
         let mut c = Fake::new([true; 3], Attach::NoParent);
         wire_console(&mut c);
-        assert!(c.calls.is_empty() && c.handles() == [1, 2, 3], "{:?}", c.calls);
+        assert!(
+            c.calls.is_empty() && c.handles() == [1, 2, 3],
+            "{:?}",
+            c.calls
+        );
     }
 
     /// No console to be had, or one whose input and output cannot be opened: the handles
@@ -375,7 +432,10 @@ mod console_tests {
         let mut c = Fake::new([false, true, false], Attach::NoParent);
         c.can_alloc = false;
         wire_console(&mut c);
-        assert_eq!((c.handles(), &c.calls[..]), ([1, 2, 3], &["attach", "alloc"][..]));
+        assert_eq!(
+            (c.handles(), &c.calls[..]),
+            ([1, 2, 3], &["attach", "alloc"][..])
+        );
         assert_eq!(c.std.map(|(_, open)| open), [false, true, false]);
         let mut c = Fake::new([false, true, false], Attach::Attached);
         c.can_open = false;

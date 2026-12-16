@@ -5,9 +5,14 @@ use super::*;
 /// Where the user wants an export saved (asked in a dialog).
 fn ask_csv(name: &str) -> Option<PathBuf> {
     #[cfg(test)]
-    return crate::extras::review_tests::EXPORT_DIR.take().map(|dir| dir.join(format!("{name}.csv")));
+    return crate::extras::review_tests::EXPORT_DIR
+        .take()
+        .map(|dir| dir.join(format!("{name}.csv")));
     #[cfg(not(test))]
-    rfd::FileDialog::new().set_file_name(format!("{name}.csv")).add_filter("CSV", &["csv"]).save_file()
+    rfd::FileDialog::new()
+        .set_file_name(format!("{name}.csv"))
+        .add_filter("CSV", &["csv"])
+        .save_file()
 }
 
 impl App {
@@ -19,21 +24,35 @@ impl App {
 
     /// One change of a base view's history, taken back or (`redo`) made again
     /// (`Vault::history_prop`). False when the property was left as it is.
-    pub(crate) fn history_note_prop(&mut self, (path, key, old, new): &bases::ui::Change, redo: bool) -> bool {
-        let (edited, fx) = self.with_docs(|v, d| v.history_prop(path, key, old.as_ref(), new.clone(), redo, d));
+    pub(crate) fn history_note_prop(
+        &mut self,
+        (path, key, old, new): &bases::ui::Change,
+        redo: bool,
+    ) -> bool {
+        let (edited, fx) =
+            self.with_docs(|v, d| v.history_prop(path, key, old.as_ref(), new.clone(), redo, d));
         self.apply_effects(fx, None);
         edited
     }
 
     /// Carry out what a base view asked for.
-    pub(crate) fn base_outs(&mut self, outs: Vec<bases::ui::Out>, base_rel: Option<&Path>, acts: &mut Vec<Act>) {
+    pub(crate) fn base_outs(
+        &mut self,
+        outs: Vec<bases::ui::Out>,
+        base_rel: Option<&Path>,
+        acts: &mut Vec<Act>,
+    ) {
         use bases::ui::Out;
         for o in outs {
             match o {
                 Out::Open(path, new_tab) => acts.push(Act::Open(path, new_tab)),
                 Out::SetProp(path, key, value) => self.set_note_prop(&path, &key, value),
                 Out::History(batch, redo) => {
-                    let skipped: Vec<_> = batch.iter().filter(|c| !self.history_note_prop(c, redo)).cloned().collect();
+                    let skipped: Vec<_> = batch
+                        .iter()
+                        .filter(|c| !self.history_note_prop(c, redo))
+                        .cloned()
+                        .collect();
                     if let Some((_, st)) = base_rel.and_then(|r| self.bases.get_mut(r)) {
                         st.passed_over(redo, &batch, &skipped);
                     }
@@ -43,7 +62,9 @@ impl App {
                     let mut parts = spec.split('\u{1}');
                     // the folder of the base itself, not what is shown of its name (`A\B` is no `A/B`)
                     let shown = parts.next().unwrap_or("");
-                    let folder = base_rel.and_then(|r| r.parent()).map_or_else(|| PathBuf::from(shown), Path::to_path_buf);
+                    let folder = base_rel
+                        .and_then(|r| r.parent())
+                        .map_or_else(|| PathBuf::from(shown), Path::to_path_buf);
                     let prop = parts.next().zip(parts.next());
                     self.run(|v, d| v.new_note_with(&folder, prop, d));
                     self.focus_title = self.current();
@@ -56,7 +77,10 @@ impl App {
                     }
                 }
                 Out::ExportCsv(csv) => {
-                    let name = base_rel.and_then(|r| r.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "export".into());
+                    let name = base_rel
+                        .and_then(|r| r.file_stem())
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "export".into());
                     if let Some(f) = ask_csv(&name) {
                         self.export(&f, csv.as_bytes());
                     }
@@ -66,7 +90,12 @@ impl App {
     }
 
     /// Draws bases embedded in the note `rel` (code blocks and ![[File.base]]); read-only views.
-    pub(crate) fn embed_base_fn<'a>(&mut self, rel: &Path, vault: &Path, p: &'a md::Pal) -> impl Fn(&mut egui::Ui, &str, Option<&str>, &mut Vec<Click>) + 'a {
+    pub(crate) fn embed_base_fn<'a>(
+        &mut self,
+        rel: &Path,
+        vault: &Path,
+        p: &'a md::Pal,
+    ) -> impl Fn(&mut egui::Ui, &str, Option<&str>, &mut Vec<Click>) + 'a {
         let ix = self.core.vault.base_index();
         let this = ix.rel_index(rel);
         let states = self.embed_states.clone();
@@ -79,10 +108,9 @@ impl App {
             let mut map = states.borrow_mut();
             let fresh = !map.contains_key(&key);
             let st = map.entry(key).or_default();
-            if fresh
-                && let Some(v) = view {
-                    st.view = b.views.iter().position(|x| x.name == v).unwrap_or(0);
-                }
+            if fresh && let Some(v) = view {
+                st.view = b.views.iter().position(|x| x.name == v).unwrap_or(0);
+            }
             bases::ui::set_vault(&vault);
             ui.push_id(("embedded-base", yaml.len(), view), |ui| {
                 for o in bases::ui::show(ui, &mut b, st, &ix, this, "", p, true, keys) {

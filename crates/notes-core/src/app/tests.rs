@@ -10,7 +10,8 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
-        let root = crate::test_hooks::temp_dir().join(format!("nv-core-app-{name}-{}", std::process::id()));
+        let root = crate::test_hooks::temp_dir()
+            .join(format!("nv-core-app-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         DATA_DIR.set(Some(root.join("data")));
@@ -30,7 +31,11 @@ fn read(v: &Path, rel: &str) -> String {
 }
 
 fn tabs(core: &Core) -> Vec<(Tab, Mode)> {
-    core.ws.tabs.iter().map(|t| (t.tab.clone(), t.mode)).collect()
+    core.ws
+        .tabs
+        .iter()
+        .map(|t| (t.tab.clone(), t.mode))
+        .collect()
 }
 
 fn note(rel: &str) -> Tab {
@@ -47,56 +52,117 @@ fn a_session_of_commands_is_back_at_the_next_start() {
     assert!(core.start(docs).is_empty());
     assert!(core.vault.root.is_none() && core.store.is_some() && core.vaults.is_empty());
 
-    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    core.run(
+        Command::CreateVault {
+            parent: dir.0.clone(),
+            name: "Notes".into(),
+        },
+        docs,
+    );
     let v = dir.0.join("Notes");
-    assert_eq!((core.vault.root.clone(), core.vaults.clone()), (Some(v.clone()), vec![v.clone()]));
+    assert_eq!(
+        (core.vault.root.clone(), core.vaults.clone()),
+        (Some(v.clone()), vec![v.clone()])
+    );
     *core.vault.watch_mut() = None; // (only the commands change the vault)
     // an empty folder gets a note to start with, shown first
     assert_eq!(tabs(&core), [(note("Welcome.md"), Mode::Live)]);
 
     // a new note opens beside the one shown
     let fx = core.run(Command::NewNote(PathBuf::new()), docs);
-    assert!(fx.contains(&Effect::Created("Untitled.md".into())) && fx.contains(&Effect::StopEditing), "{fx:?}");
-    assert_eq!((core.ws.tabs.len(), core.ws.current()), (2, Some("Untitled.md".into())));
+    assert!(
+        fx.contains(&Effect::Created("Untitled.md".into())) && fx.contains(&Effect::StopEditing),
+        "{fx:?}"
+    );
+    assert_eq!(
+        (core.ws.tabs.len(), core.ws.current()),
+        (2, Some("Untitled.md".into()))
+    );
 
     // typed, and saved once the autosave is due
-    core.run(Command::SetText { rel: "Untitled.md".into(), text: "See [[Target]]\n".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: "Untitled.md".into(),
+            text: "See [[Target]]\n".into(),
+        },
+        docs,
+    );
     assert!(core.vault.saves_waiting() && read(&v, "Untitled.md").is_empty());
     let fx = core.tick(Instant::now(), docs);
-    assert!(read(&v, "Untitled.md").is_empty() && fx.contains(&Effect::WakeAfter(AUTOSAVE)), "{fx:?}");
+    assert!(
+        read(&v, "Untitled.md").is_empty() && fx.contains(&Effect::WakeAfter(AUTOSAVE)),
+        "{fx:?}"
+    );
     core.tick(Instant::now() + AUTOSAVE * 3, docs);
     assert_eq!(read(&v, "Untitled.md"), "See [[Target]]\n");
     assert!(!core.vault.saves_waiting());
 
     // a link to a note that is not there makes it, in a new tab; it is bookmarked
     core.run(Command::OpenLink("Target".into()), docs);
-    assert_eq!((core.ws.tabs.len(), core.ws.active, core.ws.current()), (3, 2, Some("Target.md".into())));
+    assert_eq!(
+        (core.ws.tabs.len(), core.ws.active, core.ws.current()),
+        (3, 2, Some("Target.md".into()))
+    );
     core.run(Command::ToggleBookmark(None), docs);
     assert!(core.bookmarked(Path::new("Target.md")));
 
     // renamed: the link, the tab, the history and the bookmark follow
-    let fx = core.run(Command::Rename { rel: "Target.md".into(), name: "Goal".into() }, docs);
-    assert!(fx.contains(&Effect::Moved { from: "Target.md".into(), to: "Goal.md".into() }), "{fx:?}");
+    let fx = core.run(
+        Command::Rename {
+            rel: "Target.md".into(),
+            name: "Goal".into(),
+        },
+        docs,
+    );
+    assert!(
+        fx.contains(&Effect::Moved {
+            from: "Target.md".into(),
+            to: "Goal.md".into()
+        }),
+        "{fx:?}"
+    );
     assert_eq!(read(&v, "Untitled.md"), "See [[Goal]]\n");
     assert_eq!(core.ws.current(), Some("Goal.md".into()));
-    assert_eq!(core.ws.hist, [note("Welcome.md"), note("Untitled.md"), note("Goal.md")]);
+    assert_eq!(
+        core.ws.hist,
+        [note("Welcome.md"), note("Untitled.md"), note("Goal.md")]
+    );
     assert!(core.bookmarked(Path::new("Goal.md")) && !core.bookmarked(Path::new("Target.md")));
-    assert_eq!(core.ws.recent.first(), Some(&v.join("Target.md")), "(the recent files keep what was opened)");
+    assert_eq!(
+        core.ws.recent.first(),
+        Some(&v.join("Target.md")),
+        "(the recent files keep what was opened)"
+    );
 
     // back and forward go through the history, to the tabs that show it
     core.run(Command::Back, docs);
     assert_eq!((core.ws.active, core.ws.hist_pos), (1, 1));
     core.run(Command::Back, docs);
-    assert_eq!((core.ws.active, core.ws.current()), (0, Some("Welcome.md".into())));
+    assert_eq!(
+        (core.ws.active, core.ws.current()),
+        (0, Some("Welcome.md".into()))
+    );
     core.run(Command::Back, docs);
     assert_eq!(core.ws.hist_pos, 0, "(nothing before the first)");
     core.run(Command::Forward, docs);
     core.run(Command::Forward, docs);
-    assert_eq!((core.ws.active, core.ws.current(), core.ws.hist_pos), (2, Some("Goal.md".into()), 2));
+    assert_eq!(
+        (core.ws.active, core.ws.current(), core.ws.hist_pos),
+        (2, Some("Goal.md".into()), 2)
+    );
 
     // closing the active tab makes the one before it active
     core.run(Command::CloseTab(None), docs);
-    assert_eq!((tabs(&core), core.ws.active), (vec![(note("Welcome.md"), Mode::Live), (note("Untitled.md"), Mode::Live)], 1));
+    assert_eq!(
+        (tabs(&core), core.ws.active),
+        (
+            vec![
+                (note("Welcome.md"), Mode::Live),
+                (note("Untitled.md"), Mode::Live)
+            ],
+            1
+        )
+    );
 
     // the note of a tab goes to the trash: the tab shows nothing from now on
     core.run(Command::Trash("Welcome.md".into()), docs);
@@ -105,15 +171,34 @@ fn a_session_of_commands_is_back_at_the_next_start() {
 
     // modes, and a graph
     core.run(Command::SetMode(Mode::Reading), docs);
-    core.run(Command::Show { tab: Tab::Graph, new_tab: true }, docs);
+    core.run(
+        Command::Show {
+            tab: Tab::Graph,
+            new_tab: true,
+        },
+        docs,
+    );
     core.run(Command::ToggleLiveSource, docs);
     core.run(Command::SelectTab(1), docs);
     let (shown, active) = (tabs(&core), core.ws.active);
-    assert_eq!(shown, [(Tab::Empty, Mode::Live), (note("Untitled.md"), Mode::Reading), (Tab::Graph, Mode::Source)]);
+    assert_eq!(
+        shown,
+        [
+            (Tab::Empty, Mode::Live),
+            (note("Untitled.md"), Mode::Reading),
+            (Tab::Graph, Mode::Source)
+        ]
+    );
     let marks = core.ws.bookmarks.clone();
 
     // an edit not saved yet is saved when the app quits
-    core.run(Command::SetText { rel: "Untitled.md".into(), text: "See [[Goal]]\nlast\n".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: "Untitled.md".into(),
+            text: "See [[Goal]]\nlast\n".into(),
+        },
+        docs,
+    );
     let (quit, _) = core.shutdown(docs);
     assert_eq!(quit, Loss::default());
     assert_eq!(read(&v, "Untitled.md"), "See [[Goal]]\nlast\n");
@@ -122,15 +207,29 @@ fn a_session_of_commands_is_back_at_the_next_start() {
     let mut next = Core::default();
     next.start(docs);
     *next.vault.watch_mut() = None;
-    assert_eq!((next.vault.root.clone(), next.vaults.clone()), (Some(v.clone()), vec![v.clone()]));
+    assert_eq!(
+        (next.vault.root.clone(), next.vaults.clone()),
+        (Some(v.clone()), vec![v.clone()])
+    );
     assert_eq!((tabs(&next), next.ws.active), (shown, active));
     assert_eq!(next.ws.session(), core.ws.session());
     assert_eq!(next.ws.bookmarks, marks);
     // the recent files are the ones opened, in the order they were opened in (those that
     // are gone left out): the tabs that came back were not opened anew
-    assert_eq!(core.ws.recent, ["Goal.md", "Untitled.md", "Welcome.md", "Target.md"].map(|f| v.join(f)));
-    assert_eq!(next.ws.recent, ["Goal.md", "Untitled.md"].map(|f| v.join(f)));
-    assert_eq!(next.vault.note(Path::new("Untitled.md")).map(|n| n.text.as_str()), Some("See [[Goal]]\nlast\n"));
+    assert_eq!(
+        core.ws.recent,
+        ["Goal.md", "Untitled.md", "Welcome.md", "Target.md"].map(|f| v.join(f))
+    );
+    assert_eq!(
+        next.ws.recent,
+        ["Goal.md", "Untitled.md"].map(|f| v.join(f))
+    );
+    assert_eq!(
+        next.vault
+            .note(Path::new("Untitled.md"))
+            .map(|n| n.text.as_str()),
+        Some("See [[Goal]]\nlast\n")
+    );
 }
 
 /// The folders of the file tree that are closed are kept with the tabs of their vault: back
@@ -145,14 +244,26 @@ fn the_closed_folders_of_each_vault_are_back() {
         }
         fs::write(vault.join("n.md"), "x").unwrap();
     }
-    let closed = |core: &Core| core.ws.collapsed.iter().map(|f| crate::paths::rel_text(f)).collect::<Vec<_>>();
+    let closed = |core: &Core| {
+        core.ws
+            .collapsed
+            .iter()
+            .map(|f| crate::paths::rel_text(f))
+            .collect::<Vec<_>>()
+    };
     let docs = &mut ();
     let mut core = Core::default();
     core.start(docs);
     core.run(Command::SwitchVault(v.clone()), docs);
     *core.vault.watch_mut() = None;
     core.ws.collapsed = ["a", "b/c", "gone"].map(PathBuf::from).into();
-    assert!(core.ws.session().ends_with("\nclosed\ta\nclosed\tb/c\nclosed\tgone"), "{:?}", core.ws.session());
+    assert!(
+        core.ws
+            .session()
+            .ends_with("\nclosed\ta\nclosed\tb/c\nclosed\tgone"),
+        "{:?}",
+        core.ws.session()
+    );
 
     // another vault has its own (none yet), and the first one's come back with it
     core.run(Command::SwitchVault(w.clone()), docs);
@@ -163,7 +274,13 @@ fn the_closed_folders_of_each_vault_are_back() {
     *core.vault.watch_mut() = None;
     assert_eq!(closed(&core), ["a", "b/c", "gone"]);
     // a closed folder follows its move
-    core.run(Command::Rename { rel: "b".into(), name: "d".into() }, docs);
+    core.run(
+        Command::Rename {
+            rel: "b".into(),
+            name: "d".into(),
+        },
+        docs,
+    );
     assert_eq!(closed(&core), ["a", "d/c", "gone"]);
     assert_eq!(core.shutdown(docs).0, Loss::default());
 
@@ -171,7 +288,10 @@ fn the_closed_folders_of_each_vault_are_back() {
     let mut next = Core::default();
     next.start(docs);
     *next.vault.watch_mut() = None;
-    assert_eq!((next.vault.root.clone(), closed(&next)), (Some(v), vec!["a".to_string(), "d/c".into()]));
+    assert_eq!(
+        (next.vault.root.clone(), closed(&next)),
+        (Some(v), vec!["a".to_string(), "d/c".into()])
+    );
     next.run(Command::SwitchVault(w), docs);
     *next.vault.watch_mut() = None;
     assert_eq!(closed(&next), ["x"]);
@@ -192,15 +312,39 @@ fn the_session_text_is_the_one_of_before() {
     let mut core = Core::default();
     core.open_vault(v.clone(), docs);
     *core.vault.watch_mut() = None;
-    core.run(Command::Open { rel: "sub/b.md".into(), new_tab: true }, docs);
+    core.run(
+        Command::Open {
+            rel: "sub/b.md".into(),
+            new_tab: true,
+        },
+        docs,
+    );
     core.run(Command::SetMode(Mode::Reading), docs);
-    core.run(Command::Show { tab: Tab::Graph, new_tab: true }, docs);
+    core.run(
+        Command::Show {
+            tab: Tab::Graph,
+            new_tab: true,
+        },
+        docs,
+    );
     core.run(Command::SelectTab(1), docs);
-    assert_eq!(core.ws.session(), "1\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph");
-    core.run(Command::Show { tab: Tab::Web("https://example.com/x".into()), new_tab: true }, docs);
+    assert_eq!(
+        core.ws.session(),
+        "1\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph"
+    );
+    core.run(
+        Command::Show {
+            tab: Tab::Web("https://example.com/x".into()),
+            new_tab: true,
+        },
+        docs,
+    );
     core.run(Command::NewTab, docs);
     core.run(Command::SetMode(Mode::Source), docs);
-    assert_eq!(core.ws.session(), "4\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph\nlive\t\u{1}web:https://example.com/x\nsource\t\u{1}empty");
+    assert_eq!(
+        core.ws.session(),
+        "4\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph\nlive\t\u{1}web:https://example.com/x\nsource\t\u{1}empty"
+    );
 
     let mut fresh = Core::default();
     fresh.open_vault(v.clone(), docs);
@@ -212,7 +356,10 @@ fn the_session_text_is_the_one_of_before() {
     assert_eq!(fresh.ws.tabs.len(), 3);
     assert!(fresh.ws.tab() == note("sub/b.md") && fresh.ws.mode() == Mode::Reading);
     // tabs before the active one are gone: it is still the active one
-    fresh.restore_session("2\nlive\tgone.md\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph", docs);
+    fresh.restore_session(
+        "2\nlive\tgone.md\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph",
+        docs,
+    );
     assert_eq!(fresh.ws.tabs.len(), 3);
     assert!(fresh.ws.tab() == note("sub/b.md") && fresh.ws.mode() == Mode::Reading);
     // the active one itself is gone: the nearest one before it
@@ -252,9 +399,15 @@ fn every_catalogue_command_runs_on_an_empty_vault() {
     }
     assert!(!core.vault.notes().is_empty());
     // the palette finds them by name
-    let entries: Vec<_> = catalogue().into_iter().map(|e| (e.name, e.keys, e.command)).collect();
+    let entries: Vec<_> = catalogue()
+        .into_iter()
+        .map(|e| (e.name, e.keys, e.command))
+        .collect();
     let found = crate::command::rank(entries, vec![], "daily");
-    assert_eq!(found.first().map(|(n, _, c)| (n.as_str(), c.clone())), Some(("Open today's daily note", Command::Daily)));
+    assert_eq!(
+        found.first().map(|(n, _, c)| (n.as_str(), c.clone())),
+        Some(("Open today's daily note", Command::Daily))
+    );
 }
 
 /// The language the settings name is the one of the interface from the start.
@@ -287,14 +440,32 @@ fn a_link_to_a_heading_shows_its_line() {
     let mut core = Core::default();
     core.open_vault(v, docs);
     *core.vault.watch_mut() = None;
-    core.run(Command::Open { rel: "B.md".into(), new_tab: false }, docs);
+    core.run(
+        Command::Open {
+            rel: "B.md".into(),
+            new_tab: false,
+        },
+        docs,
+    );
     core.run(Command::SetMode(Mode::Source), docs);
     let fx = core.run(Command::OpenLink("A#Part".into()), docs);
-    assert!(fx.contains(&Effect::ShowLine { rel: "A.md".into(), line: 2 }), "{fx:?}");
-    assert_eq!((core.ws.current(), core.ws.mode()), (Some("A.md".into()), Mode::Live));
+    assert!(
+        fx.contains(&Effect::ShowLine {
+            rel: "A.md".into(),
+            line: 2
+        }),
+        "{fx:?}"
+    );
+    assert_eq!(
+        (core.ws.current(), core.ws.mode()),
+        (Some("A.md".into()), Mode::Live)
+    );
     // a heading that is not there: the note is shown all the same
     let fx = core.run(Command::OpenLink("B#Nothing".into()), docs);
-    assert!(!fx.iter().any(|e| matches!(e, Effect::ShowLine { .. })) && core.ws.current() == Some("B.md".into()));
+    assert!(
+        !fx.iter().any(|e| matches!(e, Effect::ShowLine { .. }))
+            && core.ws.current() == Some("B.md".into())
+    );
 }
 
 /// A search result opens its note at its line, in a new tab where asked; a line past the end
@@ -310,15 +481,60 @@ fn a_note_opens_at_a_line() {
     let mut core = Core::default();
     core.open_vault(v, docs);
     *core.vault.watch_mut() = None;
-    core.run(Command::Open { rel: "B.md".into(), new_tab: false }, docs);
+    core.run(
+        Command::Open {
+            rel: "B.md".into(),
+            new_tab: false,
+        },
+        docs,
+    );
     core.run(Command::SetMode(Mode::Source), docs);
-    let fx = core.run(Command::OpenAt { rel: "A.md".into(), line: 2, new_tab: true }, docs);
-    assert!(fx.contains(&Effect::ShowLine { rel: "A.md".into(), line: 2 }), "{fx:?}");
-    assert_eq!((core.ws.tabs.len(), core.ws.current()), (2, Some("A.md".into())));
-    let fx = core.run(Command::OpenAt { rel: "A.md".into(), line: 9, new_tab: false }, docs);
-    assert!(fx.contains(&Effect::ShowLine { rel: "A.md".into(), line: 2 }), "{fx:?}");
-    let fx = core.run(Command::OpenAt { rel: "Gone.md".into(), line: 1, new_tab: false }, docs);
-    assert!(!fx.iter().any(|e| matches!(e, Effect::ShowLine { .. })), "{fx:?}");
+    let fx = core.run(
+        Command::OpenAt {
+            rel: "A.md".into(),
+            line: 2,
+            new_tab: true,
+        },
+        docs,
+    );
+    assert!(
+        fx.contains(&Effect::ShowLine {
+            rel: "A.md".into(),
+            line: 2
+        }),
+        "{fx:?}"
+    );
+    assert_eq!(
+        (core.ws.tabs.len(), core.ws.current()),
+        (2, Some("A.md".into()))
+    );
+    let fx = core.run(
+        Command::OpenAt {
+            rel: "A.md".into(),
+            line: 9,
+            new_tab: false,
+        },
+        docs,
+    );
+    assert!(
+        fx.contains(&Effect::ShowLine {
+            rel: "A.md".into(),
+            line: 2
+        }),
+        "{fx:?}"
+    );
+    let fx = core.run(
+        Command::OpenAt {
+            rel: "Gone.md".into(),
+            line: 1,
+            new_tab: false,
+        },
+        docs,
+    );
+    assert!(
+        !fx.iter().any(|e| matches!(e, Effect::ShowLine { .. })),
+        "{fx:?}"
+    );
 }
 
 /// A file the app shows nothing of is opened in a tab as any other file: opening it starts
@@ -335,11 +551,32 @@ fn a_file_of_another_kind_opens_in_a_tab() {
     let mut core = Core::default();
     core.open_vault(v, docs);
     *core.vault.watch_mut() = None;
-    core.run(Command::Open { rel: "A.md".into(), new_tab: false }, docs);
-    let fx = core.run(Command::Open { rel: "data.zip".into(), new_tab: false }, docs);
-    assert!(!fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{fx:?}");
+    core.run(
+        Command::Open {
+            rel: "A.md".into(),
+            new_tab: false,
+        },
+        docs,
+    );
+    let fx = core.run(
+        Command::Open {
+            rel: "data.zip".into(),
+            new_tab: false,
+        },
+        docs,
+    );
+    assert!(
+        !fx.iter().any(|e| matches!(e, Effect::Error { .. })),
+        "{fx:?}"
+    );
     assert_eq!(core.ws.tab(), Tab::File("data.zip".into()));
-    core.run(Command::Open { rel: "Pic.png".into(), new_tab: false }, docs);
+    core.run(
+        Command::Open {
+            rel: "Pic.png".into(),
+            new_tab: false,
+        },
+        docs,
+    );
     assert_eq!(core.ws.tab(), Tab::File("Pic.png".into()));
 }
 
@@ -359,17 +596,73 @@ fn property_commands_keep_what_they_do_not_understand() {
     *core.vault.watch_mut() = None;
     let rel = PathBuf::from("Trip.md");
     let run = |core: &mut Core, c: Command| core.run(c, &mut ());
-    run(&mut core, Command::SetProperty { rel: rel.clone(), key: "title".into(), value: Some(crate::props::Val::Text("Lake".into(), false)) });
-    run(&mut core, Command::AddProperty { rel: rel.clone(), key: "status".into() });
-    run(&mut core, Command::SetProperty { rel: rel.clone(), key: "status".into(), value: Some(crate::props::Val::Text("5".into(), false)) });
-    run(&mut core, Command::RetypeProperty { rel: rel.clone(), key: "status".into(), to: crate::props::Kind::List });
-    run(&mut core, Command::SetProperty { rel: rel.clone(), key: "tags".into(), value: None });
+    run(
+        &mut core,
+        Command::SetProperty {
+            rel: rel.clone(),
+            key: "title".into(),
+            value: Some(crate::props::Val::Text("Lake".into(), false)),
+        },
+    );
+    run(
+        &mut core,
+        Command::AddProperty {
+            rel: rel.clone(),
+            key: "status".into(),
+        },
+    );
+    run(
+        &mut core,
+        Command::SetProperty {
+            rel: rel.clone(),
+            key: "status".into(),
+            value: Some(crate::props::Val::Text("5".into(), false)),
+        },
+    );
+    run(
+        &mut core,
+        Command::RetypeProperty {
+            rel: rel.clone(),
+            key: "status".into(),
+            to: crate::props::Kind::List,
+        },
+    );
+    run(
+        &mut core,
+        Command::SetProperty {
+            rel: rel.clone(),
+            key: "tags".into(),
+            value: None,
+        },
+    );
     core.flush(docs);
-    assert_eq!(read(&v, "Trip.md"), "---\ntitle: Lake # the name\nnested:\n  deep: [1, 2]   # odd\n# between\nstatus:\n  - 5\n---\nBody\n");
+    assert_eq!(
+        read(&v, "Trip.md"),
+        "---\ntitle: Lake # the name\nnested:\n  deep: [1, 2]   # odd\n# between\nstatus:\n  - 5\n---\nBody\n"
+    );
     let said = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::Error { .. }));
-    assert!(said(&run(&mut core, Command::SetProperty { rel: rel.clone(), key: "nested".into(), value: Some(crate::props::Val::Text("x".into(), false)) })));
-    assert!(said(&run(&mut core, Command::AddProperty { rel: rel.clone(), key: "title".into() })));
-    assert!(said(&run(&mut core, Command::AddProperty { rel: rel.clone(), key: " ".into() })));
+    assert!(said(&run(
+        &mut core,
+        Command::SetProperty {
+            rel: rel.clone(),
+            key: "nested".into(),
+            value: Some(crate::props::Val::Text("x".into(), false))
+        }
+    )));
+    assert!(said(&run(
+        &mut core,
+        Command::AddProperty {
+            rel: rel.clone(),
+            key: "title".into()
+        }
+    )));
+    assert!(said(&run(
+        &mut core,
+        Command::AddProperty {
+            rel: rel.clone(),
+            key: " ".into()
+        }
+    )));
     core.flush(docs);
     assert!(read(&v, "Trip.md").contains("nested:\n  deep: [1, 2]   # odd\n"));
 }
@@ -392,29 +685,102 @@ fn the_folders_of_a_vault_are_its_own() {
     core.start(docs);
     assert!(core.switch_vault(dir.0.join("A"), docs).0);
     let a = core.vault.root.clone().unwrap();
-    assert!(core.run(Command::SetPref(Pref::TemplateFolder("TA".into())), docs).is_empty());
+    assert!(
+        core.run(Command::SetPref(Pref::TemplateFolder("TA".into())), docs)
+            .is_empty()
+    );
     assert!(core.switch_vault(dir.0.join("B"), docs).0);
     let b = core.vault.root.clone().unwrap();
-    assert_eq!(core.vault.config.template_folder, "Templates", "B has none of its own");
+    assert_eq!(
+        core.vault.config.template_folder, "Templates",
+        "B has none of its own"
+    );
     // of a listed vault that is not open, and of the open one
-    assert!(core.run(Command::SetVaultFolder { vault: a.clone(), which: VaultFolder::Attachment, folder: " assets ".into() }, docs).is_empty());
-    assert!(core.run(Command::SetVaultFolder { vault: b.clone(), which: VaultFolder::Unique, folder: "Inbox".into() }, docs).is_empty());
-    assert_eq!((core.vault.config.unique_folder.as_str(), core.vault_folder(&a, VaultFolder::Attachment).as_str(), core.vault_folder(&b, VaultFolder::Unique).as_str()), ("Inbox", "assets", "Inbox"));
+    assert!(
+        core.run(
+            Command::SetVaultFolder {
+                vault: a.clone(),
+                which: VaultFolder::Attachment,
+                folder: " assets ".into()
+            },
+            docs
+        )
+        .is_empty()
+    );
+    assert!(
+        core.run(
+            Command::SetVaultFolder {
+                vault: b.clone(),
+                which: VaultFolder::Unique,
+                folder: "Inbox".into()
+            },
+            docs
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        (
+            core.vault.config.unique_folder.as_str(),
+            core.vault_folder(&a, VaultFolder::Attachment).as_str(),
+            core.vault_folder(&b, VaultFolder::Unique).as_str()
+        ),
+        ("Inbox", "assets", "Inbox")
+    );
     let (s, _) = Store::at(dir.0.join("data")).load();
-    assert_eq!((s.vault_folder(&a, VaultFolder::Template), s.vault_folder(&a, VaultFolder::Attachment), s.vault_folder(&a, VaultFolder::Unique)), ("TA", "assets", ""));
-    assert_eq!((s.vault_folder(&b, VaultFolder::Template), s.vault_folder(&b, VaultFolder::Unique), s.template_folder.as_str(), s.unique_folder.as_str()), ("Templates", "Inbox", "Templates", ""));
+    assert_eq!(
+        (
+            s.vault_folder(&a, VaultFolder::Template),
+            s.vault_folder(&a, VaultFolder::Attachment),
+            s.vault_folder(&a, VaultFolder::Unique)
+        ),
+        ("TA", "assets", "")
+    );
+    assert_eq!(
+        (
+            s.vault_folder(&b, VaultFolder::Template),
+            s.vault_folder(&b, VaultFolder::Unique),
+            s.template_folder.as_str(),
+            s.unique_folder.as_str()
+        ),
+        ("Templates", "Inbox", "Templates", "")
+    );
     // (as it was written and read: what is set, and nothing for what is not)
     let own = &s.vault_prefs[&b];
-    assert_eq!((own.template_folder.as_deref(), own.attachment_folder.as_deref(), own.unique_folder.as_deref(), &own.signin), (None, None, Some("Inbox"), &None));
+    assert_eq!(
+        (
+            own.template_folder.as_deref(),
+            own.attachment_folder.as_deref(),
+            own.unique_folder.as_deref(),
+            &own.signin
+        ),
+        (None, None, Some("Inbox"), &None)
+    );
     // back in A: its own
     assert!(core.switch_vault(a.clone(), docs).0);
     let c = &core.vault.config;
-    assert_eq!((c.template_folder.as_str(), c.attach_folder.as_str(), c.unique_folder.as_str()), ("TA", "assets", ""));
+    assert_eq!(
+        (
+            c.template_folder.as_str(),
+            c.attach_folder.as_str(),
+            c.unique_folder.as_str()
+        ),
+        ("TA", "assets", "")
+    );
     // and at the next start, which opens it (a preference is saved at once, with the vault that is open)
-    assert!(core.run(Command::SetPref(Pref::Readable(true)), docs).is_empty());
+    assert!(
+        core.run(Command::SetPref(Pref::Readable(true)), docs)
+            .is_empty()
+    );
     let mut next = Core::default();
     next.start(docs);
-    assert_eq!((next.vault.root.as_ref(), next.vault.config.template_folder.as_str(), next.vault.config.attach_folder.as_str()), (Some(&a), "TA", "assets"));
+    assert_eq!(
+        (
+            next.vault.root.as_ref(),
+            next.vault.config.template_folder.as_str(),
+            next.vault.config.attach_folder.as_str()
+        ),
+        (Some(&a), "TA", "assets")
+    );
 }
 
 #[test]
@@ -424,23 +790,78 @@ fn preferences_are_saved_at_once() {
     let docs = &mut ();
     let mut core = Core::default();
     core.start(docs);
-    for p in [Pref::Reading(true), Pref::SourceMode(true), Pref::Readable(false), Pref::SmartQuotes(true), Pref::SmartDashes(true), Pref::TextReplace(true), Pref::TemplateFolder(" T ".into()), Pref::AttachmentFolder("A".into()), Pref::UniqueFolder("U".into()), Pref::SnapshotMinutes(500), Pref::SnapshotDays(0), Pref::Language(1), Pref::GitAutoFetch(false), Pref::GitFetchMinutes(0)] {
+    for p in [
+        Pref::Reading(true),
+        Pref::SourceMode(true),
+        Pref::Readable(false),
+        Pref::SmartQuotes(true),
+        Pref::SmartDashes(true),
+        Pref::TextReplace(true),
+        Pref::TemplateFolder(" T ".into()),
+        Pref::AttachmentFolder("A".into()),
+        Pref::UniqueFolder("U".into()),
+        Pref::SnapshotMinutes(500),
+        Pref::SnapshotDays(0),
+        Pref::Language(1),
+        Pref::GitAutoFetch(false),
+        Pref::GitFetchMinutes(0),
+    ] {
         assert!(core.run(Command::SetPref(p), docs).is_empty());
     }
-    assert_eq!((i18n::lang(), core.ws.default_mode, core.vault.config.snap_minutes), (1, Mode::Source, 120));
+    assert_eq!(
+        (
+            i18n::lang(),
+            core.ws.default_mode,
+            core.vault.config.snap_minutes
+        ),
+        (1, Mode::Source, 120)
+    );
     let (s, _) = Store::at(dir.0.join("data")).load();
-    assert!(s.reading && s.source_mode && !s.readable && s.smart_quotes && s.smart_dashes && s.text_replace);
+    assert!(
+        s.reading
+            && s.source_mode
+            && !s.readable
+            && s.smart_quotes
+            && s.smart_dashes
+            && s.text_replace
+    );
     // the remote is checked by itself unless that is switched off, and a minute apart at the least
     assert!(Settings::default().git_auto_fetch && Settings::default().git_fetch_minutes == 5);
-    assert_eq!((s.git_auto_fetch, s.git_fetch_minutes, s.git_fetch_every()), (false, 1, std::time::Duration::from_secs(60)));
-    assert!(core.run(Command::SetPref(Pref::GitFetchMinutes(100_000)), docs).is_empty());
-    assert_eq!(core.stored.git_fetch_minutes, crate::settings::FETCH_MINUTES_MAX);
-    assert_eq!((s.template_folder.as_str(), s.attachment_folder.as_str(), s.unique_folder.as_str(), s.snapshot_minutes, s.snapshot_days, s.language), ("T", "A", "U", 120, 1, 1));
+    assert_eq!(
+        (s.git_auto_fetch, s.git_fetch_minutes, s.git_fetch_every()),
+        (false, 1, std::time::Duration::from_secs(60))
+    );
+    assert!(
+        core.run(Command::SetPref(Pref::GitFetchMinutes(100_000)), docs)
+            .is_empty()
+    );
+    assert_eq!(
+        core.stored.git_fetch_minutes,
+        crate::settings::FETCH_MINUTES_MAX
+    );
+    assert_eq!(
+        (
+            s.template_folder.as_str(),
+            s.attachment_folder.as_str(),
+            s.unique_folder.as_str(),
+            s.snapshot_minutes,
+            s.snapshot_days,
+            s.language
+        ),
+        ("T", "A", "U", 120, 1, 1)
+    );
     // the next start has them
     i18n::set_lang(0);
     let mut again = Core::default();
     again.start(docs);
-    assert_eq!((again.ws.default_reading, again.vault.config.template_folder.as_str(), i18n::lang()), (true, "T", 1));
+    assert_eq!(
+        (
+            again.ws.default_reading,
+            again.vault.config.template_folder.as_str(),
+            i18n::lang()
+        ),
+        (true, "T", 1)
+    );
     i18n::set_lang(0);
 }
 
@@ -452,16 +873,50 @@ fn a_vault_not_made_is_said_and_a_snapshot_is_restored() {
     let docs = &mut ();
     let mut core = Core::default();
     fs::write(dir.0.join("file"), "x").unwrap();
-    let fx = core.run(Command::CreateVault { parent: dir.0.join("file"), name: "New".into() }, docs);
-    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("could not be made"))) && core.vault.root.is_none());
-    assert!(core.run(Command::CreateVault { parent: dir.0.clone(), name: "  ".into() }, docs).is_empty());
-    core.run(Command::CreateVault { parent: dir.0.clone(), name: "New".into() }, docs);
+    let fx = core.run(
+        Command::CreateVault {
+            parent: dir.0.join("file"),
+            name: "New".into(),
+        },
+        docs,
+    );
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("could not be made")))
+            && core.vault.root.is_none()
+    );
+    assert!(
+        core.run(
+            Command::CreateVault {
+                parent: dir.0.clone(),
+                name: "  ".into()
+            },
+            docs
+        )
+        .is_empty()
+    );
+    core.run(
+        Command::CreateVault {
+            parent: dir.0.clone(),
+            name: "New".into(),
+        },
+        docs,
+    );
     *core.vault.watch_mut() = None;
-    core.run(Command::RestoreSnapshot { rel: "Welcome.md".into(), text: "as it was\n".into() }, docs);
+    core.run(
+        Command::RestoreSnapshot {
+            rel: "Welcome.md".into(),
+            text: "as it was\n".into(),
+        },
+        docs,
+    );
     assert_eq!(read(&dir.0.join("New"), "Welcome.md"), "as it was\n");
     // what a frontend that holds no documents reads of a base: from the disk; the index as kept
     fs::write(dir.0.join("New/L.base"), "views: []\n").unwrap();
-    assert_eq!(core.vault.doc_text(Path::new("L.base")).as_deref(), Some("views: []\n"));
+    assert_eq!(
+        core.vault.doc_text(Path::new("L.base")).as_deref(),
+        Some("views: []\n")
+    );
     let kept = core.vault.base_index();
     assert!(std::rc::Rc::ptr_eq(&kept, &core.vault.base_index()));
 }
@@ -474,10 +929,18 @@ fn settings_that_cannot_be_saved_are_told_and_hold_the_quit() {
     let docs = &mut ();
     let mut core = Core::default();
     core.start(docs);
-    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    core.run(
+        Command::CreateVault {
+            parent: dir.0.clone(),
+            name: "Notes".into(),
+        },
+        docs,
+    );
     *core.vault.watch_mut() = None;
     let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
-    let told = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::SettingsError(msg) if msg.starts_with("The settings could not be saved."))).count();
+    let told = |fx: &[Effect]| {
+        fx.iter().filter(|e| matches!(e, Effect::SettingsError(msg) if msg.starts_with("The settings could not be saved."))).count()
+    };
     assert!(core.save(docs).is_empty() && core.settings_error().is_none());
     let before = fs::read(data.join("settings.json")).unwrap();
 
@@ -486,42 +949,85 @@ fn settings_that_cannot_be_saved_are_told_and_hold_the_quit() {
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
     core.run(Command::NewNote(PathBuf::new()), docs);
-    core.run(Command::SetText { rel: "Untitled.md".into(), text: "typed\n".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: "Untitled.md".into(),
+            text: "typed\n".into(),
+        },
+        docs,
+    );
     let (quit, fx) = core.shutdown(docs);
-    assert_eq!((quit, told(&fx)), (Loss { settings: true, ..Loss::default() }, 1), "{fx:?}");
+    assert_eq!(
+        (quit, told(&fx)),
+        (
+            Loss {
+                settings: true,
+                ..Loss::default()
+            },
+            1
+        ),
+        "{fx:?}"
+    );
     assert!(core.settings_error().is_some());
-    assert_eq!(read(&v, "Untitled.md"), "typed\n", "the edit is saved without the settings");
+    assert_eq!(
+        read(&v, "Untitled.md"),
+        "typed\n",
+        "the edit is saved without the settings"
+    );
     assert_eq!(fs::read(data.join("settings.json")).unwrap(), before);
     // each save asked for tells it; the ones a frontend makes by itself only what is new
     assert_eq!(told(&core.save_in_background(docs)), 0);
     assert_eq!(told(&core.save(docs)), 1);
-    assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() });
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss {
+            settings: true,
+            ..Loss::default()
+        }
+    );
 
     // the obstacle is gone: quitting again saves them, with the tab opened meanwhile
     fs::remove_dir(&lock).unwrap();
     let (quit, fx) = core.shutdown(docs);
-    assert_eq!((quit, told(&fx), core.settings_error()), (Loss::default(), 0, None), "{fx:?}");
+    assert_eq!(
+        (quit, told(&fx), core.settings_error()),
+        (Loss::default(), 0, None),
+        "{fx:?}"
+    );
     // the message about the failure is over now, once (a save after it says nothing)
     assert!(fx.contains(&Effect::SettingsWritten), "{fx:?}");
     assert!(!core.save(docs).contains(&Effect::SettingsWritten));
-    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Untitled.md"));
+    assert!(
+        fs::read_to_string(data.join("settings.json"))
+            .unwrap()
+            .contains("Untitled.md")
+    );
     // a failure that comes back is new, and told again
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
     // (told by the change of a preference that could not be saved, and known from then on:
     // the saves a frontend makes by itself do not say it a second time)
-    assert_eq!(told(&core.run(Command::SetPref(crate::settings::Pref::Reading(true)), docs)), 1);
+    assert_eq!(
+        told(&core.run(Command::SetPref(crate::settings::Pref::Reading(true)), docs)),
+        1
+    );
     assert!(core.settings_error().is_some());
     assert_eq!(told(&core.save_in_background(docs)), 0);
     // and a save the frontend makes by itself once the obstacle is gone says it is over
     fs::remove_dir(&lock).unwrap();
-    assert!(core.save_in_background(docs).contains(&Effect::SettingsWritten));
+    assert!(
+        core.save_in_background(docs)
+            .contains(&Effect::SettingsWritten)
+    );
     assert!(core.settings_error().is_none() && !core.at_stake(docs).settings);
 }
 
 /// The names in the folder `dir`, sorted.
 fn names(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
     v.sort();
     v
 }
@@ -536,7 +1042,13 @@ fn a_quit_held_back_gives_up_no_edit_and_no_conflict() {
     let docs = &mut ();
     let mut core = Core::default();
     core.start(docs);
-    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    core.run(
+        Command::CreateVault {
+            parent: dir.0.clone(),
+            name: "Notes".into(),
+        },
+        docs,
+    );
     *core.vault.watch_mut() = None;
     let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
     fs::create_dir(v.join("Sub")).unwrap();
@@ -546,11 +1058,23 @@ fn a_quit_held_back_gives_up_no_edit_and_no_conflict() {
     let (a, n) = (Path::new("A.md"), Path::new("Sub/N.md"));
     // A: changed here and by another program. N: its folder is gone, and a file stands
     // where the snapshots would go, so that it can be kept nowhere.
-    core.run(Command::SetText { rel: a.into(), text: "mine".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: a.into(),
+            text: "mine".into(),
+        },
+        docs,
+    );
     fs::write(v.join("A.md"), "theirs").unwrap();
     core.flush(docs);
     assert_eq!(core.vault.conflicts(), [a]);
-    core.run(Command::SetText { rel: n.into(), text: "typed".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: n.into(),
+            text: "typed".into(),
+        },
+        docs,
+    );
     fs::remove_dir_all(v.join("Sub")).unwrap();
     fs::create_dir_all(&data).unwrap();
     fs::write(data.join("recovery"), "").unwrap();
@@ -567,15 +1091,41 @@ fn a_quit_held_back_gives_up_no_edit_and_no_conflict() {
         assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("“Sub/N.md” could not be saved anywhere"))), "{fx:?}");
         assert!(!core.at_stake(docs).is_empty());
         // all of it is still here: the edits, the conflict, the texts
-        assert_eq!(pending(&core), [a, n], "an edit was given up by a quit that did not happen ({round})");
+        assert_eq!(
+            pending(&core),
+            [a, n],
+            "an edit was given up by a quit that did not happen ({round})"
+        );
         assert_eq!(core.vault.conflicts(), [a], "{round}");
-        assert_eq!((core.vault.note(a).unwrap().text.as_str(), core.vault.note(n).unwrap().text.as_str()), ("mine", "typed"));
+        assert_eq!(
+            (
+                core.vault.note(a).unwrap().text.as_str(),
+                core.vault.note(n).unwrap().text.as_str()
+            ),
+            ("mine", "typed")
+        );
         // on disk: theirs untouched, ours in one draft
-        assert_eq!((read(&v, "A.md").as_str(), fs::read_to_string(&draft).unwrap().as_str()), ("theirs", "mine"));
-        assert_eq!(names(&v), ["A (unsaved draft).md", "A.md", "Welcome.md"], "{round}");
+        assert_eq!(
+            (
+                read(&v, "A.md").as_str(),
+                fs::read_to_string(&draft).unwrap().as_str()
+            ),
+            ("theirs", "mine")
+        );
+        assert_eq!(
+            names(&v),
+            ["A (unsaved draft).md", "A.md", "Welcome.md"],
+            "{round}"
+        );
         // the vault is read again meanwhile: the edits outlast it
         core.rescan(docs);
-        assert_eq!((core.vault.note(a).unwrap().text.as_str(), core.vault.note(n).unwrap().text.as_str()), ("mine", "typed"));
+        assert_eq!(
+            (
+                core.vault.note(a).unwrap().text.as_str(),
+                core.vault.note(n).unwrap().text.as_str()
+            ),
+            ("mine", "typed")
+        );
     }
     // no other vault is opened over them
     fs::create_dir(dir.0.join("Other")).unwrap();
@@ -587,10 +1137,22 @@ fn a_quit_held_back_gives_up_no_edit_and_no_conflict() {
     // more, though A waits for its answer (its text is in its draft)
     fs::create_dir(v.join("Sub")).unwrap();
     core.flush(docs);
-    assert_eq!((read(&v, "Sub/N.md").as_str(), pending(&core)), ("typed", vec![a.to_path_buf()]));
-    assert!(core.at_stake(docs).edits.is_empty(), "an edit kept in its draft holds the quit");
+    assert_eq!(
+        (read(&v, "Sub/N.md").as_str(), pending(&core)),
+        ("typed", vec![a.to_path_buf()])
+    );
+    assert!(
+        core.at_stake(docs).edits.is_empty(),
+        "an edit kept in its draft holds the quit"
+    );
     // a text typed since has no copy yet
-    core.run(Command::SetText { rel: a.into(), text: "mine again".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: a.into(),
+            text: "mine again".into(),
+        },
+        docs,
+    );
     assert!(!core.at_stake(docs).edits.is_empty());
     // the answer to the conflict does what it says
     let fx = core.vault.answer_conflict(a, false, docs);
@@ -615,7 +1177,9 @@ fn unblock(data: &Path) {
 
 /// How often a failure to write the settings was told.
 fn told(fx: &[Effect]) -> usize {
-    fx.iter().filter(|e| matches!(e, Effect::SettingsError(_))).count()
+    fx.iter()
+        .filter(|e| matches!(e, Effect::SettingsError(_)))
+        .count()
 }
 
 /// Settings that name the vault `v` (with `Welcome.md`, `A.md`, `B.md`, `C.md`) as open
@@ -629,7 +1193,8 @@ fn settings_of_a_last_run(v: &Path, data: &Path) -> Vec<PathBuf> {
     let mut s = Settings::default();
     s.vault = Some(v.to_path_buf());
     s.vaults = vec![v.to_path_buf()];
-    s.sessions.insert(v.to_path_buf(), "1\nlive\tA.md\nlive\tB.md".into());
+    s.sessions
+        .insert(v.to_path_buf(), "1\nlive\tA.md\nlive\tB.md".into());
     s.recent = recent.clone();
     Store::at(data).save(&s).unwrap();
     recent
@@ -658,37 +1223,89 @@ fn a_start_that_changes_nothing_saves_nothing_and_keeps_the_recent_files() {
     };
     for round in 0..2 {
         let (mut core, fx) = start();
-        assert_eq!((tabs(&core), core.ws.active), (vec![(note("A.md"), Mode::Live), (note("B.md"), Mode::Live)], 1), "{round}");
-        assert_eq!(core.ws.recent, recent, "the start reordered the recent files, or added to them ({round})");
+        assert_eq!(
+            (tabs(&core), core.ws.active),
+            (
+                vec![(note("A.md"), Mode::Live), (note("B.md"), Mode::Live)],
+                1
+            ),
+            "{round}"
+        );
+        assert_eq!(
+            core.ws.recent, recent,
+            "the start reordered the recent files, or added to them ({round})"
+        );
         assert_eq!(told(&fx), 0);
         let (quit, fx) = core.shutdown(docs);
-        assert_eq!((quit, told(&fx), core.settings_error()), (Loss::default(), 0, None), "a start with nothing changed had something to save ({round}): {fx:?}");
+        assert_eq!(
+            (quit, told(&fx), core.settings_error()),
+            (Loss::default(), 0, None),
+            "a start with nothing changed had something to save ({round}): {fx:?}"
+        );
         assert_eq!(fs::read(&file).unwrap(), before, "{round}");
     }
 
     // what the user opens is a recent file, and a change to save: the quit is held for it
     let (mut core, _) = start();
-    core.run(Command::Open { rel: "C.md".into(), new_tab: false }, docs);
+    core.run(
+        Command::Open {
+            rel: "C.md".into(),
+            new_tab: false,
+        },
+        docs,
+    );
     let opened = ["C.md", "B.md", "A.md"].map(|f| v.join(f));
     assert_eq!(core.ws.recent, opened);
     let (quit, fx) = core.shutdown(docs);
-    assert_eq!((quit, told(&fx)), (Loss { settings: true, ..Loss::default() }, 1), "{fx:?}");
+    assert_eq!(
+        (quit, told(&fx)),
+        (
+            Loss {
+                settings: true,
+                ..Loss::default()
+            },
+            1
+        ),
+        "{fx:?}"
+    );
     assert_eq!(fs::read(&file).unwrap(), before);
     unblock(&data);
     assert_eq!(core.shutdown(docs).0, Loss::default());
     let (s, _) = Store::at(&data).load();
-    assert_eq!((s.recent.as_slice(), s.sessions.get(&v).map(String::as_str)), (&opened[..], Some("1\nlive\tA.md\nlive\tC.md")));
+    assert_eq!(
+        (s.recent.as_slice(), s.sessions.get(&v).map(String::as_str)),
+        (&opened[..], Some("1\nlive\tA.md\nlive\tC.md"))
+    );
 
     // a tab closed, a preference set: saved as well, and said where that fails
     let saved = fs::read(&file).unwrap();
     block(&data);
     let (mut core, _) = start();
-    assert_eq!(core.shutdown(docs).0, Loss::default(), "(nothing changed again)");
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss::default(),
+        "(nothing changed again)"
+    );
     core.run(Command::CloseTab(Some(0)), docs);
-    assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() });
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss {
+            settings: true,
+            ..Loss::default()
+        }
+    );
     let (mut core, _) = start();
-    assert_eq!(told(&core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs)), 1);
-    assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() });
+    assert_eq!(
+        told(&core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs)),
+        1
+    );
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss {
+            settings: true,
+            ..Loss::default()
+        }
+    );
     assert_eq!(fs::read(&file).unwrap(), saved);
     unblock(&data);
     assert_eq!(core.shutdown(docs).0, Loss::default());
@@ -701,7 +1318,11 @@ fn a_start_that_changes_nothing_saves_nothing_and_keeps_the_recent_files() {
 /// that is not plugged in, and `tabs` as the saved tabs of `v` (none: as an earlier version
 /// left the settings of a vault it never saved tabs for). A second vault that is there is
 /// known too. Written to `data`: the recent files and the vaults as a start shows them.
-fn settings_with_more_than_is_there(v: &Path, data: &Path, tabs: Option<&str>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+fn settings_with_more_than_is_there(
+    v: &Path,
+    data: &Path,
+    tabs: Option<&str>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let recent = settings_of_a_last_run(v, data);
     let root = v.parent().unwrap();
     let (second, away) = (root.join("Second"), root.join("Unplugged"));
@@ -710,7 +1331,13 @@ fn settings_with_more_than_is_there(v: &Path, data: &Path, tabs: Option<&str>) -
     let mut store = Store::at(data);
     let (mut s, _) = store.load();
     s.vaults = vec![v.to_path_buf(), away.clone(), second.clone()];
-    s.recent = vec![recent[0].clone(), away.join("Far.md"), recent[1].clone(), recent[2].clone(), v.join("Gone.md")];
+    s.recent = vec![
+        recent[0].clone(),
+        away.join("Far.md"),
+        recent[1].clone(),
+        recent[2].clone(),
+        v.join("Gone.md"),
+    ];
     s.sessions.insert(away.clone(), "0\nlive\tFar.md".into());
     match tabs {
         Some(t) => s.sessions.insert(v.to_path_buf(), t.into()),
@@ -739,7 +1366,11 @@ fn started() -> (Core, Vec<Effect>) {
 fn what_a_start_does_not_show_is_no_change_to_save() {
     // (the saved tabs, and the tabs a start shows of them with the active one)
     let cases = [
-        (Some("2\nlive\tA.md\nlive\tGone.md\nsource\tB.md"), vec![(note("A.md"), Mode::Live), (note("B.md"), Mode::Source)], 1),
+        (
+            Some("2\nlive\tA.md\nlive\tGone.md\nsource\tB.md"),
+            vec![(note("A.md"), Mode::Live), (note("B.md"), Mode::Source)],
+            1,
+        ),
         (None, vec![(note("Welcome.md"), Mode::Live)], 0),
     ];
     for (i, (saved, shown, active)) in cases.into_iter().enumerate() {
@@ -755,16 +1386,44 @@ fn what_a_start_does_not_show_is_no_change_to_save() {
             }
             let (mut core, fx) = started();
             // shown as ever: what is there
-            assert_eq!((tabs(&core), core.ws.active), (shown.clone(), active), "{i}");
+            assert_eq!(
+                (tabs(&core), core.ws.active),
+                (shown.clone(), active),
+                "{i}"
+            );
             assert_eq!((&core.ws.recent, &core.vaults), (&recent, &vaults), "{i}");
             assert_eq!(told(&fx), 0);
-            for fx in [core.save_in_background(docs), core.save(docs), core.tick(Instant::now(), docs)] {
-                assert!(fx.is_empty() && core.settings_error().is_none(), "a save by itself had something to write ({i}): {fx:?}");
+            for fx in [
+                core.save_in_background(docs),
+                core.save(docs),
+                core.tick(Instant::now(), docs),
+            ] {
+                assert!(
+                    fx.is_empty() && core.settings_error().is_none(),
+                    "a save by itself had something to write ({i}): {fx:?}"
+                );
             }
             let (quit, fx) = core.shutdown(docs);
-            assert_eq!((quit, told(&fx), core.settings_error()), (Loss::default(), 0, None), "a start with nothing done had something to save ({i}, the lock {}): {fx:?}", if blocked { "cannot be had" } else { "is free" });
+            assert_eq!(
+                (quit, told(&fx), core.settings_error()),
+                (Loss::default(), 0, None),
+                "a start with nothing done had something to save ({i}, the lock {}): {fx:?}",
+                if blocked { "cannot be had" } else { "is free" }
+            );
             let (ended, fx) = core.end(Duration::ZERO, docs);
-            assert_eq!((ended, told(&fx)), (Ended { kept: true, lost: vec![], settings: None, sessions: None }, 0), "{i}");
+            assert_eq!(
+                (ended, told(&fx)),
+                (
+                    Ended {
+                        kept: true,
+                        lost: vec![],
+                        settings: None,
+                        sessions: None
+                    },
+                    0
+                ),
+                "{i}"
+            );
             assert_eq!(fs::read(&file).unwrap(), before, "{i}");
             if blocked {
                 unblock(&data);
@@ -799,42 +1458,101 @@ fn what_the_user_changes_after_such_a_start_is_saved() {
     let ((recent, vaults), held, before) = again();
     block(&data);
     let (mut core, _) = started();
-    assert_eq!(told(&core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs)), 1);
+    assert_eq!(
+        told(&core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs)),
+        1
+    );
     let (quit, fx) = core.shutdown(docs);
-    assert_eq!((quit, told(&fx)), (Loss { settings: true, ..Loss::default() }, 1), "{fx:?}");
+    assert_eq!(
+        (quit, told(&fx)),
+        (
+            Loss {
+                settings: true,
+                ..Loss::default()
+            },
+            1
+        ),
+        "{fx:?}"
+    );
     assert_eq!(fs::read(&file).unwrap(), before);
     unblock(&data);
     assert_eq!(core.shutdown(docs).0, Loss::default());
     let s = load();
     assert!(s.smart_quotes);
-    assert_eq!((&s.recent, &s.vaults, s.sessions.get(&v).map(String::as_str)), (&recent, &vaults, Some(back)), "written as shown, as ever");
-    assert_eq!(s.sessions.get(&away), held.sessions.get(&away), "the tabs of a vault that is not there are lost");
+    assert_eq!(
+        (&s.recent, &s.vaults, s.sessions.get(&v).map(String::as_str)),
+        (&recent, &vaults, Some(back)),
+        "written as shown, as ever"
+    );
+    assert_eq!(
+        s.sessions.get(&away),
+        held.sessions.get(&away),
+        "the tabs of a vault that is not there are lost"
+    );
 
     // a note opened: the newest recent file and a tab
     let ((recent, vaults), held, before) = again();
     block(&data);
     let (mut core, _) = started();
-    core.run(Command::Open { rel: "C.md".into(), new_tab: true }, docs);
-    assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() });
+    core.run(
+        Command::Open {
+            rel: "C.md".into(),
+            new_tab: true,
+        },
+        docs,
+    );
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss {
+            settings: true,
+            ..Loss::default()
+        }
+    );
     assert_eq!(fs::read(&file).unwrap(), before);
     unblock(&data);
     assert_eq!(core.shutdown(docs).0, Loss::default());
     let s = load();
-    assert_eq!(s.recent, [recent[1].clone(), recent[0].clone(), recent[2].clone()]);
-    assert_eq!(s.sessions.get(&v).map(String::as_str), Some("2\nlive\tA.md\nsource\tB.md\nlive\tC.md"));
-    assert_eq!((&s.vaults, s.sessions.get(&away)), (&vaults, held.sessions.get(&away)));
+    assert_eq!(
+        s.recent,
+        [recent[1].clone(), recent[0].clone(), recent[2].clone()]
+    );
+    assert_eq!(
+        s.sessions.get(&v).map(String::as_str),
+        Some("2\nlive\tA.md\nsource\tB.md\nlive\tC.md")
+    );
+    assert_eq!(
+        (&s.vaults, s.sessions.get(&away)),
+        (&vaults, held.sessions.get(&away))
+    );
 
     // a tab closed, a tab's note changed by going to another: the tabs are written
-    for change in [Command::CloseTab(Some(0)), Command::Open { rel: "C.md".into(), new_tab: false }] {
+    for change in [
+        Command::CloseTab(Some(0)),
+        Command::Open {
+            rel: "C.md".into(),
+            new_tab: false,
+        },
+    ] {
         let (_, _, before) = again();
         block(&data);
         let (mut core, _) = started();
         core.run(change.clone(), docs);
-        assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() }, "{change:?}");
+        assert_eq!(
+            core.shutdown(docs).0,
+            Loss {
+                settings: true,
+                ..Loss::default()
+            },
+            "{change:?}"
+        );
         assert_eq!(fs::read(&file).unwrap(), before);
         unblock(&data);
         assert_eq!(core.shutdown(docs).0, Loss::default());
-        assert_eq!(load().sessions.get(&v).cloned(), Some(core.ws.session()), "{change:?}");
+        assert_eq!(
+            load().sessions.get(&v).cloned(),
+            Some(core.ws.session()),
+            "{change:?}"
+        );
         assert!(!core.ws.session().contains("Gone.md"));
     }
 
@@ -843,11 +1561,20 @@ fn what_the_user_changes_after_such_a_start_is_saved() {
     block(&data);
     let (mut core, _) = started();
     core.run(Command::ForgetVault(second.clone()), docs);
-    assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() });
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss {
+            settings: true,
+            ..Loss::default()
+        }
+    );
     unblock(&data);
     assert_eq!(core.shutdown(docs).0, Loss::default());
     let s = load();
-    assert_eq!((&s.vaults, &s.recent, s.sessions.get(&v).map(String::as_str)), (&vec![v.clone()], &recent, Some(back)));
+    assert_eq!(
+        (&s.vaults, &s.recent, s.sessions.get(&v).map(String::as_str)),
+        (&vec![v.clone()], &recent, Some(back))
+    );
 
     // the recent files cleared: all of them, also where none of them was shown
     for none_shown in [false, true] {
@@ -862,7 +1589,14 @@ fn what_the_user_changes_after_such_a_start_is_saved() {
         let (mut core, _) = started();
         assert_eq!(core.ws.recent.is_empty(), none_shown);
         core.run(Command::ClearRecent, docs);
-        assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() }, "the recent files were cleared, and that is not saved ({none_shown})");
+        assert_eq!(
+            core.shutdown(docs).0,
+            Loss {
+                settings: true,
+                ..Loss::default()
+            },
+            "the recent files were cleared, and that is not saved ({none_shown})"
+        );
         unblock(&data);
         assert_eq!(core.shutdown(docs).0, Loss::default());
         let s = load();
@@ -875,12 +1609,28 @@ fn what_the_user_changes_after_such_a_start_is_saved() {
     let (mut core, _) = started();
     core.run(Command::SwitchVault(second.clone()), docs);
     *core.vault.watch_mut() = None;
-    assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() });
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss {
+            settings: true,
+            ..Loss::default()
+        }
+    );
     unblock(&data);
     assert_eq!(core.shutdown(docs).0, Loss::default());
     let s = load();
-    assert_eq!((s.vault.as_ref(), s.sessions.get(&second).map(String::as_str)), (Some(&second), Some("0\nlive\tS.md")));
-    assert_eq!(s.sessions.get(&v).map(String::as_str), Some(back), "the tabs of the vault that was left");
+    assert_eq!(
+        (
+            s.vault.as_ref(),
+            s.sessions.get(&second).map(String::as_str)
+        ),
+        (Some(&second), Some("0\nlive\tS.md"))
+    );
+    assert_eq!(
+        s.sessions.get(&v).map(String::as_str),
+        Some(back),
+        "the tabs of the vault that was left"
+    );
 }
 
 /// A start on a vault named on the command line: where that is the one open last, it is a
@@ -906,19 +1656,39 @@ fn a_vault_named_at_the_start_is_saved_where_it_is_another() {
     };
     block(&data);
     let mut core = start_on(&v);
-    assert_eq!(core.shutdown(docs).0, Loss::default(), "the vault open last, named: nothing changed");
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss::default(),
+        "the vault open last, named: nothing changed"
+    );
     assert_eq!(fs::read(&file).unwrap(), before);
     // a known one, and one that is new to the list
-    for (named, first, vaults) in [(&second, "S.md", vec![v.clone(), second.clone()]), (&new, "N.md", vec![v.clone(), second.clone(), new.clone()])] {
+    for (named, first, vaults) in [
+        (&second, "S.md", vec![v.clone(), second.clone()]),
+        (&new, "N.md", vec![v.clone(), second.clone(), new.clone()]),
+    ] {
         block(&data);
         let mut core = start_on(named);
-        assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() }, "{named:?}");
+        assert_eq!(
+            core.shutdown(docs).0,
+            Loss {
+                settings: true,
+                ..Loss::default()
+            },
+            "{named:?}"
+        );
         unblock(&data);
         assert_eq!(core.shutdown(docs).0, Loss::default());
         let (s, _) = Store::at(&data).load();
-        assert_eq!((s.vault.as_ref(), s.sessions.get(named).cloned()), (Some(named), Some(format!("0\nlive\t{first}"))));
+        assert_eq!(
+            (s.vault.as_ref(), s.sessions.get(named).cloned()),
+            (Some(named), Some(format!("0\nlive\t{first}")))
+        );
         assert_eq!(s.vaults, vaults, "{named:?}");
-        assert_eq!(s.sessions.get(&v).map(String::as_str), Some("1\nlive\tA.md\nlive\tGone.md"));
+        assert_eq!(
+            s.sessions.get(&v).map(String::as_str),
+            Some("1\nlive\tA.md\nlive\tGone.md")
+        );
     }
 }
 
@@ -936,10 +1706,20 @@ fn a_first_start_and_one_after_an_earlier_version_write_the_settings() {
     block(&data);
     let (mut core, _) = started();
     assert!(core.vault.root.is_none() && !file.exists());
-    assert_eq!(core.shutdown(docs).0, Loss { settings: true, ..Loss::default() }, "a first start leaves no settings where they cannot be written, and says so");
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss {
+            settings: true,
+            ..Loss::default()
+        },
+        "a first start leaves no settings where they cannot be written, and says so"
+    );
     unblock(&data);
     assert_eq!(core.shutdown(docs).0, Loss::default());
-    assert_eq!(Store::at(&data).load(), (Settings::default(), settings::Origin::File));
+    assert_eq!(
+        Store::at(&data).load(),
+        (Settings::default(), settings::Origin::File)
+    );
 
     // an earlier version's: a vault with tabs, a recent file that is gone
     fs::remove_file(&file).unwrap();
@@ -947,15 +1727,34 @@ fn a_first_start_and_one_after_an_earlier_version_write_the_settings() {
     fs::create_dir_all(&v).unwrap();
     fs::write(v.join("A.md"), "a").unwrap();
     let text = |p: &Path| crate::paths::path_text(p);
-    let legacy: HashMap<String, String> = [("vault".to_string(), text(&v)), ("vaults".to_string(), text(&v)), ("recent".to_string(), format!("{}\n{}", text(&v.join("Gone.md")), text(&v.join("A.md")))), ("smart_quotes".to_string(), "true".to_string())].into();
+    let legacy: HashMap<String, String> = [
+        ("vault".to_string(), text(&v)),
+        ("vaults".to_string(), text(&v)),
+        (
+            "recent".to_string(),
+            format!("{}\n{}", text(&v.join("Gone.md")), text(&v.join("A.md"))),
+        ),
+        ("smart_quotes".to_string(), "true".to_string()),
+    ]
+    .into();
     fs::write(data.join("app.ron"), ron::to_string(&legacy).unwrap()).unwrap();
     let (mut core, _) = started();
-    assert_eq!((core.vault.root.as_ref(), tabs(&core)), (Some(&v), vec![(note("A.md"), Mode::Live)]));
+    assert_eq!(
+        (core.vault.root.as_ref(), tabs(&core)),
+        (Some(&v), vec![(note("A.md"), Mode::Live)])
+    );
     let taken = fs::read(&file).expect("the settings of the earlier version were not taken over");
     let (s, origin) = Store::at(&data).load();
-    assert_eq!((origin, s.smart_quotes, s.recent.len()), (settings::Origin::File, true, 2));
+    assert_eq!(
+        (origin, s.smart_quotes, s.recent.len()),
+        (settings::Origin::File, true, 2)
+    );
     block(&data);
-    assert_eq!(core.shutdown(docs).0, Loss::default(), "taken over, and nothing done since");
+    assert_eq!(
+        core.shutdown(docs).0,
+        Loss::default(),
+        "taken over, and nothing done since"
+    );
     let (mut core, _) = started();
     assert_eq!(core.shutdown(docs).0, Loss::default());
     assert_eq!(fs::read(&file).unwrap(), taken);
@@ -968,7 +1767,10 @@ fn a_first_start_and_one_after_an_earlier_version_write_the_settings() {
 fn what_the_app_brings_back_is_no_recent_file() {
     let dir = Dir::new("recent-own");
     let (one, two) = (dir.0.join("One"), dir.0.join("Two"));
-    for (v, files) in [(&one, ["Welcome.md", "A.md", "B.md"]), (&two, ["Welcome.md", "X.md", "Y.md"])] {
+    for (v, files) in [
+        (&one, ["Welcome.md", "A.md", "B.md"]),
+        (&two, ["Welcome.md", "X.md", "Y.md"]),
+    ] {
         fs::create_dir_all(v).unwrap();
         for f in files {
             fs::write(v.join(f), f).unwrap();
@@ -979,17 +1781,49 @@ fn what_the_app_brings_back_is_no_recent_file() {
     core.switch_vault(one.clone(), docs);
     *core.vault.watch_mut() = None;
     assert_eq!(core.ws.tab(), note("Welcome.md"));
-    assert!(core.ws.recent.is_empty(), "the note shown first was not opened by the user: {:?}", core.ws.recent);
-    core.run(Command::Open { rel: "A.md".into(), new_tab: true }, docs);
-    core.run(Command::Open { rel: "B.md".into(), new_tab: true }, docs);
-    core.run(Command::SaveLayout { name: "L".into(), left: true, right: false }, docs);
+    assert!(
+        core.ws.recent.is_empty(),
+        "the note shown first was not opened by the user: {:?}",
+        core.ws.recent
+    );
+    core.run(
+        Command::Open {
+            rel: "A.md".into(),
+            new_tab: true,
+        },
+        docs,
+    );
+    core.run(
+        Command::Open {
+            rel: "B.md".into(),
+            new_tab: true,
+        },
+        docs,
+    );
+    core.run(
+        Command::SaveLayout {
+            name: "L".into(),
+            left: true,
+            right: false,
+        },
+        docs,
+    );
     let mut want = vec![one.join("B.md"), one.join("A.md")];
     assert_eq!(core.ws.recent, want);
     // another vault, and back: the tabs are back, the recent files as they were
     core.switch_vault(two.clone(), docs);
     *core.vault.watch_mut() = None;
-    assert_eq!((core.ws.tab(), &core.ws.recent), (note("Welcome.md"), &want));
-    core.run(Command::Open { rel: "X.md".into(), new_tab: true }, docs);
+    assert_eq!(
+        (core.ws.tab(), &core.ws.recent),
+        (note("Welcome.md"), &want)
+    );
+    core.run(
+        Command::Open {
+            rel: "X.md".into(),
+            new_tab: true,
+        },
+        docs,
+    );
     want.insert(0, two.join("X.md"));
     core.switch_vault(one.clone(), docs);
     *core.vault.watch_mut() = None;
@@ -1000,8 +1834,17 @@ fn what_the_app_brings_back_is_no_recent_file() {
     core.run(Command::LoadLayout("L".into()), docs);
     assert_eq!((core.ws.tabs.len(), &core.ws.recent), (3, &want));
     // opened by the user, each of them: by a command, a link, back in the history
-    core.run(Command::Open { rel: "A.md".into(), new_tab: false }, docs);
-    assert_eq!(core.ws.recent, [one.join("A.md"), two.join("X.md"), one.join("B.md")]);
+    core.run(
+        Command::Open {
+            rel: "A.md".into(),
+            new_tab: false,
+        },
+        docs,
+    );
+    assert_eq!(
+        core.ws.recent,
+        [one.join("A.md"), two.join("X.md"), one.join("B.md")]
+    );
     core.run(Command::OpenLink("Welcome".into()), docs);
     assert_eq!(core.ws.recent.first(), Some(&one.join("Welcome.md")));
     core.run(Command::Back, docs);
@@ -1019,7 +1862,13 @@ fn an_app_that_ends_tries_the_edits_and_the_settings_each_for_itself() {
     let docs = &mut ();
     let mut core = Core::default();
     core.start(docs);
-    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    core.run(
+        Command::CreateVault {
+            parent: dir.0.clone(),
+            name: "Notes".into(),
+        },
+        docs,
+    );
     *core.vault.watch_mut() = None;
     let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
     fs::create_dir(v.join("Sub")).unwrap();
@@ -1027,38 +1876,99 @@ fn an_app_that_ends_tries_the_edits_and_the_settings_each_for_itself() {
     fs::write(v.join("Other.md"), "o").unwrap();
     core.rescan(docs);
     assert_eq!(core.shutdown(docs).0, Loss::default());
-    let session = |data: &Path| Store::at(data).load().0.sessions.get(&v).cloned().unwrap_or_default();
+    let session = |data: &Path| {
+        Store::at(data)
+            .load()
+            .0
+            .sessions
+            .get(&v)
+            .cloned()
+            .unwrap_or_default()
+    };
     assert_eq!(session(&data), "0\nlive\tWelcome.md");
     // an edit that can be kept nowhere (its folder is gone, and a file stands where the
     // snapshots would go), and a tab opened since the settings were written
-    core.run(Command::Open { rel: "Sub/N.md".into(), new_tab: true }, docs);
-    core.run(Command::SetText { rel: "Sub/N.md".into(), text: "typed".into() }, docs);
+    core.run(
+        Command::Open {
+            rel: "Sub/N.md".into(),
+            new_tab: true,
+        },
+        docs,
+    );
+    core.run(
+        Command::SetText {
+            rel: "Sub/N.md".into(),
+            text: "typed".into(),
+        },
+        docs,
+    );
     fs::remove_dir_all(v.join("Sub")).unwrap();
     fs::write(data.join("recovery"), "").unwrap();
 
     // asked about (the app stays): the settings are not written
     let (quit, _) = core.shutdown(docs);
-    assert_eq!((quit.edits.is_empty(), session(&data).as_str()), (false, "0\nlive\tWelcome.md"));
+    assert_eq!(
+        (quit.edits.is_empty(), session(&data).as_str()),
+        (false, "0\nlive\tWelcome.md")
+    );
     // ended: the edit is lost and said so, the tabs are written all the same
     let (ended, fx) = core.end(Duration::ZERO, docs);
     assert!(!ended.kept && ended.settings.is_none(), "{ended:?}");
-    assert!(matches!(&ended.lost[..], [.., last] if last.contains("“Sub/N.md” could not be saved anywhere")), "{ended:?}");
+    assert!(
+        matches!(&ended.lost[..], [.., last] if last.contains("“Sub/N.md” could not be saved anywhere")),
+        "{ended:?}"
+    );
     // one try of the edits, and what is said is what came of that try: the save that
     // failed and the copy that could not be made, each once (the settings are written
     // without the edits being saved a second time, which would say the first again)
-    let said: Vec<String> = fx.iter().filter_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.clone()) } else { None }).collect();
+    let said: Vec<String> = fx
+        .iter()
+        .filter_map(|e| {
+            if let Effect::Error { msg, .. } = e {
+                Some(msg.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
     assert_eq!(ended.lost, said);
     assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said[0] != said[1] && said[0].contains("Sub/N.md"), "{said:?}");
-    assert_eq!(session(&data), "1\nlive\tWelcome.md\nlive\tSub/N.md", "the tabs were not written because an edit could not be kept");
-    assert_eq!(core.vault.note(Path::new("Sub/N.md")).unwrap().text, "typed", "(still held: nothing is given up before the frontend is gone)");
+    assert!(
+        said[0] != said[1] && said[0].contains("Sub/N.md"),
+        "{said:?}"
+    );
+    assert_eq!(
+        session(&data),
+        "1\nlive\tWelcome.md\nlive\tSub/N.md",
+        "the tabs were not written because an edit could not be kept"
+    );
+    assert_eq!(
+        core.vault.note(Path::new("Sub/N.md")).unwrap().text,
+        "typed",
+        "(still held: nothing is given up before the frontend is gone)"
+    );
 
     // neither can be saved: both are said, and the settings are as they were
-    core.run(Command::Open { rel: "Other.md".into(), new_tab: true }, docs);
+    core.run(
+        Command::Open {
+            rel: "Other.md".into(),
+            new_tab: true,
+        },
+        docs,
+    );
     block(&data);
     let (ended, fx) = core.end(Duration::ZERO, docs);
-    assert!(!ended.kept && ended.lost.iter().any(|l| l.contains("“Sub/N.md”")), "{ended:?}");
-    assert!(ended.settings.as_ref().is_some_and(|e| e.contains("the lock file of the settings could not be opened")), "{ended:?}");
+    assert!(
+        !ended.kept && ended.lost.iter().any(|l| l.contains("“Sub/N.md”")),
+        "{ended:?}"
+    );
+    assert!(
+        ended
+            .settings
+            .as_ref()
+            .is_some_and(|e| e.contains("the lock file of the settings could not be opened")),
+        "{ended:?}"
+    );
     assert_eq!(told(&fx), 1);
     unblock(&data);
     assert_eq!(session(&data), "1\nlive\tWelcome.md\nlive\tSub/N.md");
@@ -1067,22 +1977,54 @@ fn an_app_that_ends_tries_the_edits_and_the_settings_each_for_itself() {
     fs::create_dir(v.join("Sub")).unwrap();
     block(&data);
     let (ended, _) = core.end(Duration::ZERO, docs);
-    assert!(ended.kept && ended.lost.is_empty() && ended.settings.is_some(), "{ended:?}");
+    assert!(
+        ended.kept && ended.lost.is_empty() && ended.settings.is_some(),
+        "{ended:?}"
+    );
     assert_eq!(read(&v, "Sub/N.md"), "typed");
     // and all of it
     unblock(&data);
     let (ended, _) = core.end(Duration::ZERO, docs);
-    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None, sessions: None });
-    assert_eq!(session(&data), "2\nlive\tWelcome.md\nlive\tSub/N.md\nlive\tOther.md");
+    assert_eq!(
+        ended,
+        Ended {
+            kept: true,
+            lost: vec![],
+            settings: None,
+            sessions: None
+        }
+    );
+    assert_eq!(
+        session(&data),
+        "2\nlive\tWelcome.md\nlive\tSub/N.md\nlive\tOther.md"
+    );
 
     // an edit whose save fails and whose copy is made: kept, nothing lost, and its failed
     // save told once (it is tried once)
-    core.run(Command::SetText { rel: "Sub/N.md".into(), text: "more".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: "Sub/N.md".into(),
+            text: "more".into(),
+        },
+        docs,
+    );
     fs::remove_dir_all(v.join("Sub")).unwrap();
     fs::remove_file(data.join("recovery")).unwrap();
     let (ended, fx) = core.end(Duration::ZERO, docs);
-    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None, sessions: None }, "{fx:?}");
-    let said = fx.iter().filter(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("Sub/N.md"))).count();
+    assert_eq!(
+        ended,
+        Ended {
+            kept: true,
+            lost: vec![],
+            settings: None,
+            sessions: None
+        },
+        "{fx:?}"
+    );
+    let said = fx
+        .iter()
+        .filter(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("Sub/N.md")))
+        .count();
     assert_eq!(said, 1, "{fx:?}");
 }
 
@@ -1092,7 +2034,10 @@ fn an_app_that_ends_tries_the_edits_and_the_settings_each_for_itself() {
 /// said as what it is, nothing is written without the lock, and nothing is left to look
 /// again. Let go of within it, they are written, with what the other program saved.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn an_end_waits_for_the_lock_as_long_as_it_is_given() {
     use crate::test_hooks::Peer;
     let dir = Dir::new("end-lock");
@@ -1101,19 +2046,44 @@ fn an_end_waits_for_the_lock_as_long_as_it_is_given() {
     core.start(docs);
     let data = dir.0.join("data");
     let file = data.join("settings.json");
-    assert!(core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs).is_empty());
+    assert!(
+        core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs)
+            .is_empty()
+    );
     let before = fs::read(&file).unwrap();
     let given = Duration::from_millis(300);
 
     let peer = Peer::hold(&data, PEER);
     // (a save while the user works found it held, and said so)
-    assert_eq!(told(&core.run(Command::SetPref(settings::Pref::SmartDashes(true)), docs)), 1);
+    assert_eq!(
+        told(&core.run(Command::SetPref(settings::Pref::SmartDashes(true)), docs)),
+        1
+    );
     let from = Instant::now();
     let (ended, fx) = core.end(given, docs);
     let took = from.elapsed();
-    assert!(took >= given && took < given + settings::LOCK_WAIT / 10, "{took:?}");
-    assert_eq!((ended, told(&fx)), (Ended { kept: true, lost: vec![], settings: Some(settings::BUSY.to_string()), sessions: None }, 1), "{fx:?}");
-    assert!(core.settings_error() == Some(settings::BUSY) && !fx.iter().any(|e| matches!(e, Effect::WakeAfter(_))), "{fx:?}");
+    assert!(
+        took >= given && took < given + settings::LOCK_WAIT / 10,
+        "{took:?}"
+    );
+    assert_eq!(
+        (ended, told(&fx)),
+        (
+            Ended {
+                kept: true,
+                lost: vec![],
+                settings: Some(settings::BUSY.to_string()),
+                sessions: None
+            },
+            1
+        ),
+        "{fx:?}"
+    );
+    assert!(
+        core.settings_error() == Some(settings::BUSY)
+            && !fx.iter().any(|e| matches!(e, Effect::WakeAfter(_))),
+        "{fx:?}"
+    );
     assert_eq!(core.tick(Instant::now(), docs), []);
     assert_eq!(fs::read(&file).unwrap(), before, "written without the lock");
 
@@ -1127,8 +2097,21 @@ fn an_end_waits_for_the_lock_as_long_as_it_is_given() {
         });
         core.end(settings::LOCK_WAIT, &mut ())
     });
-    assert!(from.elapsed() >= held_for && from.elapsed() < settings::LOCK_WAIT / 2, "{:?}", from.elapsed());
-    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None, sessions: None }, "{fx:?}");
+    assert!(
+        from.elapsed() >= held_for && from.elapsed() < settings::LOCK_WAIT / 2,
+        "{:?}",
+        from.elapsed()
+    );
+    assert_eq!(
+        ended,
+        Ended {
+            kept: true,
+            lost: vec![],
+            settings: None,
+            sessions: None
+        },
+        "{fx:?}"
+    );
     assert!(fx.contains(&Effect::SettingsWritten), "{fx:?}");
     let (s, _) = Store::at(&data).load();
     assert!(s.smart_quotes && s.smart_dashes && s.text_replace, "{s:?}");
@@ -1146,10 +2129,16 @@ fn a_settings_failure_and_its_end_are_told_whatever_the_language() {
     let data = dir.0.join("data");
     block(&data);
     let fx = core.run(Command::SetPref(settings::Pref::Readable(false)), docs);
-    assert!(matches!(&fx[..], [Effect::SettingsError(m)] if m.starts_with("The settings could not be saved. (")), "{fx:?}");
+    assert!(
+        matches!(&fx[..], [Effect::SettingsError(m)] if m.starts_with("The settings could not be saved. (")),
+        "{fx:?}"
+    );
     // the language is changed while they cannot be written: said again, in that language
     let fx = core.run(Command::SetPref(settings::Pref::Language(1)), docs);
-    assert!(matches!(&fx[..], [Effect::SettingsError(m)] if m.starts_with("Die Einstellungen konnten nicht gespeichert werden. (")), "{fx:?}");
+    assert!(
+        matches!(&fx[..], [Effect::SettingsError(m)] if m.starts_with("Die Einstellungen konnten nicht gespeichert werden. (")),
+        "{fx:?}"
+    );
     unblock(&data);
     let fx = core.run(Command::SetPref(settings::Pref::Readable(true)), docs);
     i18n::set_lang(0);
@@ -1173,7 +2162,13 @@ fn vault_with_a_history(dir: &Dir) -> (PathBuf, PathBuf) {
     let docs = &mut ();
     let mut core = Core::default();
     core.start(docs);
-    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    core.run(
+        Command::CreateVault {
+            parent: dir.0.clone(),
+            name: "Notes".into(),
+        },
+        docs,
+    );
     *core.vault.watch_mut() = None;
     let v = dir.0.join("Notes");
     fs::create_dir(v.join("Sub")).unwrap();
@@ -1181,11 +2176,26 @@ fn vault_with_a_history(dir: &Dir) -> (PathBuf, PathBuf) {
         fs::write(v.join(f), f).unwrap();
     }
     core.rescan(docs);
-    core.run(Command::Open { rel: "A.md".into(), new_tab: false }, docs);
-    core.run(Command::Open { rel: "B.md".into(), new_tab: true }, docs);
+    core.run(
+        Command::Open {
+            rel: "A.md".into(),
+            new_tab: false,
+        },
+        docs,
+    );
+    core.run(
+        Command::Open {
+            rel: "B.md".into(),
+            new_tab: true,
+        },
+        docs,
+    );
     core.run(Command::ToggleBookmark(None), docs);
     crate::test_hooks::SNAP_SECOND.set(Some(100));
-    let kept = core.vault.snap_new(Path::new("B.md"), b"B as it was").unwrap();
+    let kept = core
+        .vault
+        .snap_new(Path::new("B.md"), b"B as it was")
+        .unwrap();
     crate::test_hooks::SNAP_SECOND.set(None);
     assert_eq!(core.shutdown(docs).0, Loss::default());
     (v, kept)
@@ -1210,13 +2220,36 @@ fn a_vault_asked_for_by_another_spelling_is_the_vault_that_is_known() {
         spellings.extend([dir.0.join("Link"), dir.0.join("Link/Sub/..")]);
     }
     let is_the_vault = |core: &Core, why: &str| {
-        assert_eq!((core.vault.root.clone(), core.vaults.clone()), (Some(v.clone()), vec![v.clone()]), "{why}");
-        assert_eq!(tabs(core), [(note("A.md"), Mode::Live), (note("B.md"), Mode::Live)], "{why}");
-        assert_eq!(core.ws.current().as_deref(), Some(Path::new("B.md")), "{why}");
+        assert_eq!(
+            (core.vault.root.clone(), core.vaults.clone()),
+            (Some(v.clone()), vec![v.clone()]),
+            "{why}"
+        );
+        assert_eq!(
+            tabs(core),
+            [(note("A.md"), Mode::Live), (note("B.md"), Mode::Live)],
+            "{why}"
+        );
+        assert_eq!(
+            core.ws.current().as_deref(),
+            Some(Path::new("B.md")),
+            "{why}"
+        );
         assert!(core.bookmarked(Path::new("B.md")), "{why}");
-        let snaps: Vec<PathBuf> = core.vault.snapshots(Path::new("B.md")).into_iter().map(|s| s.path).collect();
+        let snaps: Vec<PathBuf> = core
+            .vault
+            .snapshots(Path::new("B.md"))
+            .into_iter()
+            .map(|s| s.path)
+            .collect();
         assert_eq!(snaps, std::slice::from_ref(&kept), "{why}");
-        assert!(core.vault.snapshot_files().iter().any(|e| e.dests == [Path::new("B.md")]), "{why}");
+        assert!(
+            core.vault
+                .snapshot_files()
+                .iter()
+                .any(|e| e.dests == [Path::new("B.md")]),
+            "{why}"
+        );
     };
     for alias in &spellings {
         let why = alias.display().to_string();
@@ -1225,14 +2258,23 @@ fn a_vault_asked_for_by_another_spelling_is_the_vault_that_is_known() {
         let mut core = Core::default();
         let (warning, fx) = core.start_on(Some(alias.clone()), docs);
         *core.vault.watch_mut() = None;
-        assert!(warning.is_none() && !fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{why}: {fx:?}");
+        assert!(
+            warning.is_none() && !fx.iter().any(|e| matches!(e, Effect::Error { .. })),
+            "{why}: {fx:?}"
+        );
         assert!(core.is_open(alias) && core.is_open(&v), "{why}");
         is_the_vault(&core, &why);
         // (nothing changed: nothing is written, and nothing is kept under the spelling)
         assert_eq!(core.shutdown(docs).0, Loss::default(), "{why}");
         assert_eq!(fs::read(&settings).unwrap(), saved, "{why}");
         // switched to by it, from another vault, and opened by it
-        core.run(Command::CreateVault { parent: dir.0.clone(), name: "Else".into() }, docs);
+        core.run(
+            Command::CreateVault {
+                parent: dir.0.clone(),
+                name: "Else".into(),
+            },
+            docs,
+        );
         assert_eq!(core.vault.root, Some(dir.0.join("Else")), "{why}");
         core.run(Command::SwitchVault(alias.clone()), docs);
         *core.vault.watch_mut() = None;
@@ -1241,7 +2283,12 @@ fn a_vault_asked_for_by_another_spelling_is_the_vault_that_is_known() {
         is_the_vault(&core, &why);
         let (opened, _) = core.open_vault(alias.clone(), docs);
         *core.vault.watch_mut() = None;
-        assert!(opened && core.vault.root == Some(v.clone()) && core.vault.snapshots(Path::new("B.md")).len() == 1, "{why}");
+        assert!(
+            opened
+                && core.vault.root == Some(v.clone())
+                && core.vault.snapshots(Path::new("B.md")).len() == 1,
+            "{why}"
+        );
         fs::remove_dir_all(dir.0.join("Else")).unwrap();
         fs::write(&settings, &saved).unwrap();
     }
@@ -1270,8 +2317,16 @@ fn a_spelling_is_the_folder_the_system_takes_it_for() {
     *core.vault.watch_mut() = None;
     assert_eq!(core.vault.root, Some(real(&dir.0.join("Other"))));
     assert!(core.is_open(&through) && core.is_open(&dir.0.join("Other")) && !core.is_open(&v));
-    assert_eq!(tabs(&core), [(note("B.md"), Mode::Live)], "the first note of that folder, not the tabs of the vault");
-    assert!(core.vault.snapshots(Path::new("B.md")).is_empty() && core.vault.snapshot_files().is_empty(), "the history of another folder");
+    assert_eq!(
+        tabs(&core),
+        [(note("B.md"), Mode::Live)],
+        "the first note of that folder, not the tabs of the vault"
+    );
+    assert!(
+        core.vault.snapshots(Path::new("B.md")).is_empty()
+            && core.vault.snapshot_files().is_empty(),
+        "the history of another folder"
+    );
     assert!(!core.bookmarked(Path::new("B.md")));
     drop(core);
 
@@ -1286,12 +2341,30 @@ fn a_spelling_is_the_folder_the_system_takes_it_for() {
     assert_eq!(core.vault.root, Some(chosen.clone()));
     let kept = core.vault.snap_new(Path::new("N.md"), b"earlier").unwrap();
     assert_eq!(core.shutdown(docs).0, Loss::default());
-    for spelled in [dir.0.join("Real"), dir.0.join("Real/../Chosen"), chosen.clone()] {
+    for spelled in [
+        dir.0.join("Real"),
+        dir.0.join("Real/../Chosen"),
+        chosen.clone(),
+    ] {
         let mut core = Core::default();
         core.start_on(Some(spelled.clone()), docs);
         *core.vault.watch_mut() = None;
-        assert_eq!(core.vault.root, Some(chosen.clone()), "{}", spelled.display());
-        assert_eq!(core.vault.snapshots(Path::new("N.md")).into_iter().map(|s| s.path).collect::<Vec<_>>(), std::slice::from_ref(&kept), "{}", spelled.display());
+        assert_eq!(
+            core.vault.root,
+            Some(chosen.clone()),
+            "{}",
+            spelled.display()
+        );
+        assert_eq!(
+            core.vault
+                .snapshots(Path::new("N.md"))
+                .into_iter()
+                .map(|s| s.path)
+                .collect::<Vec<_>>(),
+            std::slice::from_ref(&kept),
+            "{}",
+            spelled.display()
+        );
     }
 }
 
@@ -1303,7 +2376,11 @@ fn link_to_one_of_two(dir: &Dir) -> (PathBuf, PathBuf, PathBuf) {
     for folder in [&one, &two] {
         fs::create_dir(folder).unwrap();
         fs::write(folder.join("N.md"), "base").unwrap();
-        fs::write(folder.join("M.md"), format!("M of {}", folder.file_name().unwrap().to_string_lossy())).unwrap();
+        fs::write(
+            folder.join("M.md"),
+            format!("M of {}", folder.file_name().unwrap().to_string_lossy()),
+        )
+        .unwrap();
     }
     std::os::unix::fs::symlink(&one, &link).unwrap();
     (one, two, link)
@@ -1328,39 +2405,65 @@ fn a_recent_file_is_of_the_innermost_known_vault_its_path_is_under() {
     fs::create_dir(&inner).unwrap();
     fs::write(inner.join("X.md"), "X of Inner").unwrap();
     let mut s = Settings::default();
-    (s.vaults, s.vault) = (vec![link.clone(), one.clone(), inner.clone()], Some(one.clone()));
-    s.recent = vec![link.join("M.md"), inner.join("X.md"), one.join("N.md"), dir.0.join("Unknown/U.md")];
+    (s.vaults, s.vault) = (
+        vec![link.clone(), one.clone(), inner.clone()],
+        Some(one.clone()),
+    );
+    s.recent = vec![
+        link.join("M.md"),
+        inner.join("X.md"),
+        one.join("N.md"),
+        dir.0.join("Unknown/U.md"),
+    ];
     Store::at(dir.0.join("data")).save(&s).unwrap();
     point(&link, &two);
     let mut core = Core::default();
     core.start(docs);
     *core.vault.watch_mut() = None;
-    assert_eq!(core.recent_place(&link.join("M.md")), Some((link.clone(), "M.md".into())));
-    assert_eq!(core.recent_place(&inner.join("X.md")), Some((inner.clone(), "X.md".into())));
-    assert_eq!(core.recent_place(&one.join("N.md")), Some((one.clone(), "N.md".into())));
+    assert_eq!(
+        core.recent_place(&link.join("M.md")),
+        Some((link.clone(), "M.md".into()))
+    );
+    assert_eq!(
+        core.recent_place(&inner.join("X.md")),
+        Some((inner.clone(), "X.md".into()))
+    );
+    assert_eq!(
+        core.recent_place(&one.join("N.md")),
+        Some((one.clone(), "N.md".into()))
+    );
     assert_eq!(core.recent_place(&dir.0.join("Unknown/U.md")), None);
-    assert_eq!(core.ws.recent, [link.join("M.md"), inner.join("X.md"), one.join("N.md")]);
+    assert_eq!(
+        core.ws.recent,
+        [link.join("M.md"), inner.join("X.md"), one.join("N.md")]
+    );
 }
 
 #[cfg(unix)]
 #[test]
 fn audit_open_link_stays_in_original_folder() {
     use std::os::unix::fs::symlink;
-    let d=Dir::new("sup-switch-target");
-    for name in ["One","Two"] {
+    let d = Dir::new("sup-switch-target");
+    for name in ["One", "Two"] {
         fs::create_dir(d.0.join(name)).unwrap();
-        fs::write(d.0.join(name).join("N.md"),"base").unwrap();
+        fs::write(d.0.join(name).join("N.md"), "base").unwrap();
     }
-    let link=d.0.join("Chosen");
-    symlink(d.0.join("One"),&link).unwrap();
-    let mut c=Core::default();
-    c.start_on(Some(link.clone()),&mut ());
-    *c.vault.watch_mut()=None;
-    c.run(Command::SetText{rel:"N.md".into(),text:"first vault edit".into()},&mut ());
+    let link = d.0.join("Chosen");
+    symlink(d.0.join("One"), &link).unwrap();
+    let mut c = Core::default();
+    c.start_on(Some(link.clone()), &mut ());
+    *c.vault.watch_mut() = None;
+    c.run(
+        Command::SetText {
+            rel: "N.md".into(),
+            text: "first vault edit".into(),
+        },
+        &mut (),
+    );
     fs::remove_file(&link).unwrap();
-    symlink(d.0.join("Two"),&link).unwrap();
+    symlink(d.0.join("Two"), &link).unwrap();
     c.flush(&mut ());
-    assert_eq!(fs::read_to_string(d.0.join("Two/N.md")).unwrap(),"base");
+    assert_eq!(fs::read_to_string(d.0.join("Two/N.md")).unwrap(), "base");
 }
 
 /// Another program holds the lock of the settings (a real lock on the lock file, held by
@@ -1370,31 +2473,69 @@ fn audit_open_link_stays_in_original_folder() {
 /// next save is made into the file as that program left it: what it wrote is kept, and so
 /// is ours. A frontend that is being stopped waits for the lock (`save_at_once`).
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn a_save_fails_while_another_program_holds_the_lock_and_the_next_one_writes() {
     use crate::test_hooks::Peer;
     let dir = Dir::new("lock-held");
     let docs = &mut ();
     let mut core = Core::default();
     core.start(docs);
-    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    core.run(
+        Command::CreateVault {
+            parent: dir.0.clone(),
+            name: "Notes".into(),
+        },
+        docs,
+    );
     *core.vault.watch_mut() = None;
     let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
     assert_eq!(core.shutdown(docs).0, Loss::default());
     let file = data.join("settings.json");
     let before = fs::read(&file).unwrap();
     core.run(Command::NewNote(PathBuf::new()), docs);
-    core.run(Command::SetText { rel: "Untitled.md".into(), text: "typed".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: "Untitled.md".into(),
+            text: "typed".into(),
+        },
+        docs,
+    );
 
     let peer = Peer::hold(&data, PEER);
     let from = Instant::now();
     let (quit, fx) = core.shutdown(docs);
-    assert!(from.elapsed() < settings::LOCK_WAIT / 5, "the quit waited for the lock: {:?}", from.elapsed());
-    assert_eq!((quit, told(&fx), core.settings_error()), (Loss { settings: true, ..Loss::default() }, 1, Some(settings::BUSY)), "{fx:?}");
+    assert!(
+        from.elapsed() < settings::LOCK_WAIT / 5,
+        "the quit waited for the lock: {:?}",
+        from.elapsed()
+    );
+    assert_eq!(
+        (quit, told(&fx), core.settings_error()),
+        (
+            Loss {
+                settings: true,
+                ..Loss::default()
+            },
+            1,
+            Some(settings::BUSY)
+        ),
+        "{fx:?}"
+    );
     assert!(core.at_stake(docs).settings);
-    assert_eq!(read(&v, "Untitled.md"), "typed", "the edit is saved without the settings");
+    assert_eq!(
+        read(&v, "Untitled.md"),
+        "typed",
+        "the edit is saved without the settings"
+    );
     core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs);
-    assert_eq!(core.tick(Instant::now(), docs), [], "(nothing is tried again by itself)");
+    assert_eq!(
+        core.tick(Instant::now(), docs),
+        [],
+        "(nothing is tried again by itself)"
+    );
     assert_eq!(fs::read(&file).unwrap(), before, "written without the lock");
 
     // a stop waits here, until the other program has saved (a layout, a preference) and lets go
@@ -1407,14 +2548,27 @@ fn a_save_fails_while_another_program_holds_the_lock_and_the_next_one_writes() {
         });
         core.save_at_once(&mut ())
     });
-    assert!(from.elapsed() >= held_for, "saved while the other program held the lock: {:?}", from.elapsed());
-    assert!(fx.contains(&Effect::SettingsWritten) && core.settings_error().is_none(), "{fx:?}");
+    assert!(
+        from.elapsed() >= held_for,
+        "saved while the other program held the lock: {:?}",
+        from.elapsed()
+    );
+    assert!(
+        fx.contains(&Effect::SettingsWritten) && core.settings_error().is_none(),
+        "{fx:?}"
+    );
     assert!(!core.at_stake(docs).settings);
     assert_eq!(core.shutdown(docs).0, Loss::default());
     let (s, _) = Store::at(&data).load();
-    assert_eq!(s.sessions.get(&v).map(String::as_str), Some("1\nlive\tWelcome.md\nlive\tUntitled.md"));
+    assert_eq!(
+        s.sessions.get(&v).map(String::as_str),
+        Some("1\nlive\tWelcome.md\nlive\tUntitled.md")
+    );
     assert!(s.smart_quotes, "our preference");
-    assert!(s.smart_dashes && s.workspaces.contains_key("Theirs"), "what the other program saved meanwhile is lost: {s:?}");
+    assert!(
+        s.smart_dashes && s.workspaces.contains_key("Theirs"),
+        "what the other program saved meanwhile is lost: {s:?}"
+    );
 }
 
 /// A frontend that has nothing watch its vaults (`Core::watch`) gets a vault without a
@@ -1433,13 +2587,25 @@ fn a_vault_is_watched_unless_the_frontend_says_otherwise() {
     assert!(core.open_vault(v.clone(), docs).0);
     assert!(core.vault.is_watched() && core.vault.watch_error().is_none());
 
-    let mut core = Core { watch: false, ..Core::default() };
+    let mut core = Core {
+        watch: false,
+        ..Core::default()
+    };
     assert!(core.open_vault(v.clone(), docs).0);
     assert!(!core.vault.is_watched() && core.vault.watch_error().is_none());
     core.run(Command::Reload, docs);
-    assert!(!core.vault.is_watched() && core.vault.watch_error().is_none(), "a reload asks for no watcher either");
+    assert!(
+        !core.vault.is_watched() && core.vault.watch_error().is_none(),
+        "a reload asks for no watcher either"
+    );
     let before = core.vault.stirred();
-    core.run(Command::SetText { rel: "A.md".into(), text: "typed".into() }, docs);
+    core.run(
+        Command::SetText {
+            rel: "A.md".into(),
+            text: "typed".into(),
+        },
+        docs,
+    );
     assert_eq!(core.vault.stirred(), before, "nothing is on disk yet");
     core.flush(docs);
     assert_eq!(read(&v, "A.md"), "typed");

@@ -54,15 +54,25 @@ pub(crate) fn preamble(core: &notes_core::app::Core) -> String {
     if in_repository(core) {
         told.push_str(&format!("\n\n{GIT}"));
     }
-    if let Some(note) = core.vault.note(std::path::Path::new(crate::AGENTS_MD)).filter(|n| !n.text.trim().is_empty()) {
-        told.push_str(&format!("\n\nThe user's own instructions for this vault (its note `{}`):\n\n{}", crate::AGENTS_MD, note.text.trim()));
+    if let Some(note) = core
+        .vault
+        .note(std::path::Path::new(crate::AGENTS_MD))
+        .filter(|n| !n.text.trim().is_empty())
+    {
+        told.push_str(&format!(
+            "\n\nThe user's own instructions for this vault (its note `{}`):\n\n{}",
+            crate::AGENTS_MD,
+            note.text.trim()
+        ));
     }
     format!("{told}\n\n{}", crate::skills::index(core))
 }
 
 /// Whether the vault is in a git repository that was read: where git's tools are offered.
 pub(crate) fn in_repository(core: &notes_core::app::Core) -> bool {
-    core.git.as_ref().is_some_and(|git| git.state().repo().is_some())
+    core.git
+        .as_ref()
+        .is_some_and(|git| git.state().repo().is_some())
 }
 
 /// What a turn tells of what happens in it.
@@ -72,10 +82,16 @@ pub(crate) enum Up {
     /// so did what the model thinks, where the endpoint sends that
     Thinking(String),
     /// the model calls a tool, and waits for what it gives (`Turn::answer`)
-    Call { name: String, args: Map<String, Value> },
+    Call {
+        name: String,
+        args: Map<String, Value>,
+    },
     /// a request was answered whole: what the conversation holds of it from now on (the
     /// answer, and the results of the tools it called), and what it took
-    Step { messages: Vec<Message>, usage: Usage },
+    Step {
+        messages: Vec<Message>,
+        usage: Usage,
+    },
     /// the endpoint is too busy (a rate limit, an overload): the request is sent again
     /// after this long
     Waiting(std::time::Duration),
@@ -106,13 +122,31 @@ impl Turn {
     /// Ask the model of `endpoint` to go on from `history`. `wake` is called on the worker
     /// thread with everything it tells.
     /// `git`: the tools of git are offered too (the vault is in a repository).
-    pub(crate) fn start(endpoint: &Endpoint, key: &str, history: Vec<Message>, preamble: String, git: bool, wake: fn()) -> Turn {
+    pub(crate) fn start(
+        endpoint: &Endpoint,
+        key: &str,
+        history: Vec<Message>,
+        preamble: String,
+        git: bool,
+        wake: fn(),
+    ) -> Turn {
         let (tx, rx) = channel();
         let (answers, asked) = channel();
         let http = Ureq::new();
         let model = provider::model(endpoint, key, http.clone());
-        let worker = Worker { model, endpoint: endpoint.clone(), history, preamble, git, tx: tx.clone(), asked, wake };
-        let started = std::thread::Builder::new().name("notes-agent-turn".into()).spawn(move || worker.run());
+        let worker = Worker {
+            model,
+            endpoint: endpoint.clone(),
+            history,
+            preamble,
+            git,
+            tx: tx.clone(),
+            asked,
+            wake,
+        };
+        let started = std::thread::Builder::new()
+            .name("notes-agent-turn".into())
+            .spawn(move || worker.run());
         if let Err(e) = started {
             let _ = tx.send(Up::Failed(Failure::ours(e.to_string())));
         }
@@ -125,7 +159,9 @@ impl Turn {
             Ok(up) => Some(up),
             Err(TryRecvError::Empty) => None,
             // (its worker is gone without a last word: it cannot be, short of a panic there)
-            Err(TryRecvError::Disconnected) => Some(Up::Failed(Failure::ours(notes_core::i18n::tr("The turn ended unexpectedly.").to_string()))),
+            Err(TryRecvError::Disconnected) => Some(Up::Failed(Failure::ours(
+                notes_core::i18n::tr("The turn ended unexpectedly.").to_string(),
+            ))),
         }
     }
 
@@ -175,7 +211,10 @@ impl Worker {
 
     /// Ask the model `request` and hand on what it answers as it arrives: its answer whole,
     /// or the error it ended with, and whether anything of the answer was handed on yet.
-    async fn answered(&self, request: &CompletionRequest) -> Result<Result<CompletionResponse, (ProviderError, bool)>, Dropped> {
+    async fn answered(
+        &self,
+        request: &CompletionRequest,
+    ) -> Result<Result<CompletionResponse, (ProviderError, bool)>, Dropped> {
         let mut stream = match self.model.stream(request.clone()) {
             Ok(stream) => stream,
             Err(e) => return Ok(Err((e, false))),
@@ -201,9 +240,24 @@ impl Worker {
     /// Ask, answer the calls, ask again. The inner error is one of the endpoint's, told to
     /// the user; the outer one ends the worker without a word.
     async fn rounds(&mut self) -> Result<Result<(), Failure>, Dropped> {
-        let tools: Vec<Arc<ToolDefinition>> = TOOLS.iter().filter(|t| self.git || !crate::tools::is_git(t.name)).filter_map(|t| Some(Arc::new(ToolDefinition::new(ToolName::new(t.name).ok()?, t.description, (t.parameters)())))).collect();
+        let tools: Vec<Arc<ToolDefinition>> = TOOLS
+            .iter()
+            .filter(|t| self.git || !crate::tools::is_git(t.name))
+            .filter_map(|t| {
+                Some(Arc::new(ToolDefinition::new(
+                    ToolName::new(t.name).ok()?,
+                    t.description,
+                    (t.parameters)(),
+                )))
+            })
+            .collect();
         for _ in 0..MAX_ROUNDS {
-            let request = provider::with_effort(CompletionRequest::from(self.history.clone()).preamble(self.preamble.clone()).tools(tools.iter().cloned()), &self.endpoint);
+            let request = provider::with_effort(
+                CompletionRequest::from(self.history.clone())
+                    .preamble(self.preamble.clone())
+                    .tools(tools.iter().cloned()),
+                &self.endpoint,
+            );
             // (an endpoint that is too busy is asked again after a wait, as long as nothing
             // of its answer was shown: a request that failed half-way is not sent twice)
             let mut tries = 0;
@@ -220,13 +274,20 @@ impl Worker {
                     },
                 }
             };
-            let usage = Usage { input: response.usage.input_tokens, output: response.usage.output_tokens, context: response.usage.context_tokens() };
+            let usage = Usage {
+                input: response.usage.input_tokens,
+                output: response.usage.output_tokens,
+                context: response.usage.context_tokens(),
+            };
             let calls: Vec<ToolCall> = response.tool_calls().cloned().collect();
             let mut messages: Vec<Message> = response.message().into_iter().collect();
             if !calls.is_empty() {
                 let mut results = vec![];
                 for call in &calls {
-                    self.tell(Up::Call { name: call.function.name.as_str().to_string(), args: call.function.arguments.clone() })?;
+                    self.tell(Up::Call {
+                        name: call.function.name.as_str().to_string(),
+                        args: call.function.arguments.clone(),
+                    })?;
                     let given = self.asked.recv().map_err(|_| Dropped)?;
                     let failed = given.is_err();
                     let given = given.unwrap_or_else(|e| e);
@@ -242,6 +303,11 @@ impl Worker {
                 return Ok(Ok(()));
             }
         }
-        Ok(Err(Failure::ours(notes_core::i18n::tr("Stopped: the model called tools {} times in a row without answering.").replace("{}", &MAX_ROUNDS.to_string()))))
+        Ok(Err(Failure::ours(
+            notes_core::i18n::tr(
+                "Stopped: the model called tools {} times in a row without answering.",
+            )
+            .replace("{}", &MAX_ROUNDS.to_string()),
+        )))
     }
 }

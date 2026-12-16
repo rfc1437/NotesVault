@@ -18,36 +18,84 @@ fn note(rel: &str) -> Tab {
 /// line's note at that line, `t` in a new tab; Esc goes back to the note.
 #[test]
 fn the_search_finds_marks_and_opens_at_the_line() {
-    let long = format!("# Long\n\n{}the Needle is here\n{}", "filler\n".repeat(40), "more\n".repeat(40));
-    let files = [("Welcome.md", "no match"), ("Long.md", long.as_str()), ("Projects/Hay.md", "needle one\nneedle two\nneedle three\nneedle four")];
+    let long = format!(
+        "# Long\n\n{}the Needle is here\n{}",
+        "filler\n".repeat(40),
+        "more\n".repeat(40)
+    );
+    let files = [
+        ("Welcome.md", "no match"),
+        ("Long.md", long.as_str()),
+        (
+            "Projects/Hay.md",
+            "needle one\nneedle two\nneedle three\nneedle four",
+        ),
+    ];
     let (_d, mut app) = app("search", &files, 100, 20);
     typ(&mut app, "S");
-    assert_eq!((app.left, app.left_view, app.focus, app.ctx()), (true, LeftView::Search, Focus::Tree, Ctx::Query));
-    assert_eq!(app.search_rows()[0].text, "Tip: #tag finds notes with that tag.");
-    assert!(screen(&app).contains("Tip: #tag finds notes"), "wrapped in the sidebar");
+    assert_eq!(
+        (app.left, app.left_view, app.focus, app.ctx()),
+        (true, LeftView::Search, Focus::Tree, Ctx::Query)
+    );
+    assert_eq!(
+        app.search_rows()[0].text,
+        "Tip: #tag finds notes with that tag."
+    );
+    assert!(
+        screen(&app).contains("Tip: #tag finds notes"),
+        "wrapped in the sidebar"
+    );
     typ(&mut app, "nEEdle");
-    assert!(!app.quit && app.search.text == "nEEdle", "q and the others are typed");
+    assert!(
+        !app.quit && app.search.text == "nEEdle",
+        "q and the others are typed"
+    );
     let rows = app.search_rows();
     assert_eq!(rows[0].text, "Results  2");
     let hits: Vec<(&str, Look)> = rows.iter().map(|r| (r.text.as_str(), r.look)).collect();
-    assert_eq!(hits[1..4], [("Long", Look::Item), ("  the Needle is here", Look::Hit), ("Hay", Look::Item)]);
+    assert_eq!(
+        hits[1..4],
+        [
+            ("Long", Look::Item),
+            ("  the Needle is here", Look::Hit),
+            ("Hay", Look::Item)
+        ]
+    );
     assert_eq!(rows.last().unwrap().text, "  +1 more lines");
     assert_eq!(rows[2].go, Some(Go::At("Long.md".into(), 42)));
     let b = buffer(&app);
     let (x, y) = find(&b, "Needle").expect("the hit on the screen");
-    assert!(b[(x, y)].modifier.contains(Modifier::REVERSED) && !b[(x - 2, y)].modifier.contains(Modifier::REVERSED), "the search is marked");
-    assert!(screen(&app).lines().any(|l| l.contains("Hay") && l.contains("Projects")));
+    assert!(
+        b[(x, y)].modifier.contains(Modifier::REVERSED)
+            && !b[(x - 2, y)].modifier.contains(Modifier::REVERSED),
+        "the search is marked"
+    );
+    assert!(
+        screen(&app)
+            .lines()
+            .any(|l| l.contains("Hay") && l.contains("Projects"))
+    );
     typ(&mut app, "<Enter>");
     assert_eq!(app.ctx(), Ctx::Search);
     typ(&mut app, "j<Enter>");
-    assert_eq!((app.core.ws.tab(), app.focus), (note("Long.md"), Focus::Main));
+    assert_eq!(
+        (app.core.ws.tab(), app.focus),
+        (note("Long.md"), Focus::Main)
+    );
     let row = app.page().unwrap().row_of(42);
-    assert!(row > 10 && app.view().scroll == row, "{} {row}", app.view().scroll);
+    assert!(
+        row > 10 && app.view().scroll == row,
+        "{} {row}",
+        app.view().scroll
+    );
     // the search stays; a hit of the other note in a new tab
     typ(&mut app, "<Tab>");
     assert_eq!(app.ctx(), Ctx::Search);
     typ(&mut app, "jjt");
-    assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len()), (note("Projects/Hay.md"), 2));
+    assert_eq!(
+        (app.core.ws.tab(), app.core.ws.tabs.len()),
+        (note("Projects/Hay.md"), 2)
+    );
     typ(&mut app, "S");
     assert_eq!(app.ctx(), Ctx::Query);
     typ(&mut app, "<C-u>zzz<Esc>");
@@ -62,32 +110,75 @@ fn the_search_finds_marks_and_opens_at_the_line() {
 /// the note without a link under its backlinks; as the core tells them.
 #[test]
 fn a_link_to_a_folder_is_listed_as_its_readme_or_as_a_folder() {
-    let files = [("Welcome.md", "[a](Docs/) [b](Bare/) [c](Gone/)
-"), ("Docs/README.md", "docs"), ("Bare/Note.md", "")];
+    let files = [
+        (
+            "Welcome.md",
+            "[a](Docs/) [b](Bare/) [c](Gone/)
+",
+        ),
+        ("Docs/README.md", "docs"),
+        ("Bare/Note.md", ""),
+    ];
     let (d, mut app) = app("folderlinks", &files, 120, 16);
     typ(&mut app, "Bl");
     assert_eq!(app.right_view, RightView::Outgoing);
     let texts: Vec<String> = app.right_rows().into_iter().map(|r| r.text).collect();
-    assert_eq!(texts, ["Outgoing links", "Docs/", "Bare  (is a folder)", "Gone  (not created yet)"]);
+    assert_eq!(
+        texts,
+        [
+            "Outgoing links",
+            "Docs/",
+            "Bare  (is a folder)",
+            "Gone  (not created yet)"
+        ]
+    );
     // the folder without a README is shown in the file list: no note is made for it
     typ(&mut app, "j<Enter>");
-    assert_eq!((app.focus, app.tree_sel.clone()), (Focus::Tree, Some(PathBuf::from("Bare"))));
+    assert_eq!(
+        (app.focus, app.tree_sel.clone()),
+        (Focus::Tree, Some(PathBuf::from("Bare")))
+    );
     assert!(!d.vault().join("Bare.md").exists());
     assert_eq!(app.core.ws.tab(), note("Welcome.md"));
 }
 
 #[test]
 fn the_right_sidebar_lists_links_tags_and_mentions() {
-    let files = [("Welcome.md", "See [[Other]] and [[Nowhere]]. #Work\n"), ("Other.md", "Welcome back #work #home"), ("Third.md", "a welcome word")];
+    let files = [
+        ("Welcome.md", "See [[Other]] and [[Nowhere]]. #Work\n"),
+        ("Other.md", "Welcome back #work #home"),
+        ("Third.md", "a welcome word"),
+    ];
     let (d, mut app) = app("rightviews", &files, 120, 16);
     typ(&mut app, "B");
-    let texts = |app: &App| app.right_rows().into_iter().map(|r| r.text).collect::<Vec<_>>();
-    assert_eq!(texts(&app), ["Linked mentions  0", "No backlinks found.", "", "Unlinked mentions  2", "Other", "Third"]);
-    let unl = app.core.vault.unlinked_mentions(Path::new("Welcome.md"), "Welcome");
+    let texts = |app: &App| {
+        app.right_rows()
+            .into_iter()
+            .map(|r| r.text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        texts(&app),
+        [
+            "Linked mentions  0",
+            "No backlinks found.",
+            "",
+            "Unlinked mentions  2",
+            "Other",
+            "Third"
+        ]
+    );
+    let unl = app
+        .core
+        .vault
+        .unlinked_mentions(Path::new("Welcome.md"), "Welcome");
     assert_eq!(unl.len(), 2);
     typ(&mut app, "l");
     assert_eq!(app.right_view, RightView::Outgoing);
-    assert_eq!(texts(&app), ["Outgoing links", "Other", "Nowhere  (not created yet)"]);
+    assert_eq!(
+        texts(&app),
+        ["Outgoing links", "Other", "Nowhere  (not created yet)"]
+    );
     assert_eq!(app.core.vault.outgoing(Path::new("Welcome.md")).len(), 2);
     let s = screen(&app);
     assert!(s.contains("→ Outgoing") || s.contains("Outgoing ·"), "{s}");
@@ -97,10 +188,27 @@ fn the_right_sidebar_lists_links_tags_and_mentions() {
     typ(&mut app, "l");
     assert_eq!(app.right_view, RightView::Tags);
     let rows = app.right_rows();
-    assert_eq!(rows.iter().map(|r| (r.text.as_str(), r.extra.as_str())).collect::<Vec<_>>(), [("#home", "1"), ("#work", "2")]);
-    assert!(screen(&app).lines().any(|l| l.contains("#work") && l.trim_end().ends_with('2')));
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.text.as_str(), r.extra.as_str()))
+            .collect::<Vec<_>>(),
+        [("#home", "1"), ("#work", "2")]
+    );
+    assert!(
+        screen(&app)
+            .lines()
+            .any(|l| l.contains("#work") && l.trim_end().ends_with('2'))
+    );
     typ(&mut app, "j<Enter>");
-    assert_eq!((app.left_view, app.search.text.as_str(), app.focus, app.ctx()), (LeftView::Search, "#work", Focus::Tree, Ctx::Search));
+    assert_eq!(
+        (
+            app.left_view,
+            app.search.text.as_str(),
+            app.focus,
+            app.ctx()
+        ),
+        (LeftView::Search, "#work", Focus::Tree, Ctx::Search)
+    );
     assert_eq!(app.search_rows()[0].text, "Results  2");
     typ(&mut app, "<Esc>B");
     assert!(!app.right);
@@ -109,7 +217,12 @@ fn the_right_sidebar_lists_links_tags_and_mentions() {
 /// The search and the bookmarks in the left sidebar, as drawn.
 #[test]
 fn the_left_sidebar_views_on_the_screen() {
-    let (_d, mut app) = app("leftscreen", &[("Welcome.md", "Hello there\n"), ("Plan.md", "say hello\n")], 72, 10);
+    let (_d, mut app) = app(
+        "leftscreen",
+        &[("Welcome.md", "Hello there\n"), ("Plan.md", "say hello\n")],
+        72,
+        10,
+    );
     typ(&mut app, "Shello");
     same(
         &screen(&app),
@@ -151,12 +264,27 @@ fn the_left_sidebar_views_on_the_screen() {
 fn the_git_panel_lists_what_waits_on_the_remote() {
     use notes_git::test_hooks::{commit, init, upstream_of};
     use ratatui::style::Color;
-    let files = [("Welcome.md", "w\n"), ("Theirs.md", "before\n"), ("Both.md", "before\n"), ("Gone.md", "before\n"), ("Sub/Far.md", "before\n")];
+    let files = [
+        ("Welcome.md", "w\n"),
+        ("Theirs.md", "before\n"),
+        ("Both.md", "before\n"),
+        ("Gone.md", "before\n"),
+        ("Sub/Far.md", "before\n"),
+    ];
     let (d, _) = app("gitcomingpanel", &files, 140, 30);
     init(&d.vault());
     commit(&d.vault());
     let changed = Some("theirs\n");
-    upstream_of(&d.vault(), &[("Theirs.md", changed), ("Both.md", changed), ("Gone.md", changed), ("Sub/Far.md", changed), ("New.md", changed)]);
+    upstream_of(
+        &d.vault(),
+        &[
+            ("Theirs.md", changed),
+            ("Both.md", changed),
+            ("Gone.md", changed),
+            ("Sub/Far.md", changed),
+            ("New.md", changed),
+        ],
+    );
     // (deleted here, in a commit of its own: changed on both sides, and not in the vault)
     fs::remove_file(d.vault().join("Gone.md")).unwrap();
     commit(&d.vault());
@@ -164,13 +292,38 @@ fn the_git_panel_lists_what_waits_on_the_remote() {
     let (mut app, _woken) = super::views::with_git(&d, 140, 30);
     typ(&mut app, ":git: show<Enter>");
     let s = screen(&app);
-    let at = |text: &str| s.find(text).unwrap_or_else(|| panic!("{text} is not on the screen:\n{s}"));
-    let order = ["Changes  1", "M Both.md", "Changed here and on the", "↕ Both.md", "↕ Gone.md", "Incoming  3", "↓ New.md", "↓ Far.md", "↓ Theirs.md"].map(at);
+    let at = |text: &str| {
+        s.find(text)
+            .unwrap_or_else(|| panic!("{text} is not on the screen:\n{s}"))
+    };
+    let order = [
+        "Changes  1",
+        "M Both.md",
+        "Changed here and on the",
+        "↕ Both.md",
+        "↕ Gone.md",
+        "Incoming  3",
+        "↓ New.md",
+        "↓ Far.md",
+        "↓ Theirs.md",
+    ]
+    .map(at);
     assert!(order.is_sorted(), "{s}");
-    let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_default().trim_end().to_string();
+    let row = |text: &str| {
+        s.lines()
+            .find(|l| l.contains(text))
+            .unwrap_or_default()
+            .trim_end()
+            .to_string()
+    };
     // (a title too long for the row is cut, and its count stays)
     assert!(row("Changed here").ends_with("…  2"), "{s}");
-    assert!(row("↓ Far.md").ends_with("Sub M") && row("↓ New.md").ends_with(" A") && row("↕ Gone.md").ends_with(" M"), "{s}");
+    assert!(
+        row("↓ Far.md").ends_with("Sub M")
+            && row("↓ New.md").ends_with(" A")
+            && row("↕ Gone.md").ends_with(" M"),
+        "{s}"
+    );
     app.theme = Theme { color: true };
     let b = buffer(&app);
     for (name, colour) in [("↕ Both.md", Color::Red), ("↓ Theirs.md", Color::Cyan)] {
@@ -182,15 +335,28 @@ fn the_git_panel_lists_what_waits_on_the_remote() {
     // what works on the change selected (`r`: resolved) has none on a row of the groups
     assert_eq!(app.git_selected(), Some("Both.md".into()));
     typ(&mut app, "j");
-    assert_eq!(app.git_selected(), None, "a file a pull would change is no change here");
+    assert_eq!(
+        app.git_selected(),
+        None,
+        "a file a pull would change is no change here"
+    );
     typ(&mut app, "G");
     assert_eq!(app.git_selected(), None);
     typ(&mut app, "r");
     assert!(app.core.git_doing().is_none(), "nothing is marked resolved");
 
     // Enter shows what a pull would bring to the file, wherever it is
-    let rev = app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(notes_core::git::Repo::incoming_rev).expect("commits wait");
-    let coming = |rel: &str| Tab::Diff { rel: rel.into(), rev: Some(rev.clone()) };
+    let rev = app
+        .core
+        .git
+        .as_ref()
+        .and_then(|git| git.state().repo())
+        .and_then(notes_core::git::Repo::incoming_rev)
+        .expect("commits wait");
+    let coming = |rel: &str| Tab::Diff {
+        rel: rel.into(),
+        rev: Some(rev.clone()),
+    };
     typ(&mut app, ":git: show<Enter>j<Enter>");
     assert_eq!(app.core.ws.tab(), coming("Both.md"));
     typ(&mut app, ":git: show<Enter>jj<Enter>");
@@ -203,6 +369,11 @@ fn the_git_panel_lists_what_waits_on_the_remote() {
     typ(&mut app, ":git: show<Enter>");
     let b = buffer(&app);
     let (x, y) = find(&b, "↓ Far.md").unwrap();
-    app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: x, row: y, modifiers: crossterm::event::KeyModifiers::NONE });
+    app.mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: x,
+        row: y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    });
     assert_eq!(app.core.ws.tab(), coming("Sub/Far.md"));
 }

@@ -14,7 +14,9 @@ fn snapshot_picker_round_trips_original_paths_after_restart_and_deletion() {
     ];
     for (i, rel) in paths.iter().enumerate() {
         fs::write(v.0.join(rel), format!("live {i}")).unwrap();
-        app.core.vault.snap_new(rel.as_ref(), format!("saved {i}").as_bytes())
+        app.core
+            .vault
+            .snap_new(rel.as_ref(), format!("saved {i}").as_bytes())
             .unwrap();
     }
     drop(app);
@@ -101,7 +103,10 @@ fn restore_short_write(name: &str, original: &str, snapshot: &str, prefix: usize
                     yaml_rust2::Yaml::Boolean(true),
                 );
             });
-            app.core.vault.dirty_mut().insert(rel.into(), Instant::now());
+            app.core
+                .vault
+                .dirty_mut()
+                .insert(rel.into(), Instant::now());
         }
         _ => unreachable!(),
     }
@@ -164,7 +169,10 @@ fn trash_works_where_a_move_is_two_steps() {
         let (v, mut app) = Vault::open(&format!("two-step-{backend:?}"), &[("S.md", b"original")]);
         MOVE_BACKEND.set(Some(backend));
         let bin = app.trash_at(Path::new("S.md")).expect("trashed");
-        assert!(MOVE_BACKEND.take().is_none(), "{backend:?}: the move was never tried");
+        assert!(
+            MOVE_BACKEND.take().is_none(),
+            "{backend:?}: the move was never tried"
+        );
         assert!(!v.0.join("S.md").exists(), "{backend:?}");
         assert_eq!(fs::read(bin).unwrap(), b"original", "{backend:?}");
     }
@@ -218,7 +226,9 @@ fn rename_refuses_a_destination_taken_after_the_check() {
     fs::create_dir(v.0.join("Folder")).unwrap();
     fs::write(v.0.join("Folder/In.md"), "inside").unwrap();
     app.rescan();
-    BEFORE_RENAME.set(Some(|root| fs::write(root.join("New.md"), "theirs").unwrap()));
+    BEFORE_RENAME.set(Some(|root| {
+        fs::write(root.join("New.md"), "theirs").unwrap()
+    }));
     app.rename("Old.md".into(), "New".into());
     assert_eq!(fs::read(v.0.join("New.md")).unwrap(), b"theirs");
     assert_eq!(fs::read(v.0.join("Old.md")).unwrap(), b"mine");
@@ -236,12 +246,20 @@ fn failed_snapshot_prunes_nothing() {
     let (_v, mut app) = Vault::open("snapshot-prune", &[("N.md", b"note")]);
     let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     app.shot = None;
-    let old = app.core.vault.snap_dir(Path::new("N.md")).unwrap().join("1.md");
+    let old = app
+        .core
+        .vault
+        .snap_dir(Path::new("N.md"))
+        .unwrap()
+        .join("1.md");
     fs::create_dir_all(old.parent().unwrap()).unwrap();
     fs::write(&old, "old").unwrap();
     SHORT_COPY.set(Some(0));
     app.core.vault.snapshot(Path::new("N.md"), "new");
-    assert!(SHORT_COPY.take().is_none(), "the fault never reached the snapshot's writer");
+    assert!(
+        SHORT_COPY.take().is_none(),
+        "the fault never reached the snapshot's writer"
+    );
     assert_eq!(fs::read(&old).unwrap(), b"old");
     assert_eq!(app.core.vault.snapshots(Path::new("N.md")).len(), 1);
     app.core.vault.snapshot(Path::new("N.md"), "new"); // kept this time: now the old one may go
@@ -273,8 +291,15 @@ fn failed_export_keeps_the_file_that_was_there() {
     app.export(&out, b"a,b\n1,2\n");
     assert_eq!(fs::read(&out).unwrap(), b"previous export");
     assert!(app.error.take().is_some());
-    let left: Vec<_> = fs::read_dir(&v.0).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert!(!left.iter().any(|n| n.to_string_lossy().ends_with(".tmp")), "{left:?}");
+    let left: Vec<_> = fs::read_dir(&v.0)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(
+        !left.iter().any(|n| n.to_string_lossy().ends_with(".tmp")),
+        "{left:?}"
+    );
     app.export(&out, b"a,b\n1,2\n");
     assert_eq!(fs::read(&out).unwrap(), b"a,b\n1,2\n");
     assert!(app.error.is_none());
@@ -283,10 +308,15 @@ fn failed_export_keeps_the_file_that_was_there() {
 #[cfg(unix)]
 #[test]
 fn export_writes_through_links_and_keeps_permissions_and_read_only_files() {
-    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     let (v, mut app) = Vault::open("export-existing", &[]);
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    let (private, link, locked, dangling) = (v.0.join("private.csv"), v.0.join("link.csv"), v.0.join("locked.csv"), v.0.join("dangling.csv"));
+    let (private, link, locked, dangling) = (
+        v.0.join("private.csv"),
+        v.0.join("link.csv"),
+        v.0.join("locked.csv"),
+        v.0.join("dangling.csv"),
+    );
     fs::create_dir(v.0.join("real")).unwrap();
     fs::write(&private, "old").unwrap();
     fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
@@ -295,8 +325,18 @@ fn export_writes_through_links_and_keeps_permissions_and_read_only_files() {
 
     app.export(&link, b"new");
     assert!(app.error.is_none(), "{:?}", app.error);
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-    assert!(fs::symlink_metadata(v.0.join("inner.csv")).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        fs::symlink_metadata(v.0.join("inner.csv"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read(&private).unwrap(), b"new");
     assert_eq!(mode(&private), 0o600);
 
@@ -304,20 +344,36 @@ fn export_writes_through_links_and_keeps_permissions_and_read_only_files() {
     SHORT_COPY.set(Some(2));
     app.export(&link, b"secret");
     assert!(app.error.take().is_some());
-    assert_eq!((fs::read(&private).unwrap(), mode(&private)), (b"new".to_vec(), 0o600));
-    assert!(!fs::read_dir(&v.0).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp")));
+    assert_eq!(
+        (fs::read(&private).unwrap(), mode(&private)),
+        (b"new".to_vec(), 0o600)
+    );
+    assert!(
+        !fs::read_dir(&v.0)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+    );
 
     fs::write(&locked, "kept").unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
     app.export(&locked, b"new");
     assert!(app.error.take().is_some());
-    assert_eq!((fs::read(&locked).unwrap(), mode(&locked)), (b"kept".to_vec(), 0o444));
+    assert_eq!(
+        (fs::read(&locked).unwrap(), mode(&locked)),
+        (b"kept".to_vec(), 0o444)
+    );
 
     // a link that leads nowhere yet: the file appears where it points
     symlink("real/made.csv", &dangling).unwrap();
     app.export(&dangling, b"made");
     assert!(app.error.is_none(), "{:?}", app.error);
-    assert!(fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read(v.0.join("real/made.csv")).unwrap(), b"made");
 
     symlink("loop.csv", v.0.join("loop.csv")).unwrap();
@@ -333,7 +389,10 @@ fn rename_moves_a_link_as_a_link() {
     app.rescan();
     app.rename("Link.md".into(), "Moved".into());
     assert!(app.error.is_none(), "{:?}", app.error);
-    assert_eq!(fs::read_link(v.0.join("Moved.md")).unwrap(), Path::new("Target.md"));
+    assert_eq!(
+        fs::read_link(v.0.join("Moved.md")).unwrap(),
+        Path::new("Target.md")
+    );
     assert!(fs::symlink_metadata(v.0.join("Link.md")).is_err());
     assert_eq!(fs::read(v.0.join("Target.md")).unwrap(), b"target");
 }
@@ -368,27 +427,47 @@ fn copied_moves_keep_restrictive_permissions() {
     use std::io::ErrorKind as Kind;
     let (v, mut app) = Vault::open(
         "copy-permissions",
-        &[("Private.md", b"private"), ("Locked.md", b"locked"), ("Secret.md", b"secret"), ("Open.md", b"open")],
+        &[
+            ("Private.md", b"private"),
+            ("Locked.md", b"locked"),
+            ("Secret.md", b"secret"),
+            ("Open.md", b"open"),
+        ],
     );
     let at = |name: &str| v.0.join(name);
     chmod(&at("Private.md"), 0o640);
     chmod(&at("Locked.md"), 0o440); // read-only
     COPY_ATTEMPT.set(Some(|to| {
-        let source = to.parent().unwrap().parent().unwrap().join(to.file_name().unwrap());
+        let source = to
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(to.file_name().unwrap());
         let staged = leftovers(to.parent().unwrap());
         assert_eq!(staged.len(), 1, "{staged:?}");
         // staged, still empty, and already no more open than the source
-        assert_eq!((fs::metadata(&staged[0]).unwrap().len(), mode(&staged[0])), (0, mode(&source)));
+        assert_eq!(
+            (fs::metadata(&staged[0]).unwrap().len(), mode(&staged[0])),
+            (0, mode(&source))
+        );
         // closed further while the bytes are copied
         chmod(&source, mode(&source) & 0o700);
     }));
     for (name, closed) in [("Private.md", 0o600), ("Locked.md", 0o400)] {
         MOVE_BACKEND.set(Some(Kind::CrossesDevices));
         app.trash(name.into());
-        assert!(MOVE_BACKEND.take().is_none() && app.error.is_none(), "{name}: {:?}", app.error);
+        assert!(
+            MOVE_BACKEND.take().is_none() && app.error.is_none(),
+            "{name}: {:?}",
+            app.error
+        );
         let binned = at(".trash").join(name);
         assert_eq!(mode(&binned), closed, "{name}");
-        assert_eq!(fs::read(&binned).unwrap(), name.strip_suffix(".md").unwrap().to_lowercase().as_bytes());
+        assert_eq!(
+            fs::read(&binned).unwrap(),
+            name.strip_suffix(".md").unwrap().to_lowercase().as_bytes()
+        );
         assert!(!at(name).exists());
     }
     COPY_ATTEMPT.set(None);
@@ -402,14 +481,21 @@ fn copied_moves_keep_restrictive_permissions() {
     MOVE_BACKEND.set(Some(Kind::CrossesDevices));
     app.trash("Secret.md".into());
     assert!(MOVE_BACKEND.take().is_none() && app.error.take().is_some());
-    assert_eq!((fs::read(at("Secret.md")).unwrap(), mode(&at("Secret.md"))), (b"secret".to_vec(), 0o600));
+    assert_eq!(
+        (fs::read(at("Secret.md")).unwrap(), mode(&at("Secret.md"))),
+        (b"secret".to_vec(), 0o600)
+    );
     assert!(!at(".trash/Secret.md").exists() && leftovers(&at(".trash")).is_empty());
     // one that everyone may read and write anyway loses nothing there
     chmod(&at("Open.md"), 0o666);
     MOVE_BACKEND.set(Some(Kind::CrossesDevices));
     app.trash("Open.md".into());
     DENY_COPY_MODE.set(false);
-    assert!(app.error.is_none() && !at("Open.md").exists(), "{:?}", app.error);
+    assert!(
+        app.error.is_none() && !at("Open.md").exists(),
+        "{:?}",
+        app.error
+    );
     assert_eq!(fs::read(at(".trash/Open.md")).unwrap(), b"open");
 
     // What is staged is its owner's alone from the step that makes it, before any
@@ -427,14 +513,25 @@ fn copied_moves_keep_restrictive_permissions() {
     let usual = mode(&at("Plain.md"));
     app.rescan();
     for (name, kept) in [("Diary.md", 0o600), ("Plain.md", usual)] {
-        assert!(app.write_vault(Path::new(name), "edited"), "{:?}", app.error);
-        assert_eq!((fs::read(at(name)).unwrap(), mode(&at(name))), (b"edited".to_vec(), kept), "{name}");
+        assert!(
+            app.write_vault(Path::new(name), "edited"),
+            "{:?}",
+            app.error
+        );
+        assert_eq!(
+            (fs::read(at(name)).unwrap(), mode(&at(name))),
+            (b"edited".to_vec(), kept),
+            "{name}"
+        );
     }
     app.rescan();
     app.open("Diary.md".into(), false);
     app.merge_into("Into.md".into());
     assert!(app.error.is_none(), "{:?}", app.error);
-    assert_eq!((fs::read(at("Into.md")).unwrap(), mode(&at("Into.md"))), (b"into\n\nedited".to_vec(), 0o640));
+    assert_eq!(
+        (fs::read(at("Into.md")).unwrap(), mode(&at("Into.md"))),
+        (b"into\n\nedited".to_vec(), 0o640)
+    );
     assert_eq!(mode(&at(".trash/Diary.md")), 0o600);
 
     // after a restart, and asked again where permissions can be set
@@ -443,6 +540,16 @@ fn copied_moves_keep_restrictive_permissions() {
     assert!(app.error.is_none(), "{:?}", app.error);
     MOVE_BACKEND.set(Some(Kind::CrossesDevices));
     app.trash("Secret.md".into());
-    assert!(app.error.is_none() && !at("Secret.md").exists(), "{:?}", app.error);
-    assert_eq!((fs::read(at(".trash/Secret.md")).unwrap(), mode(&at(".trash/Secret.md"))), (b"secret".to_vec(), 0o600));
+    assert!(
+        app.error.is_none() && !at("Secret.md").exists(),
+        "{:?}",
+        app.error
+    );
+    assert_eq!(
+        (
+            fs::read(at(".trash/Secret.md")).unwrap(),
+            mode(&at(".trash/Secret.md"))
+        ),
+        (b"secret".to_vec(), 0o600)
+    );
 }

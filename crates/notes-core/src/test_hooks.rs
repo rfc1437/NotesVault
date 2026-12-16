@@ -93,22 +93,35 @@ const PEER_WRITE: &str = "peer-write";
 /// Each test binary that uses `Peer` has one test that only calls this; run as a test of its
 /// own (no `SETTINGS_PEER`) it does nothing.
 pub fn settings_peer() {
-    let Some(dir) = std::env::var_os(SETTINGS_PEER).map(PathBuf::from) else { return };
+    let Some(dir) = std::env::var_os(SETTINGS_PEER).map(PathBuf::from) else {
+        return;
+    };
     fs::create_dir_all(&dir).unwrap();
     let lock = crate::settings::lock(&dir).expect("the other program has the lock");
     fs::write(dir.join(PEER_READY), "").unwrap();
     let start = std::time::Instant::now();
     while !dir.join(PEER_RELEASE).exists() {
         // (a test that never lets go has failed: the lock is not held for ever)
-        assert!(start.elapsed() < std::time::Duration::from_secs(120), "never told to let go");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(120),
+            "never told to let go"
+        );
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     if let Ok(changes) = fs::read_to_string(dir.join(PEER_WRITE)) {
-        let object = |text: &str| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).unwrap();
+        let object = |text: &str| {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).unwrap()
+        };
         let file = dir.join("settings.json");
-        let mut all = fs::read_to_string(&file).map(|t| object(&t)).unwrap_or_default();
+        let mut all = fs::read_to_string(&file)
+            .map(|t| object(&t))
+            .unwrap_or_default();
         all.extend(object(&changes));
-        crate::fs::write_replacing(&file, serde_json::to_string_pretty(&all).unwrap().as_bytes()).unwrap();
+        crate::fs::write_replacing(
+            &file,
+            serde_json::to_string_pretty(&all).unwrap().as_bytes(),
+        )
+        .unwrap();
     }
     drop(lock);
 }
@@ -128,20 +141,35 @@ impl Peer {
             let _ = fs::remove_file(dir.join(f));
         }
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", test, "--test-threads=1"]).env(SETTINGS_PEER, dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd.args(["--exact", test, "--test-threads=1"])
+            .env(SETTINGS_PEER, dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         let mut child = cmd.spawn().unwrap();
         let start = std::time::Instant::now();
         while !dir.join(PEER_READY).exists() {
-            assert!(child.try_wait().unwrap().is_none(), "the other program ended before it had the lock: is “{test}” the test that calls `settings_peer`?");
-            assert!(start.elapsed() < std::time::Duration::from_secs(60), "the other program did not get the lock");
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the other program ended before it had the lock: is “{test}” the test that calls `settings_peer`?"
+            );
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(60),
+                "the other program did not get the lock"
+            );
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        Peer { child: Some(child), dir: dir.to_path_buf() }
+        Peer {
+            child: Some(child),
+            dir: dir.to_path_buf(),
+        }
     }
 
     /// Whether the other program still runs (and so still holds the lock).
     pub fn holds(&mut self) -> bool {
-        self.child.as_mut().is_some_and(|c| c.try_wait().unwrap().is_none())
+        self.child
+            .as_mut()
+            .is_some_and(|c| c.try_wait().unwrap().is_none())
     }
 
     /// The other program writes `changes` (a JSON object: keys of `settings.json` and their
@@ -155,7 +183,9 @@ impl Peer {
     }
 
     fn end(&mut self) {
-        let Some(mut child) = self.child.take() else { return };
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
         let told = fs::write(self.dir.join(PEER_RELEASE), "");
         if told.is_err() {
             let _ = child.kill(); // (its folder is gone: it is not left holding on for two minutes)
@@ -165,7 +195,10 @@ impl Peer {
             let _ = fs::remove_file(self.dir.join(f));
         }
         if !std::thread::panicking() {
-            assert!(told.is_ok() && status.is_ok_and(|s| s.success()), "the other program failed");
+            assert!(
+                told.is_ok() && status.is_ok_and(|s| s.success()),
+                "the other program failed"
+            );
         }
     }
 }

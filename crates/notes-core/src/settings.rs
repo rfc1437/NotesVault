@@ -49,11 +49,30 @@ pub fn storage_dir(app_id: &str) -> Option<PathBuf> {
     if cfg!(target_arch = "wasm32") {
         None
     } else if cfg!(target_os = "macos") {
-        std::env::home_dir().map(|p| p.join("Library").join("Application Support").join(app_id.replace(|c: char| c.is_ascii_whitespace(), "-")))
+        std::env::home_dir().map(|p| {
+            p.join("Library")
+                .join("Application Support")
+                .join(app_id.replace(|c: char| c.is_ascii_whitespace(), "-"))
+        })
     } else if cfg!(target_os = "windows") {
         roaming_appdata().map(|p| p.join(app_id).join("data"))
-    } else if cfg!(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd")) {
-        var("XDG_DATA_HOME").filter(|p| p.is_absolute()).or_else(|| std::env::home_dir().map(|p| p.join(".local").join("share"))).map(|p| p.join(app_id.to_lowercase().replace(|c: char| c.is_ascii_whitespace(), "")))
+    } else if cfg!(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )) {
+        var("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::home_dir().map(|p| p.join(".local").join("share")))
+            .map(|p| {
+                p.join(
+                    app_id
+                        .to_lowercase()
+                        .replace(|c: char| c.is_ascii_whitespace(), ""),
+                )
+            })
     } else {
         None
     }
@@ -68,11 +87,20 @@ fn roaming_appdata() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
     use windows_sys::Win32::Foundation::S_OK;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+    };
     let mut raw: *mut u16 = std::ptr::null_mut();
     // SAFETY: the shell allocates the path and writes its address to `raw`; no token (the
     // user of the process).
-    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY as u32, std::ptr::null_mut(), &raw mut raw) };
+    let result = unsafe {
+        SHGetKnownFolderPath(
+            &FOLDERID_RoamingAppData,
+            KF_FLAG_DONT_VERIFY as u32,
+            std::ptr::null_mut(),
+            &raw mut raw,
+        )
+    };
     let path = (result == S_OK && !raw.is_null()).then(|| {
         // SAFETY: on success `raw` is a string of 16-bit units that ends with a zero
         let wide = unsafe {
@@ -117,7 +145,9 @@ pub fn data_dir() -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-hooks"))]
     {
         let named = crate::test_hooks::DATA_DIR.with_borrow(|d| d.clone());
-        Some(named.unwrap_or_else(|| std::env::temp_dir().join(format!("notesvault-test-data-{}", std::process::id()))))
+        Some(named.unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("notesvault-test-data-{}", std::process::id()))
+        }))
     }
     #[cfg(not(any(test, feature = "test-hooks")))]
     NAMED_DATA.get().cloned().or_else(|| storage_dir(APP_ID))
@@ -153,9 +183,13 @@ fn base() -> Option<PathBuf> {
 /// base, or by another spelling of it, is below it all the same. What is gone cannot be
 /// asked what it is, and is taken by its spelling. With no base named nothing is asked.
 pub fn below_base(p: &Path) -> PathBuf {
-    let Some(base) = base() else { return p.to_path_buf() };
+    let Some(base) = base() else {
+        return p.to_path_buf();
+    };
     let below = |p: &Path| p.strip_prefix(&base).ok().map(Path::to_path_buf);
-    below(p).or_else(|| below(&crate::vaults::real(p).filter(|_| p.is_absolute())?)).unwrap_or_else(|| p.to_path_buf())
+    below(p)
+        .or_else(|| below(&crate::vaults::real(p).filter(|_| p.is_absolute())?))
+        .unwrap_or_else(|| p.to_path_buf())
 }
 
 /// The path that was kept as `kept` (`below_base`): below the base folder as it is named
@@ -218,7 +252,11 @@ pub enum VaultFolder {
 }
 
 impl VaultFolder {
-    pub const ALL: [VaultFolder; 3] = [VaultFolder::Template, VaultFolder::Attachment, VaultFolder::Unique];
+    pub const ALL: [VaultFolder; 3] = [
+        VaultFolder::Template,
+        VaultFolder::Attachment,
+        VaultFolder::Unique,
+    ];
 
     /// Its name, in English (a key of `crate::i18n::tr`).
     pub fn name(self) -> &'static str {
@@ -232,9 +270,15 @@ impl VaultFolder {
     /// What it is for, in English (a key of `crate::i18n::tr`).
     pub fn hint(self) -> &'static str {
         match self {
-            VaultFolder::Template => "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.",
-            VaultFolder::Attachment => "Files dropped or pasted into a note are copied here. Empty = vault root folder.",
-            VaultFolder::Unique => "“Create new unique note” puts notes named by date and time here. Empty = vault root folder.",
+            VaultFolder::Template => {
+                "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}."
+            }
+            VaultFolder::Attachment => {
+                "Files dropped or pasted into a note are copied here. Empty = vault root folder."
+            }
+            VaultFolder::Unique => {
+                "“Create new unique note” puts notes named by date and time here. Empty = vault root folder."
+            }
         }
     }
 }
@@ -446,10 +490,18 @@ impl Origin {
     pub fn warning(&self) -> Option<String> {
         match self {
             Origin::Damaged { kept } => {
-                let kept = kept.as_ref().map_or("it could not be kept aside".to_string(), |k| format!("it is kept as {}", k.display()));
-                Some(format!("Notes Vault: {FILE} could not be read; the settings of before or the defaults are used; {kept}."))
+                let kept = kept
+                    .as_ref()
+                    .map_or("it could not be kept aside".to_string(), |k| {
+                        format!("it is kept as {}", k.display())
+                    });
+                Some(format!(
+                    "Notes Vault: {FILE} could not be read; the settings of before or the defaults are used; {kept}."
+                ))
             }
-            Origin::Unreadable(e) => Some(format!("Notes Vault: {FILE} could not be read ({e}); the defaults are used, and it is not written while it cannot be read.")),
+            Origin::Unreadable(e) => Some(format!(
+                "Notes Vault: {FILE} could not be read ({e}); the defaults are used, and it is not written while it cannot be read."
+            )),
             _ => None,
         }
     }
@@ -477,13 +529,21 @@ pub struct Store {
 /// password store, and is printed with nothing.)
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("dir", &self.dir).field("read", &self.view.is_some()).field("synced", &self.synced).finish()
+        f.debug_struct("Store")
+            .field("dir", &self.dir)
+            .field("read", &self.view.is_some())
+            .field("synced", &self.synced)
+            .finish()
     }
 }
 
 impl Store {
     pub fn at(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into(), view: None, synced: false }
+        Store {
+            dir: dir.into(),
+            view: None,
+            synced: false,
+        }
     }
 
     /// The store in the app's data folder (`data_dir`).
@@ -506,7 +566,12 @@ impl Store {
                     self.synced = true;
                     (s, Origin::File)
                 }
-                None => (legacy(&self.dir).unwrap_or_default(), Origin::Damaged { kept: set_aside(&path) }),
+                None => (
+                    legacy(&self.dir).unwrap_or_default(),
+                    Origin::Damaged {
+                        kept: set_aside(&path),
+                    },
+                ),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => match legacy(&self.dir) {
                 Some(s) => {
@@ -541,18 +606,29 @@ impl Store {
     /// holds the result already. An error, and nothing written (the next save tries again):
     /// the file cannot be read now, or another program held the lock for all of `wait`
     /// (`BUSY`). A file that is no settings is kept aside and replaced.
-    pub fn save_within(&mut self, s: &Settings, wait: std::time::Duration) -> std::io::Result<bool> {
+    pub fn save_within(
+        &mut self,
+        s: &Settings,
+        wait: std::time::Duration,
+    ) -> std::io::Result<bool> {
         let text = s.to_json();
         if self.synced && self.view.as_ref() == Some(&text) {
             return Ok(false);
         }
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(FILE);
-        let Some(_lock) = lock_or_none(&self.dir, wait)? else { return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY)) };
+        let Some(_lock) = lock_or_none(&self.dir, wait)? else {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY));
+        };
         let disk = match read_bytes(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(std::io::Error::new(e.kind(), format!("{FILE} could not be read ({e}); it is left as it is"))),
+            Err(e) => {
+                return Err(std::io::Error::new(
+                    e.kind(),
+                    format!("{FILE} could not be read ({e}); it is left as it is"),
+                ));
+            }
         };
         let mut result = text.clone();
         if let Some(bytes) = &disk {
@@ -565,7 +641,15 @@ impl Store {
         let wrote = disk.as_deref() != Some(result.as_bytes());
         // a secret in it (the agent's key, a git sign-in, on a system without a password
         // store): the file is its owner's alone to read, from before the secret is in it
-        if object(result.as_bytes()).is_some_and(|map| map.get("agent_key").and_then(Value::as_str).is_some_and(|key| !key.is_empty()) || map.get("git_secrets").and_then(Value::as_object).is_some_and(|kept| !kept.is_empty())) {
+        if object(result.as_bytes()).is_some_and(|map| {
+            map.get("agent_key")
+                .and_then(Value::as_str)
+                .is_some_and(|key| !key.is_empty())
+                || map
+                    .get("git_secrets")
+                    .and_then(Value::as_object)
+                    .is_some_and(|kept| !kept.is_empty())
+        }) {
             owner_alone(&path)?;
         }
         if wrote {
@@ -591,8 +675,21 @@ fn set_aside(path: &Path) -> Option<PathBuf> {
 /// cannot carry a lock), locked as the system locks files for programs that ask
 /// (`File::try_lock`: `flock`, `LockFileEx`). It is never removed. Waited for for `wait` at
 /// most (not at all: tried once): `None` where another program held it for all of that.
-fn lock_or_none(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option<(std::fs::File, bool)>> {
-    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(LOCK)).map_err(|e| std::io::Error::new(e.kind(), format!("the lock file of the settings could not be opened ({e})")))?;
+fn lock_or_none(
+    dir: &Path,
+    wait: std::time::Duration,
+) -> std::io::Result<Option<(std::fs::File, bool)>> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK))
+        .map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("the lock file of the settings could not be opened ({e})"),
+            )
+        })?;
     let start = std::time::Instant::now();
     loop {
         #[cfg(any(test, feature = "test-hooks"))]
@@ -601,7 +698,9 @@ fn lock_or_none(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option
         }
         match file.try_lock() {
             Ok(()) => return Ok(Some((file, true))),
-            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(2)),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                std::thread::sleep(std::time::Duration::from_millis(2))
+            }
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             // ponytail: a file system that gives no locks (some network and FUSE mounts) is
             // saved to without one. The file is still replaced whole; only two programs
@@ -616,7 +715,9 @@ fn lock_or_none(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option
 /// reading it first (the sessions of the agent): the running apps change such a file one
 /// after the other. A file system without locks gives the file unlocked.
 pub fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
-    lock_or_none(dir, LOCK_WAIT)?.map(|(file, _)| file).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY))
+    lock_or_none(dir, LOCK_WAIT)?
+        .map(|(file, _)| file)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY))
 }
 
 /// `lock`, for what must not be written at all unless no other running app writes it
@@ -626,7 +727,10 @@ pub fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
 pub fn lock_held(dir: &Path) -> std::io::Result<std::fs::File> {
     match lock_or_none(dir, LOCK_WAIT)? {
         Some((file, true)) => Ok(file),
-        Some((_, false)) => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "this file system gives no locks, so two running apps could not keep from writing over each other")),
+        Some((_, false)) => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this file system gives no locks, so two running apps could not keep from writing over each other",
+        )),
         None => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY)),
     }
 }
@@ -642,7 +746,11 @@ fn owner_alone(path: &Path) -> std::io::Result<()> {
         match std::fs::metadata(path) {
             Ok(_) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path)?;
             }
             Err(e) => return Err(e),
         }
@@ -682,7 +790,11 @@ fn merged(base: &str, ours: &str, theirs: &str) -> String {
 /// `theirs` with what `ours` changed of `base`, key by key. A key both changed: of two
 /// objects (the sessions, the layouts) the entries are merged the same way, of two lists
 /// (the vaults, the bookmarks) the items (`merge_list`), and of anything else ours stands.
-fn merge(base: &Map<String, Value>, ours: &Map<String, Value>, mut theirs: Map<String, Value>) -> Map<String, Value> {
+fn merge(
+    base: &Map<String, Value>,
+    ours: &Map<String, Value>,
+    mut theirs: Map<String, Value>,
+) -> Map<String, Value> {
     let keys: std::collections::BTreeSet<&String> = base.keys().chain(ours.keys()).collect();
     for k in keys {
         let (b, o) = (base.get(k), ours.get(k));
@@ -691,8 +803,16 @@ fn merge(base: &Map<String, Value>, ours: &Map<String, Value>, mut theirs: Map<S
         }
         let new = match (o, theirs.get(k)) {
             (o, t) if t == b => o.cloned(),
-            (Some(Value::Object(o)), Some(Value::Object(t))) => Some(Value::Object(merge(b.and_then(Value::as_object).unwrap_or(&Map::new()), o, t.clone()))),
-            (Some(Value::Array(o)), Some(Value::Array(t))) => Some(Value::Array(merge_list(b.and_then(Value::as_array).map_or(&[], Vec::as_slice), o, t))),
+            (Some(Value::Object(o)), Some(Value::Object(t))) => Some(Value::Object(merge(
+                b.and_then(Value::as_object).unwrap_or(&Map::new()),
+                o,
+                t.clone(),
+            ))),
+            (Some(Value::Array(o)), Some(Value::Array(t))) => Some(Value::Array(merge_list(
+                b.and_then(Value::as_array).map_or(&[], Vec::as_slice),
+                o,
+                t,
+            ))),
             (o, _) => o.cloned(),
         };
         match new {
@@ -705,7 +825,11 @@ fn merge(base: &Map<String, Value>, ours: &Map<String, Value>, mut theirs: Map<S
 
 /// Our list in our order, without the items of `base` they removed, then the items they added.
 fn merge_list(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> {
-    let mut out: Vec<Value> = ours.iter().filter(|x| !base.contains(x) || theirs.contains(x)).cloned().collect();
+    let mut out: Vec<Value> = ours
+        .iter()
+        .filter(|x| !base.contains(x) || theirs.contains(x))
+        .cloned()
+        .collect();
     for x in theirs {
         if !base.contains(x) && !out.contains(x) {
             out.push(x.clone());
@@ -718,7 +842,8 @@ fn merge_list(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> {
 fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
     let mut bytes = vec![];
-    crate::fs::open_regular(path, std::fs::OpenOptions::new().read(true), true)?.read_to_end(&mut bytes)?;
+    crate::fs::open_regular(path, std::fs::OpenOptions::new().read(true), true)?
+        .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -733,10 +858,18 @@ fn hex_color(s: &str) -> Option<[u8; 4]> {
     if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let n: Vec<u8> = digits.bytes().map(|b| (b as char).to_digit(16).unwrap() as u8).collect();
+    let n: Vec<u8> = digits
+        .bytes()
+        .map(|b| (b as char).to_digit(16).unwrap() as u8)
+        .collect();
     let pair = |i: usize| n[i] << 4 | n[i + 1];
     match n.len() {
-        3 | 4 => Some([n[0] * 17, n[1] * 17, n[2] * 17, n.get(3).map_or(255, |a| a * 17)]),
+        3 | 4 => Some([
+            n[0] * 17,
+            n[1] * 17,
+            n[2] * 17,
+            n.get(3).map_or(255, |a| a * 17),
+        ]),
         6 => Some([pair(0), pair(2), pair(4), 255]),
         8 => Some([pair(0), pair(2), pair(4), pair(6)]),
         _ => None,
@@ -755,7 +888,9 @@ impl Settings {
     /// How long between two checks of the remote (`git_fetch_minutes`): a minute at least,
     /// also where the file names fewer (written by hand).
     pub fn git_fetch_every(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(60 * u64::from(self.git_fetch_minutes.clamp(1, FETCH_MINUTES_MAX)))
+        std::time::Duration::from_secs(
+            60 * u64::from(self.git_fetch_minutes.clamp(1, FETCH_MINUTES_MAX)),
+        )
     }
 
     /// The settings an earlier version kept in eframe's storage, read as it read them.
@@ -763,15 +898,26 @@ impl Settings {
         let get = |k: &str| map.get(k).cloned();
         let on = |k: &str| get(k).is_some_and(|v| v == "true");
         let not_off = |k: &str| get(k).is_none_or(|v| v == "true");
-        let paths = |k: &str| -> Vec<PathBuf> { get(k).unwrap_or_default().lines().filter_map(text_path).collect() };
+        let paths = |k: &str| -> Vec<PathBuf> {
+            get(k)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(text_path)
+                .collect()
+        };
         Settings {
             vaults: paths("vaults"),
             vault: get("vault").and_then(|v| text_path(&v)),
             // (an earlier version kept them under the text of the path, whatever the path)
-            sessions: map.iter().filter_map(|(k, v)| Some((text_path(k.strip_prefix("session:")?)?, v.clone()))).collect(),
+            sessions: map
+                .iter()
+                .filter_map(|(k, v)| Some((text_path(k.strip_prefix("session:")?)?, v.clone())))
+                .collect(),
             recent: paths("recent"),
             bookmarks: bookmarks_from(&get("bookmarks").unwrap_or_default()),
-            workspaces: get("workspaces").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            workspaces: get("workspaces")
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default(),
             dark: not_off("dark"),
             theme: get("theme").and_then(|v| v.parse().ok()).unwrap_or(0),
             accent: get("accent").and_then(|v| hex_color(&v)),
@@ -784,7 +930,9 @@ impl Settings {
             template_folder: get("templates").unwrap_or_else(|| "Templates".into()),
             attachment_folder: get("attach").unwrap_or_default(),
             unique_folder: get("unique").unwrap_or_default(),
-            snapshot_minutes: get("snap_minutes").and_then(|v| v.parse().ok()).unwrap_or(5),
+            snapshot_minutes: get("snap_minutes")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(5),
             snapshot_days: get("snap_days").and_then(|v| v.parse().ok()).unwrap_or(7),
             smart_quotes: on("smart_quotes"),
             smart_dashes: on("smart_dashes"),
@@ -802,9 +950,15 @@ impl Settings {
     pub fn vault_folder(&self, vault: &Path, which: VaultFolder) -> &str {
         let own = self.vault_prefs.get(vault);
         match which {
-            VaultFolder::Template => own.and_then(|own| own.template_folder.as_deref()).unwrap_or(&self.template_folder),
-            VaultFolder::Attachment => own.and_then(|own| own.attachment_folder.as_deref()).unwrap_or(&self.attachment_folder),
-            VaultFolder::Unique => own.and_then(|own| own.unique_folder.as_deref()).unwrap_or(&self.unique_folder),
+            VaultFolder::Template => own
+                .and_then(|own| own.template_folder.as_deref())
+                .unwrap_or(&self.template_folder),
+            VaultFolder::Attachment => own
+                .and_then(|own| own.attachment_folder.as_deref())
+                .unwrap_or(&self.attachment_folder),
+            VaultFolder::Unique => own
+                .and_then(|own| own.unique_folder.as_deref())
+                .unwrap_or(&self.unique_folder),
         }
     }
 
@@ -830,9 +984,12 @@ impl Settings {
     /// (`name_base`), a path below it is written without it.
     pub fn to_json(&self) -> String {
         let mut s = self.clone();
-        s.vault_prefs.retain(|_, prefs| *prefs != VaultPrefs::default());
+        s.vault_prefs
+            .retain(|_, prefs| *prefs != VaultPrefs::default());
         // (by way of a `Value`, whose keys are in one order whatever wrote them)
-        let mut text = serde_json::to_value(&s).and_then(|v| serde_json::to_string_pretty(&v)).unwrap_or_default();
+        let mut text = serde_json::to_value(&s)
+            .and_then(|v| serde_json::to_string_pretty(&v))
+            .unwrap_or_default();
         text.push('\n');
         text
     }
@@ -862,7 +1019,8 @@ mod kept {
     }
 
     pub fn deserialize<'de, T: Kept, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error> {
-        T::read(T::As::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("a value that cannot be read"))
+        T::read(T::As::deserialize(d)?)
+            .ok_or_else(|| serde::de::Error::custom("a value that cannot be read"))
     }
 }
 
@@ -949,7 +1107,9 @@ impl<K: Kept<As = String> + Ord, V: Kept> Kept for BTreeMap<K, V> {
         self.iter().map(|(k, v)| (k.keep(), v.keep())).collect()
     }
     fn read(kept: Self::As) -> Option<Self> {
-        kept.into_iter().map(|(k, v)| Some((K::read(k)?, V::read(v)?))).collect()
+        kept.into_iter()
+            .map(|(k, v)| Some((K::read(k)?, V::read(v)?)))
+            .collect()
     }
 }
 
@@ -968,11 +1128,18 @@ fn merge_recent(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> 
         let mut base = base.iter();
         rest.iter().all(|x| base.any(|b| b == x))
     };
-    let front = (0..=ours.len()).find(|&k| in_base_order(&ours[k..])).unwrap_or(ours.len());
+    let front = (0..=ours.len())
+        .find(|&k| in_base_order(&ours[k..]))
+        .unwrap_or(ours.len());
     let front = &ours[..front];
     let removed = |x: &Value| ours.len() < RECENT_MAX && base.contains(x) && !ours.contains(x);
     let mut out = front.to_vec();
-    out.extend(theirs.iter().filter(|x| !front.contains(x) && !removed(x)).cloned());
+    out.extend(
+        theirs
+            .iter()
+            .filter(|x| !front.contains(x) && !removed(x))
+            .cloned(),
+    );
     out.truncate(RECENT_MAX);
     out
 }

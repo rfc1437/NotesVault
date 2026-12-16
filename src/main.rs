@@ -24,8 +24,8 @@ mod vaults;
 mod watch;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextFormat, Vec2,
-    text::LayoutJob,
+    self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Modifiers, Pos2,
+    Rect, RichText, Sense, Stroke, TextFormat, Vec2, text::LayoutJob,
 };
 use md::live::Edit;
 use md::{Click, Pal, Rx, bold, pal};
@@ -36,21 +36,21 @@ use notes_core::fs::read_text;
 #[cfg(test)]
 use notes_core::fs::{copy_in, move_new};
 // (the tests that use it are Unix ones)
-#[cfg(all(test, unix))]
-use notes_core::fs::temp_beside;
-#[cfg(test)]
-use notes_core::note::Note;
-#[cfg(test)]
-use notes_core::paths::{bookmarks_from, bookmarks_text};
-use notes_core::paths::{path_text, rel_str, text_path, thousands};
-#[cfg(test)]
-use notes_core::paths::rel_text;
 use notes_core::canvas::canvas_doc;
 #[cfg(test)]
 use notes_core::canvas::file_reads;
-use notes_core::graph::Graph;
-use notes_core::vault::LinkTo;
 use notes_core::command::{Command, key_hint};
+#[cfg(all(test, unix))]
+use notes_core::fs::temp_beside;
+use notes_core::graph::Graph;
+#[cfg(test)]
+use notes_core::note::Note;
+#[cfg(test)]
+use notes_core::paths::rel_text;
+#[cfg(test)]
+use notes_core::paths::{bookmarks_from, bookmarks_text};
+use notes_core::paths::{path_text, rel_str, text_path, thousands};
+use notes_core::vault::LinkTo;
 use notes_core::workspace::{Mode, Tab, TabS};
 use notes_core::{demo, export, i18n, mathtext, settings};
 use std::collections::{HashMap, HashSet};
@@ -207,21 +207,40 @@ const GIT_PAGE: usize = 8;
 /// The command palette: the core's commands (`notes_core::command::catalogue`) and the
 /// window's own, in the order they were always listed.
 fn commands() -> Vec<(&'static str, String, Act)> {
-    let mut core: Vec<Option<notes_core::command::Entry>> = notes_core::command::catalogue().into_iter().map(Some).collect();
+    let mut core: Vec<Option<notes_core::command::Entry>> = notes_core::command::catalogue()
+        .into_iter()
+        .map(Some)
+        .collect();
     let mut c = |name: &str| {
-        let e = core.iter_mut().find(|e| e.as_ref().is_some_and(|e| e.name == name)).and_then(Option::take).expect("a command of the core");
+        let e = core
+            .iter_mut()
+            .find(|e| e.as_ref().is_some_and(|e| e.name == name))
+            .and_then(Option::take)
+            .expect("a command of the core");
         (e.name, e.keys, Act::Cmd(e.command))
     };
     let mut v = vec![
         c("Create new note"),
         c("Create new canvas"),
-        ("Open quick switcher", key_hint("O"), Act::Palette(PKind::Switcher)),
+        (
+            "Open quick switcher",
+            key_hint("O"),
+            Act::Palette(PKind::Switcher),
+        ),
         c("Toggle reading view"),
         c("Toggle Live Preview/Source mode"),
         c("Open graph view"),
         c("Open today's daily note"),
-        ("Insert template", String::new(), Act::Palette(PKind::Templates)),
-        ("Search in all files", key_hint("⇧F"), Act::Search(String::new())),
+        (
+            "Insert template",
+            String::new(),
+            Act::Palette(PKind::Templates),
+        ),
+        (
+            "Search in all files",
+            key_hint("⇧F"),
+            Act::Search(String::new()),
+        ),
         ("Toggle left sidebar", String::new(), Act::ToggleLeft),
         ("Toggle right sidebar", String::new(), Act::ToggleRight),
         c("New tab"),
@@ -235,45 +254,112 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         c("Bases: Create new base"),
         c("Bases: Insert new base"),
         ("Search current file", key_hint("F"), Act::Find(false)),
-        ("Search and replace in current file", if cfg!(target_os = "macos") { "⌥⌘F".into() } else { "Ctrl+H".into() }, Act::Find(true)),
-        ("Fold all headings and lists", String::new(), Act::FoldAll(true)),
-        ("Unfold all headings and lists", String::new(), Act::FoldAll(false)),
+        (
+            "Search and replace in current file",
+            if cfg!(target_os = "macos") {
+                "⌥⌘F".into()
+            } else {
+                "Ctrl+H".into()
+            },
+            Act::Find(true),
+        ),
+        (
+            "Fold all headings and lists",
+            String::new(),
+            Act::FoldAll(true),
+        ),
+        (
+            "Unfold all headings and lists",
+            String::new(),
+            Act::FoldAll(false),
+        ),
         ("Toggle formatted view", String::new(), Act::ToggleFormatted),
         ("Load the whole file", String::new(), Act::LoadWhole),
         ("Slides: Start presentation", String::new(), Act::Slides),
         c("Open random note"),
         c("Create new unique note"),
-        ("Note composer: Merge current file with another file…", String::new(), Act::Palette(PKind::Merge)),
-        ("Note composer: Extract current selection", String::new(), Act::Extract),
-        ("Workspaces: Save layout…", String::new(), Act::Palette(PKind::SaveWorkspace)),
-        ("Workspaces: Load layout…", String::new(), Act::Palette(PKind::Workspaces)),
+        (
+            "Note composer: Merge current file with another file…",
+            String::new(),
+            Act::Palette(PKind::Merge),
+        ),
+        (
+            "Note composer: Extract current selection",
+            String::new(),
+            Act::Extract,
+        ),
+        (
+            "Workspaces: Save layout…",
+            String::new(),
+            Act::Palette(PKind::SaveWorkspace),
+        ),
+        (
+            "Workspaces: Load layout…",
+            String::new(),
+            Act::Palette(PKind::Workspaces),
+        ),
         ("Copy NotesVault URL", String::new(), Act::CopyUri),
         ("Split right", String::new(), Act::Split(false)),
         ("Split down", String::new(), Act::Split(true)),
         ("Toggle stacked tabs", String::new(), Act::ToggleStacked),
         ("Open current tab in new window", String::new(), Act::PopOut),
-        ("Open web viewer", String::new(), Act::OpenWeb(String::new())),
-        ("Open in default app", String::new(), Act::Menu("open_default")),
-        ("File recovery: Open saved snapshots", String::new(), Act::Recovery),
+        (
+            "Open web viewer",
+            String::new(),
+            Act::OpenWeb(String::new()),
+        ),
+        (
+            "Open in default app",
+            String::new(),
+            Act::Menu("open_default"),
+        ),
+        (
+            "File recovery: Open saved snapshots",
+            String::new(),
+            Act::Recovery,
+        ),
         ("Open another vault", String::new(), Act::OpenVault),
         ("Manage vaults", String::new(), Act::ManageVaults(true)),
         ("Vault preferences…", String::new(), Act::VaultPrefs(None)),
         ("Open settings", key_hint(","), Act::Settings),
         ("Agent: Toggle agent", String::new(), Act::ToggleAgent),
-        ("Agent: Open session in tab", String::new(), Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: true })),
+        (
+            "Agent: Open session in tab",
+            String::new(),
+            Act::Cmd(Command::Show {
+                tab: Tab::Agent,
+                new_tab: true,
+            }),
+        ),
         ("Agent: Settings", String::new(), Act::AgentSettings),
-        ("Git: Show changes", String::new(), Act::RightView(RightView::Git)),
+        (
+            "Git: Show changes",
+            String::new(),
+            Act::RightView(RightView::Git),
+        ),
         ("Git: Commit…", String::new(), Act::GitAsk(false)),
         ("Git: Set remote…", String::new(), Act::GitAsk(true)),
         ("Git: Abort merge", String::new(), Act::GitAbortAsk),
         ("Git: Sign in…", String::new(), Act::GitSignInAsk),
         ("Git: Clone repository…", String::new(), Act::GitCloneAsk),
-        ("Git: Show file history", String::new(), Act::RightView(RightView::History)),
+        (
+            "Git: Show file history",
+            String::new(),
+            Act::RightView(RightView::History),
+        ),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
-        ("Open online documentation", String::new(), Act::Menu("docs")),
+        (
+            "Open online documentation",
+            String::new(),
+            Act::Menu("docs"),
+        ),
     ];
     // (a command the core has that is not placed above comes last)
-    v.extend(core.into_iter().flatten().map(|e| (e.name, e.keys, Act::Cmd(e.command))));
+    v.extend(
+        core.into_iter()
+            .flatten()
+            .map(|e| (e.name, e.keys, Act::Cmd(e.command))),
+    );
     v
 }
 
@@ -604,7 +690,13 @@ impl App {
     /// Run a menu bar item (see menu.rs for the ids).
     fn menu_command(&mut self, id: &str, ctx: &egui::Context, acts: &mut Vec<Act>) {
         use complete::{EditOp, LineOp};
-        let key = |k: Key, m: Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m };
+        let key = |k: Key, m: Modifiers| egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: m,
+        };
         let push = |e: egui::Event| ctx.input_mut(|i| i.events.push(e));
         let (d, t) = date_time();
         let op = |o: EditOp| Some(o);
@@ -614,7 +706,9 @@ impl App {
             "strike" => op(EditOp::Wrap("~~", "~~")),
             "highlight" => op(EditOp::Wrap("==", "==")),
             "code" => op(EditOp::Wrap("`", "`")),
-            "h0" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => op(EditOp::Line(LineOp::Heading(id[1..].parse().unwrap_or(0)))),
+            "h0" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                op(EditOp::Line(LineOp::Heading(id[1..].parse().unwrap_or(0))))
+            }
             "bullet" => op(EditOp::Line(LineOp::Bullet)),
             "number" => op(EditOp::Line(LineOp::Number)),
             "task" | "ins_task" => op(EditOp::Line(LineOp::Task)),
@@ -623,7 +717,9 @@ impl App {
             "ins_wikilink" => op(EditOp::Insert("[[\u{0}]]".into())),
             "ins_link" => op(EditOp::Wrap("[", "]()")),
             "ctx_link" => op(EditOp::Wrap("[[", "]]")),
-            "ins_table" => op(EditOp::Insert("| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |".into())),
+            "ins_table" => op(EditOp::Insert(
+                "| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |".into(),
+            )),
             "ins_callout" => op(EditOp::Insert("> [!note] \u{0}\n> ".into())),
             "ins_code" => op(EditOp::Insert("```\n\u{0}\n```".into())),
             "ins_hr" => op(EditOp::Insert("---\n\u{0}".into())),
@@ -660,10 +756,23 @@ impl App {
                 // the menu takes ⌘V before the window sees it, so read the clipboard here
                 #[cfg(target_os = "macos")]
                 if let Ok(mut cb) = arboard::Clipboard::new() {
-                    if let Ok(t) = cb.get_text().map(|t| t.replace("\r\n", "\n")).and_then(|t| if t.is_empty() { Err(arboard::Error::ContentNotAvailable) } else { Ok(t) }) {
+                    if let Ok(t) = cb
+                        .get_text()
+                        .map(|t| t.replace("\r\n", "\n"))
+                        .and_then(|t| {
+                            if t.is_empty() {
+                                Err(arboard::Error::ContentNotAvailable)
+                            } else {
+                                Ok(t)
+                            }
+                        })
+                    {
                         push(egui::Event::Paste(t));
                     } else if let Ok(img) = cb.get_image() {
-                        let ci = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.bytes);
+                        let ci = egui::ColorImage::from_rgba_unmultiplied(
+                            [img.width, img.height],
+                            &img.bytes,
+                        );
                         push(egui::Event::PasteImage(Arc::new(ci)));
                     }
                 }
@@ -673,7 +782,10 @@ impl App {
             "search" => acts.push(Act::Search(String::new())),
             "palette" => acts.push(Act::Palette(PKind::Commands)),
             "ins_attachment" => {
-                if let Some(f) = rfd::FileDialog::new().set_title("Insert attachment").pick_file() {
+                if let Some(f) = rfd::FileDialog::new()
+                    .set_title("Insert attachment")
+                    .pick_file()
+                {
                     self.insert_attachment(&f);
                 }
             }
@@ -691,7 +803,11 @@ impl App {
             "theme" => acts.push(Act::ToggleTheme),
             "next_tab" | "prev_tab" => {
                 let n = self.core.ws.tabs.len().max(1);
-                let i = if id == "next_tab" { (self.core.ws.active + 1) % n } else { (self.core.ws.active + n - 1) % n };
+                let i = if id == "next_tab" {
+                    (self.core.ws.active + 1) % n
+                } else {
+                    (self.core.ws.active + n - 1) % n
+                };
                 acts.push(Act::SelectTab(i));
             }
             "find" => acts.push(Act::Find(false)),
@@ -716,10 +832,23 @@ impl App {
             "open_file" => {
                 // (a file of the vault, picked by the path the vault is shown as or by its folder's own)
                 let start = self.core.vault.root.clone().unwrap_or_default();
-                let folder = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
-                if let Some(f) = rfd::FileDialog::new().set_title("Open file").set_directory(&folder).pick_file() {
+                let folder = self
+                    .core
+                    .vault
+                    .folder()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default();
+                if let Some(f) = rfd::FileDialog::new()
+                    .set_title("Open file")
+                    .set_directory(&folder)
+                    .pick_file()
+                {
                     // (by the shown path only while that still leads to the vault's folder)
-                    match f.strip_prefix(&folder).ok().or_else(|| f.strip_prefix(&start).ok().filter(|_| self.core.is_open(&start))) {
+                    match f.strip_prefix(&folder).ok().or_else(|| {
+                        f.strip_prefix(&start)
+                            .ok()
+                            .filter(|_| self.core.is_open(&start))
+                    }) {
                         Some(rel) if !start.as_os_str().is_empty() => {
                             self.rescan();
                             acts.push(Act::Open(rel.to_path_buf(), true));
@@ -739,13 +868,17 @@ impl App {
                 // vault before the one around it
                 let path = text_path(&r["recent:".len()..]).unwrap_or_default();
                 if let Some((folder, rel)) = self.core.recent_place(&path)
-                    && (self.core.is_open(&folder) || self.switch_vault(folder)) {
-                        acts.push(Act::Open(rel, false));
-                    }
+                    && (self.core.is_open(&folder) || self.switch_vault(folder))
+                {
+                    acts.push(Act::Open(rel, false));
+                }
             }
             "close_window" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             s if s.starts_with("share:") => {
-                if let (Some(v), Some(c)) = (self.core.vault.folder().map(Path::to_path_buf), self.current()) {
+                if let (Some(v), Some(c)) = (
+                    self.core.vault.folder().map(Path::to_path_buf),
+                    self.current(),
+                ) {
                     self.flush();
                     let i: usize = s[6..].parse().unwrap_or(usize::MAX);
                     if let Some(t) = sys::share_services().get(i) {
@@ -754,12 +887,29 @@ impl App {
                 }
             }
             "export_pdf" => {
-                if let (Tab::Note(rel), Some(v)) = (self.tab(), self.core.vault.folder().map(Path::to_path_buf)) {
+                if let (Tab::Note(rel), Some(v)) =
+                    (self.tab(), self.core.vault.folder().map(Path::to_path_buf))
+                {
                     self.flush();
-                    let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let name = rel
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let text = self
+                        .core
+                        .vault
+                        .note(&rel)
+                        .map(|n| n.text.clone())
+                        .unwrap_or_default();
                     let dir = v.join(&rel).parent().map(Path::to_path_buf).unwrap_or(v);
-                    if let Some(out) = rfd::FileDialog::new().set_title("Export To PDF").set_directory(dir).set_file_name(format!("{name}.pdf")).add_filter("PDF", &["pdf"]).save_file() {
+                    if let Some(out) = rfd::FileDialog::new()
+                        .set_title("Export To PDF")
+                        .set_directory(dir)
+                        .set_file_name(format!("{name}.pdf"))
+                        .add_filter("PDF", &["pdf"])
+                        .save_file()
+                    {
                         self.export(&out, &export::pdf(&name, &text));
                         self.rescan();
                     }
@@ -779,7 +929,9 @@ impl App {
                     let _ = c.kill();
                 }
                 let text = match (self.selected_range(ctx), self.tab()) {
-                    (Some((a, b)), Tab::Note(rel)) => self.core.vault.note(&rel).map(|n| n.text[a..b].to_string()),
+                    (Some((a, b)), Tab::Note(rel)) => {
+                        self.core.vault.note(&rel).map(|n| n.text[a..b].to_string())
+                    }
                     (None, Tab::Note(rel)) => self.core.vault.note(&rel).map(|n| {
                         let body = props::parse(&n.text).map_or(0, |(_, s)| s);
                         n.text.split('\n').skip(body).collect::<Vec<_>>().join("\n")
@@ -797,8 +949,15 @@ impl App {
             }
             "ins_footnote" => {
                 if let Tab::Note(rel) = self.tab() {
-                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
-                    let n = (1..).find(|i| !text.contains(&format!("[^{i}]"))).unwrap_or(1);
+                    let text = self
+                        .core
+                        .vault
+                        .note(&rel)
+                        .map(|n| n.text.clone())
+                        .unwrap_or_default();
+                    let n = (1..)
+                        .find(|i| !text.contains(&format!("[^{i}]")))
+                        .unwrap_or(1);
                     let sep = if text.ends_with('\n') { "\n" } else { "\n\n" };
                     self.set_text(&rel, format!("{text}{sep}[^{n}]: "));
                     self.edit_op = Some(EditOp::Insert(format!("[^{n}]\u{0}")));
@@ -814,7 +973,11 @@ impl App {
             "pop_out" => acts.push(Act::PopOut),
             "on_top" => {
                 self.on_top = !self.on_top;
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                }));
             }
             "release_notes" => self.release_notes = true,
             "homepage" => ctx.open_url(egui::OpenUrl::new_tab(HOMEPAGE)),
@@ -824,7 +987,10 @@ impl App {
             "docs" => ctx.open_url(egui::OpenUrl::new_tab(notes_core::sys::DOCS_URL)),
             "debug_info" => self.debug_info = true,
             "open_default" | "reveal_os" => {
-                if let (Some(v), Some(c)) = (self.core.vault.folder().map(Path::to_path_buf), self.current()) {
+                if let (Some(v), Some(c)) = (
+                    self.core.vault.folder().map(Path::to_path_buf),
+                    self.current(),
+                ) {
                     self.flush();
                     if id == "reveal_os" {
                         sys::reveal(&v.join(c));
@@ -846,7 +1012,10 @@ impl App {
     /// another folder with sample files, the sandbox least of all.
     fn shot_scene(&mut self, d: PathBuf, view: &str, ctx: &egui::Context) {
         self.open_vault(d.clone());
-        self.core.ws.collapsed = ["Archive", "Books", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
+        self.core.ws.collapsed = ["Archive", "Books", "Notes", "Travel", "Templates"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
         self.core.ws.tabs.clear();
         self.open(PathBuf::from("Projects/Website relaunch.md"), true);
         match view {
@@ -873,7 +1042,11 @@ impl App {
                 self.left = false;
             }
             "find" => {
-                self.find = Some(extras::FindBar { q: "launch".into(), replace: true, ..Default::default() });
+                self.find = Some(extras::FindBar {
+                    q: "launch".into(),
+                    replace: true,
+                    ..Default::default()
+                });
             }
             "german" => {
                 i18n::set_lang(1);
@@ -888,7 +1061,11 @@ impl App {
             "base" | "base-kanban" | "base-cards" => {
                 self.open(PathBuf::from("Library.base"), false);
                 if let Some((_, st)) = self.bases.get_mut(&PathBuf::from("Library.base")) {
-                    st.view = match view { "base-kanban" => 1, "base-cards" => 2, _ => 0 };
+                    st.view = match view {
+                        "base-kanban" => 1,
+                        "base-cards" => 2,
+                        _ => 0,
+                    };
                 }
             }
             "base-map" | "base-list" => {
@@ -914,7 +1091,10 @@ impl App {
             // a script that still runs while a note is shown: named above the status bar
             "script-running" => {
                 let _ = fs::create_dir_all(d.join("Scripts"));
-                let _ = fs::write(d.join("Scripts/Slow report.py"), "import time\nprint(\"# Working\")\ntime.sleep(9)\n");
+                let _ = fs::write(
+                    d.join("Scripts/Slow report.py"),
+                    "import time\nprint(\"# Working\")\ntime.sleep(9)\n",
+                );
                 self.rescan();
                 self.run_cmd(Command::RunScript(Some("Scripts/Slow report.py".into())));
                 self.open(PathBuf::from("Projects/Website relaunch.md"), false);
@@ -922,7 +1102,8 @@ impl App {
             "settings" => self.settings = true,
             "palette" => self.palette = Some((PKind::Commands, String::new(), 6)),
             "vaults" => {
-                self.core.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
+                self.core.vaults =
+                    vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
                 self.manage = true;
             }
             // (the preferences of a vault that is not open, with a remote nobody is asked for)
@@ -933,7 +1114,8 @@ impl App {
                 self.shot_vault_prefs(other, "github.com");
             }
             "switcher" => {
-                self.core.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
+                self.core.vaults =
+                    vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
                 self.show_switcher = true;
             }
             "complete" => {
@@ -943,7 +1125,10 @@ impl App {
             }
             "bookmarks" => {
                 let vk = self.core.vault.key();
-                self.core.ws.bookmarks = vec![(vk.clone(), "Projects/Website relaunch.md".into()), (vk, "Ideas.md".into())];
+                self.core.ws.bookmarks = vec![
+                    (vk.clone(), "Projects/Website relaunch.md".into()),
+                    (vk, "Ideas.md".into()),
+                ];
                 self.left_view = LeftView::Bookmarks;
             }
             "edithead" => {
@@ -983,10 +1168,17 @@ impl App {
             "newtab" => self.run_cmd(Command::NewTab),
             // git: the vault is made a repository over the next frames (`App::shot_git`)
             // (and, for what waits on the remote, given a remote of the run's own that is ahead)
-            "git" | "git-diff" | "git-diff-split" | "git-history" | "git-incoming" | "git-incoming-diff" | "git-notice" => self.shot_git = Some((view.to_string(), 0, None)),
+            "git" | "git-diff" | "git-diff-split" | "git-history" | "git-incoming"
+            | "git-incoming-diff" | "git-notice" => {
+                self.shot_git = Some((view.to_string(), 0, None))
+            }
             // (the sign-ins a remote would have asked for: no remote is spoken to for a picture)
             "settings-git" => {
-                self.core.stored.git_signins = [("github.com".to_string(), false), ("git.example.org".to_string(), true)].into();
+                self.core.stored.git_signins = [
+                    ("github.com".to_string(), false),
+                    ("git.example.org".to_string(), true),
+                ]
+                .into();
                 (self.settings, self.settings_page) = (true, GIT_PAGE);
             }
             _ => {}
@@ -1069,12 +1261,33 @@ impl App {
     /// The entries of that menu: what `menu_command` is given for one (the path as it is on
     /// disk, `path_text`), and the name it is shown with.
     fn recent_items(&self) -> Vec<(String, String)> {
-        self.core.ws.recent.iter().filter(|p| p.exists()).map(|p| (format!("recent:{}", path_text(p)), p.file_stem().unwrap_or_default().to_string_lossy().into_owned())).collect()
+        self.core
+            .ws
+            .recent
+            .iter()
+            .filter(|p| p.exists())
+            .map(|p| {
+                (
+                    format!("recent:{}", path_text(p)),
+                    p.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            })
+            .collect()
     }
 
     /// The pane or window that is drawn now, or, between frames, the one commands go to.
     fn view_key(&self, ctx: &egui::Context) -> (usize, egui::ViewportId) {
-        (if self.in_panes || self.pane_key == panes::POPOUT_PANE { self.pane_key } else { self.focus }, ctx.viewport_id())
+        (
+            if self.in_panes || self.pane_key == panes::POPOUT_PANE {
+                self.pane_key
+            } else {
+                self.focus
+            },
+            ctx.viewport_id(),
+        )
     }
 
     /// Where egui keeps the undo history and the selection of an editor (`kind`: "src" or
@@ -1104,11 +1317,22 @@ impl App {
         let id = |kind: &str| Id::unique((kind, doc, self.view_key(ctx)));
         let text = &self.core.vault.note(&rel)?.text;
         let byte = md::live::byte_at;
-        let range = |id: Id| egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)));
+        let range = |id: Id| {
+            egui::TextEdit::load_state(ctx, id)
+                .and_then(|s| s.cursor.char_range())
+                .map(|r| {
+                    (
+                        r.primary.index.0.min(r.secondary.index.0),
+                        r.primary.index.0.max(r.secondary.index.0),
+                    )
+                })
+        };
         let sel = match (&self.live_edit, self.mode()) {
             // the block that is edited is this view's: the editor another pane or window had
             // open earlier holds a selection of another block
-            (Some((r, s, c)), Mode::Live) if *r == rel && self.live_view == self.view_key(ctx) => range(id("live")).map(|(a, b)| Edit::new(*s, *c).bytes(text, &self.edit_buf, a, b)),
+            (Some((r, s, c)), Mode::Live) if *r == rel && self.live_view == self.view_key(ctx) => {
+                range(id("live")).map(|(a, b)| Edit::new(*s, *c).bytes(text, &self.edit_buf, a, b))
+            }
             (_, Mode::Source) => range(id("src")).map(|(a, b)| (byte(text, a), byte(text, b))),
             _ => None,
         };
@@ -1135,13 +1359,20 @@ impl App {
 
     /// An edit of a note, typed here (`Command::SetText`).
     fn set_text(&mut self, rel: &Path, text: String) {
-        self.run_cmd(Command::SetText { rel: rel.to_path_buf(), text });
+        self.run_cmd(Command::SetText {
+            rel: rel.to_path_buf(),
+            text,
+        });
     }
 
     /// Insert text after the block being edited, or at the end of the note.
     fn insert_text(&mut self, rel: &Path, ins: &str) {
         let at = self.insert_at(rel);
-        self.run_cmd(Command::InsertText { rel: rel.to_path_buf(), at, text: ins.to_string() });
+        self.run_cmd(Command::InsertText {
+            rel: rel.to_path_buf(),
+            at,
+            text: ins.to_string(),
+        });
     }
 
     /// Where text goes into the note at `rel`: after the block being edited, else at the end.
@@ -1155,7 +1386,10 @@ impl App {
     /// Rename a file or folder (`Command::Rename`).
     #[cfg(test)]
     fn rename(&mut self, rel: PathBuf, new_name: String) {
-        self.run_cmd(Command::Rename { rel, name: new_name });
+        self.run_cmd(Command::Rename {
+            rel,
+            name: new_name,
+        });
     }
 
     /// Move a file into the vault's own `.trash` folder (recoverable).
@@ -1189,7 +1423,14 @@ impl App {
             Act::NewTab => self.command(Command::NewTab, ctx),
             Act::Rename(p, n) => self.command(Command::Rename { rel: p, name: n }, ctx),
             Act::StartRename(rel) => {
-                let name = if self.core.vault.folders.contains(&rel) { rel.file_name() } else { rel.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
+                let name = if self.core.vault.folders.contains(&rel) {
+                    rel.file_name()
+                } else {
+                    rel.file_stem()
+                }
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
                 self.renaming = Some((rel, name));
                 self.left = true;
                 self.left_view = LeftView::Files;
@@ -1208,13 +1449,23 @@ impl App {
             Act::MoveTab(from, to) => self.command(Command::MoveTab { from, to }, ctx),
             Act::AppendLine => {
                 if let Tab::Note(rel) = self.tab() {
-                    let added = Edit::append(&self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default());
+                    let added = Edit::append(
+                        &self
+                            .core
+                            .vault
+                            .note(&rel)
+                            .map(|n| n.text.clone())
+                            .unwrap_or_default(),
+                    );
                     self.set_text(&rel, added.text);
                     self.apply(Act::StartEdit(rel, added.edit.start, added.edit.count), ctx);
                 }
             }
             Act::AskDelete(p) => self.confirm_delete = Some(p),
-            Act::ToggleBookmark(p) => self.command(Command::ToggleBookmark(Some(p).filter(|p| !p.as_os_str().is_empty())), ctx),
+            Act::ToggleBookmark(p) => self.command(
+                Command::ToggleBookmark(Some(p).filter(|p| !p.as_os_str().is_empty())),
+                ctx,
+            ),
             Act::ToggleTask(rel, line) => self.command(Command::ToggleTask { rel, line }, ctx),
             Act::Search(q) => {
                 self.left = true;
@@ -1224,7 +1475,13 @@ impl App {
                 }
                 self.focus_search = true;
             }
-            Act::Graph => self.command(Command::Show { tab: Tab::Graph, new_tab: true }, ctx),
+            Act::Graph => self.command(
+                Command::Show {
+                    tab: Tab::Graph,
+                    new_tab: true,
+                },
+                ctx,
+            ),
             Act::Daily => self.command(Command::Daily, ctx),
             Act::Palette(k) => {
                 if k == PKind::Templates && !matches!(self.tab(), Tab::Note(_)) {
@@ -1232,14 +1489,26 @@ impl App {
                 }
                 self.palette = Some((k, String::new(), 0));
             }
-            Act::InsertTemplate(t) => self.command(Command::InsertTemplate { template: t, at: None }, ctx),
+            Act::InsertTemplate(t) => self.command(
+                Command::InsertTemplate {
+                    template: t,
+                    at: None,
+                },
+                ctx,
+            ),
             Act::CanvasAddNote(note) => {
                 if let Tab::Canvas(c) = self.tab() {
                     if self.core.vault.unreadable().contains(&c) {
                         return; // not shown, and never written
                     }
                     if let Some(view) = self.canvases.get_mut(&c) {
-                        view.apply(canvas::Op::Add { card: canvas::Card::File { file: rel_str(&note), subpath: String::new() }, center: self.canvas_pos.into() });
+                        view.apply(canvas::Op::Add {
+                            card: canvas::Card::File {
+                                file: rel_str(&note),
+                                subpath: String::new(),
+                            },
+                            center: self.canvas_pos.into(),
+                        });
                     }
                 }
             }
@@ -1248,7 +1517,9 @@ impl App {
             Act::SetMode(m) => self.command(Command::SetMode(m), ctx),
             Act::ToggleLeft => self.left = !self.left,
             Act::ToggleRight => self.right = !self.right,
-            Act::CloseTab(i) => self.command(Command::CloseTab(Some(i).filter(|i| *i != usize::MAX)), ctx),
+            Act::CloseTab(i) => {
+                self.command(Command::CloseTab(Some(i).filter(|i| *i != usize::MAX)), ctx)
+            }
             Act::Settings => self.settings = true,
             Act::AgentSettings => (self.settings, self.settings_page) = (true, AGENT_PAGE),
             Act::ToggleAgent => self.toggle_agent(),
@@ -1257,7 +1528,10 @@ impl App {
                 apply_theme(ctx, self.dark);
             }
             Act::OpenVault => {
-                if let Some(d) = rfd::FileDialog::new().set_title("Choose a folder for the vault").pick_folder() {
+                if let Some(d) = rfd::FileDialog::new()
+                    .set_title("Choose a folder for the vault")
+                    .pick_folder()
+                {
                     self.switch_vault(d);
                 }
             }
@@ -1269,7 +1543,10 @@ impl App {
             Act::ForgetVault(d) => self.command(Command::ForgetVault(d), ctx),
             Act::VaultPrefs(vault) => self.ask_vault_prefs(vault),
             Act::CreateVault => self.create_vault(),
-            Act::NewBase(folder) => self.command(Command::NewBase(Some(folder).filter(|f| f.as_os_str() != "\u{1}here")), ctx),
+            Act::NewBase(folder) => self.command(
+                Command::NewBase(Some(folder).filter(|f| f.as_os_str() != "\u{1}here")),
+                ctx,
+            ),
             Act::InsertBase => self.command(Command::InsertBase { at: None }, ctx),
             Act::AddProperty => {
                 if let Tab::Note(rel) = self.tab() {
@@ -1298,7 +1575,12 @@ impl App {
             }
             Act::FoldAll(on) => {
                 if let Some(rel) = self.current() {
-                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self
+                        .core
+                        .vault
+                        .note(&rel)
+                        .map(|n| n.text.clone())
+                        .unwrap_or_default();
                     let lines: Vec<&str> = text.split('\n').collect();
                     let all: Vec<usize> = if on { md::foldable(&lines) } else { vec![] };
                     self.folds.insert(rel, all);
@@ -1323,7 +1605,13 @@ impl App {
             Act::Extract => self.extract_selection(ctx),
             Act::SaveWorkspace(n) => self.save_workspace(&n),
             Act::LoadWorkspace(n) => self.load_workspace(&n),
-            Act::Move(from, to) => self.command(Command::Move { from, to_folder: to }, ctx),
+            Act::Move(from, to) => self.command(
+                Command::Move {
+                    from,
+                    to_folder: to,
+                },
+                ctx,
+            ),
             Act::CopyUri => {
                 if let Some(c) = self.current() {
                     ctx.copy_text(self.uri_for(&c));
@@ -1365,8 +1653,22 @@ impl App {
             // (never given up without the question. Where no merge is known of, that is
             // said, and git is asked nothing: one that another program began since the
             // repository was read is not given up unseen)
-            Act::GitAbortAsk if self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => self.git_ui.abort = true,
-            Act::GitAbortAsk => self.error = Some((crate::i18n::tr("No merge is in progress.").to_string(), None)),
+            Act::GitAbortAsk
+                if self
+                    .core
+                    .git
+                    .as_ref()
+                    .and_then(|git| git.state().repo())
+                    .is_some_and(|repo| repo.merging) =>
+            {
+                self.git_ui.abort = true
+            }
+            Act::GitAbortAsk => {
+                self.error = Some((
+                    crate::i18n::tr("No merge is in progress.").to_string(),
+                    None,
+                ))
+            }
             Act::GitSignInAsk => self.ask_sign_in(),
             Act::GitCloneAsk => self.git_ui.ask_clone(),
             Act::Reveal(rel) => {
@@ -1379,14 +1681,25 @@ impl App {
             }
             Act::FoldStep(more) => {
                 if let Some(rel) = self.current() {
-                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self
+                        .core
+                        .vault
+                        .note(&rel)
+                        .map(|n| n.text.clone())
+                        .unwrap_or_default();
                     let lines: Vec<&str> = text.split('\n').collect();
                     md::fold_step(&lines, self.folds.entry(rel).or_default(), more);
                 }
             }
             Act::PopOut => self.pop_out(),
             Act::ToggleStacked => self.stacked = !self.stacked,
-            Act::OpenWeb(u) => self.command(Command::Show { tab: Tab::Web(self.web_address(&u)), new_tab: true }, ctx),
+            Act::OpenWeb(u) => self.command(
+                Command::Show {
+                    tab: Tab::Web(self.web_address(&u)),
+                    new_tab: true,
+                },
+                ctx,
+            ),
             Act::Recovery => {
                 self.settings = true;
                 self.settings_page = 6;
@@ -1442,7 +1755,11 @@ impl App {
             }
             Command::NewFolder(parent) => {
                 if let Some(rel) = self.core_call(|core, d| core.new_folder(&parent, d), None) {
-                    let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let name = rel
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     self.renaming = Some((rel, name));
                 }
             }
@@ -1485,7 +1802,13 @@ impl App {
 
     /// The note shown as source is shown in Live Preview (to show a line or a property of it).
     fn live_if_source(&mut self) {
-        if self.core.ws.tabs.get(self.core.ws.active).is_some_and(|t| t.mode == Mode::Source) {
+        if self
+            .core
+            .ws
+            .tabs
+            .get(self.core.ws.active)
+            .is_some_and(|t| t.mode == Mode::Source)
+        {
             self.run_cmd(Command::SetMode(Mode::Live));
         }
     }
@@ -1495,7 +1818,11 @@ impl App {
 
 fn apply_theme(ctx: &egui::Context, dark: bool) {
     let p = pal(dark);
-    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let mut v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     v.panel_fill = p.side;
     v.window_fill = p.side;
     v.extreme_bg_color = p.bg;
@@ -1513,7 +1840,11 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.widgets.hovered.weak_bg_fill = p.hover;
     v.widgets.hovered.bg_stroke = Stroke::NONE;
     v.widgets.active.weak_bg_fill = p.hover;
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+    ] {
         w.corner_radius = CornerRadius::same(5);
     }
     ctx.set_visuals(v);
@@ -1532,12 +1863,25 @@ fn install_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
     ]) {
-        defs.font_data.insert("sys".into(), Arc::new(egui::FontData::from_owned(b)));
-        defs.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "sys".into());
+        defs.font_data
+            .insert("sys".into(), Arc::new(egui::FontData::from_owned(b)));
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "sys".into());
     }
-    if let Some(b) = read(&["/System/Library/Fonts/SFNSMono.ttf", "C:\\Windows\\Fonts\\consola.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf"]) {
-        defs.font_data.insert("sysmono".into(), Arc::new(egui::FontData::from_owned(b)));
-        defs.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "sysmono".into());
+    if let Some(b) = read(&[
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "C:\\Windows\\Fonts\\consola.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    ]) {
+        defs.font_data
+            .insert("sysmono".into(), Arc::new(egui::FontData::from_owned(b)));
+        defs.families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "sysmono".into());
     }
     ctx.set_fonts(defs);
     ctx.global_style_mut(|s| {
@@ -1555,7 +1899,8 @@ fn install_fonts(ctx: &egui::Context) {
 
 /// Text that is clicked (an entry of a sidebar list): the pointer shows that over it.
 fn link_label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
-    ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
+    ui.add(egui::Label::new(text).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn icon_btn(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> bool {
@@ -1568,7 +1913,11 @@ fn icon_resp(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> egu
     if resp.hovered() || on {
         ui.painter().rect_filled(r, 5.0, p.hover);
     }
-    let c = if on || resp.hovered() { p.text } else { p.muted };
+    let c = if on || resp.hovered() {
+        p.text
+    } else {
+        p.muted
+    };
     icons::draw(ui.painter(), r, icon, c);
     resp.on_hover_text(tip)
 }
@@ -1594,12 +1943,25 @@ struct TreeRow<'a> {
 }
 
 fn tree_row(ui: &mut egui::Ui, row: &TreeRow, p: &Pal) -> egui::Response {
-    let TreeRow { depth, label, badge, folder, selected, git } = *row;
+    let TreeRow {
+        depth,
+        label,
+        badge,
+        folder,
+        selected,
+        git,
+    } = *row;
     let w = ui.available_width();
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 27.0), Sense::click_and_drag());
     let painter = ui.painter();
     if resp.dnd_hover_payload::<PathBuf>().is_some() && folder.is_some() {
-        painter.rect(r, 6.0, p.accent.gamma_multiply(0.15), Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
+        painter.rect(
+            r,
+            6.0,
+            p.accent.gamma_multiply(0.15),
+            Stroke::new(1.0, p.accent),
+            egui::StrokeKind::Inside,
+        );
     } else if selected {
         painter.rect_filled(r, 6.0, p.hover);
     } else if resp.hovered() {
@@ -1611,18 +1973,40 @@ fn tree_row(ui: &mut egui::Ui, row: &TreeRow, p: &Pal) -> egui::Response {
     }
     let x0 = r.left() + 18.0 * depth as f32 + 12.0;
     if let Some(open) = folder {
-        icons::draw(painter, Rect::from_center_size(Pos2::new(x0 + 4.0, r.center().y), Vec2::splat(16.0)), if open { "chev-down" } else { "chev-right" }, p.faint);
+        icons::draw(
+            painter,
+            Rect::from_center_size(Pos2::new(x0 + 4.0, r.center().y), Vec2::splat(16.0)),
+            if open { "chev-down" } else { "chev-right" },
+            p.faint,
+        );
     }
     let tx = x0 + 18.0;
     // (the row that is selected is told by what is behind its name: that stays as it is)
-    let color = git.unwrap_or(if selected { p.text } else { p.text.gamma_multiply(0.88) });
+    let color = git.unwrap_or(if selected {
+        p.text
+    } else {
+        p.text.gamma_multiply(0.88)
+    });
     let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(14.5), color);
     let gw = galley.size().x;
-    painter.with_clip_rect(r).galley(Pos2::new(tx, r.center().y - galley.size().y / 2.0), galley, color);
+    painter.with_clip_rect(r).galley(
+        Pos2::new(tx, r.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
     if !badge.is_empty() {
-        let br = Rect::from_min_size(Pos2::new(tx + gw + 6.0, r.center().y - 8.0), Vec2::new(badge.len() as f32 * 6.5 + 8.0, 16.0));
+        let br = Rect::from_min_size(
+            Pos2::new(tx + gw + 6.0, r.center().y - 8.0),
+            Vec2::new(badge.len() as f32 * 6.5 + 8.0, 16.0),
+        );
         painter.rect_filled(br, 3.0, p.border);
-        painter.text(br.center(), Align2::CENTER_CENTER, badge, FontId::proportional(10.0), p.muted);
+        painter.text(
+            br.center(),
+            Align2::CENTER_CENTER,
+            badge,
+            FontId::proportional(10.0),
+            p.muted,
+        );
     }
     resp
 }
@@ -1630,23 +2014,46 @@ fn tree_row(ui: &mut egui::Ui, row: &TreeRow, p: &Pal) -> egui::Response {
 // ---------- app UI parts ----------
 
 impl App {
-    fn file_tree(&self, ui: &mut egui::Ui, folder: &Path, depth: usize, acts: &mut Vec<Act>, p: &Pal) {
+    fn file_tree(
+        &self,
+        ui: &mut egui::Ui,
+        folder: &Path,
+        depth: usize,
+        acts: &mut Vec<Act>,
+        p: &Pal,
+    ) {
         let cur = self.current();
         let tree = self.core.vault.tree();
         let Some(held) = tree.get(folder) else { return };
         // (none where the vault is in no repository: every name as it always was)
         for f in &held.folders {
-            let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = f
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             if let Some((rel, buf)) = &self.renaming
-                && rel == f {
-                    rename_field(ui, depth, rel, buf, acts);
-                    continue;
-                }
+                && rel == f
+            {
+                rename_field(ui, depth, rel, buf, acts);
+                continue;
+            }
             let open = !self.core.ws.collapsed.contains(f);
             // a folder with changes below it, open or not: as a changed file (or one that
             // clashes, or is incoming, by what is below it: `Repo::mark_within`)
             let git = self.core.git_mark_within(f).map(|mark| p.mark(mark));
-            let r = tree_row(ui, &TreeRow { depth, label: &name, badge: "", folder: Some(open), selected: false, git }, p);
+            let r = tree_row(
+                ui,
+                &TreeRow {
+                    depth,
+                    label: &name,
+                    badge: "",
+                    folder: Some(open),
+                    selected: false,
+                    git,
+                },
+                p,
+            );
             if self.reveal.as_ref() == Some(f) {
                 r.scroll_to_me(Some(Align::Center));
             }
@@ -1685,26 +2092,39 @@ impl App {
         // to be scrolled to: then all of them are laid out.)
         const ROW: f32 = 27.0;
         let here = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| p.parent() == Some(folder));
-        let (first, last) = if here(&self.reveal) || here(&self.renaming.as_ref().map(|(r, _)| r.clone())) {
-            (0, held.items.len())
-        } else {
-            let (top, sight) = (ui.cursor().top(), ui.clip_rect());
-            let row = |y: f32| (((y - top) / ROW).max(0.0) as usize).min(held.items.len());
-            (row(sight.top()), row(sight.bottom() + ROW))
-        };
+        let (first, last) =
+            if here(&self.reveal) || here(&self.renaming.as_ref().map(|(r, _)| r.clone())) {
+                (0, held.items.len())
+            } else {
+                let (top, sight) = (ui.cursor().top(), ui.clip_rect());
+                let row = |y: f32| (((y - top) / ROW).max(0.0) as usize).min(held.items.len());
+                (row(sight.top()), row(sight.bottom() + ROW))
+            };
         if first > 0 {
             ui.allocate_space(Vec2::new(ui.available_width(), first as f32 * ROW));
         }
         let below = (held.items.len() - last.max(first)) as f32 * ROW;
         for (name, rel, badge) in &held.items[first..last.max(first)] {
             if let Some((r, buf)) = &self.renaming
-                && r == rel {
-                    rename_field(ui, depth, r, buf, acts);
-                    continue;
-                }
+                && r == rel
+            {
+                rename_field(ui, depth, r, buf, acts);
+                continue;
+            }
             let sel = cur.as_ref() == Some(rel);
             let git = self.core.git_mark(rel).map(|mark| p.mark(mark));
-            let r = tree_row(ui, &TreeRow { depth, label: name, badge, folder: None, selected: sel, git }, p);
+            let r = tree_row(
+                ui,
+                &TreeRow {
+                    depth,
+                    label: name,
+                    badge,
+                    folder: None,
+                    selected: sel,
+                    git,
+                },
+                p,
+            );
             if self.reveal.as_ref() == Some(rel) {
                 r.scroll_to_me(Some(Align::Center));
             }
@@ -1722,7 +2142,9 @@ impl App {
                     ui.close();
                 }
                 // (a script is run by the app alone, never by the system's Python)
-                if !notes_core::script::is_script(rel) && ui.button(crate::i18n::tr("Open in default app")).clicked() {
+                if !notes_core::script::is_script(rel)
+                    && ui.button(crate::i18n::tr("Open in default app")).clicked()
+                {
                     acts.push(Act::OpenDefault(rel.clone()));
                     ui.close();
                 }
@@ -1766,9 +2188,16 @@ impl App {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bg);
         // where each dot is on the screen, worked out once; only what is in sight is drawn
-        let at: Vec<Pos2> = g.pos.iter().map(|v| (center + Vec2::from(*v) * zoom).to_pos2()).collect();
+        let at: Vec<Pos2> = g
+            .pos
+            .iter()
+            .map(|v| (center + Vec2::from(*v) * zoom).to_pos2())
+            .collect();
         let sight = rect.expand(60.0);
-        let hover = resp.hover_pos().and_then(|m| at.iter().position(|pt| (*pt - m).length() < 8.0 * zoom.max(0.7)));
+        let hover = resp.hover_pos().and_then(|m| {
+            at.iter()
+                .position(|pt| (*pt - m).length() < 8.0 * zoom.max(0.7))
+        });
         // the dots linked with the one under the pointer: marked in one pass over the links
         let mut near = vec![hover.is_none(); at.len()];
         if let Some(h) = hover {
@@ -1787,7 +2216,12 @@ impl App {
                 continue;
             }
             let hl = hover.is_some_and(|h| h == a as usize || h == b as usize);
-            let c = if hl { p.accent } else { p.muted.gamma_multiply(if hover.is_some() { 0.15 } else { 0.4 }) };
+            let c = if hl {
+                p.accent
+            } else {
+                p.muted
+                    .gamma_multiply(if hover.is_some() { 0.15 } else { 0.4 })
+            };
             painter.line_segment([from, to], Stroke::new(1.0, c));
         }
         for (i, note) in self.core.vault.notes().iter().enumerate() {
@@ -1797,10 +2231,20 @@ impl App {
             }
             let r = g.radius(i) * zoom.sqrt();
             let fade = if near[i] { 1.0 } else { 0.25 };
-            let c = if hover == Some(i) || cur == Some(i) { p.accent } else { p.muted };
+            let c = if hover == Some(i) || cur == Some(i) {
+                p.accent
+            } else {
+                p.muted
+            };
             painter.circle_filled(pt, r, c.gamma_multiply(fade));
             if zoom > 0.6 || hover == Some(i) {
-                painter.text(pt + Vec2::new(0.0, r + 3.0), Align2::CENTER_TOP, &note.name, FontId::proportional(12.0), p.text.gamma_multiply(fade * 0.85));
+                painter.text(
+                    pt + Vec2::new(0.0, r + 3.0),
+                    Align2::CENTER_TOP,
+                    &note.name,
+                    FontId::proportional(12.0),
+                    p.text.gamma_multiply(fade * 0.85),
+                );
             }
         }
         if let Some(h) = hover {
@@ -1812,15 +2256,37 @@ impl App {
     }
 
     /// Note body in Live Preview: rendered blocks; the clicked block turns into raw Markdown.
-    fn live_preview(&mut self, ui: &mut egui::Ui, rel: &Path, rx: &Rx, acts: &mut Vec<Act>, clicks: &mut Vec<Click>, scroll_to: Option<usize>) {
-        let text = self.core.vault.note(rel).map(|n| n.text.clone()).unwrap_or_default();
+    fn live_preview(
+        &mut self,
+        ui: &mut egui::Ui,
+        rel: &Path,
+        rx: &Rx,
+        acts: &mut Vec<Act>,
+        clicks: &mut Vec<Click>,
+        scroll_to: Option<usize>,
+    ) {
+        let text = self
+            .core
+            .vault
+            .note(rel)
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
         let lines: Vec<&str> = text.split('\n').collect();
         let folded = self.folds.get(rel).cloned().unwrap_or_default();
-        let rx = &Rx { lines: &lines, folded: &folded, scroll_line: scroll_to, ..*rx };
+        let rx = &Rx {
+            lines: &lines,
+            folded: &folded,
+            scroll_line: scroll_to,
+            ..*rx
+        };
         let hidden = |s: usize| folded.iter().any(|&f| s > f && s < md::fold_end(&lines, f));
         // the block is edited in the pane or window that opened it only
         let here = self.live_view == self.view_key(ui.ctx());
-        let editing = self.live_edit.as_ref().filter(|(r, _, _)| r == rel && here).map(|(_, s, c)| Edit::new(*s, *c));
+        let editing = self
+            .live_edit
+            .as_ref()
+            .filter(|(r, _, _)| r == rel && here)
+            .map(|(_, s, c)| Edit::new(*s, *c));
         let mut buf = std::mem::take(&mut self.edit_buf);
         let mut changed = false;
         let mut placed = false;
@@ -1837,14 +2303,30 @@ impl App {
         // rendered text is not selectable here: dragging over a block opens it and selects in the editor
         ui.style_mut().interaction.selectable_labels = false;
         let drag_from = ui
-            .input(|i| if i.pointer.primary_down() && i.pointer.is_decidedly_dragging() { i.pointer.press_origin() } else { None })
-            .filter(|o| !focus && ui.ctx().dragged_id() != Some(live_id) && ui.ctx().layer_id_at(*o) == Some(ui.layer_id()) && ui.clip_rect().contains(*o));
+            .input(|i| {
+                if i.pointer.primary_down() && i.pointer.is_decidedly_dragging() {
+                    i.pointer.press_origin()
+                } else {
+                    None
+                }
+            })
+            .filter(|o| {
+                !focus
+                    && ui.ctx().dragged_id() != Some(live_id)
+                    && ui.ctx().layer_id_at(*o) == Some(ui.layer_id())
+                    && ui.clip_rect().contains(*o)
+            });
         // the selection runs on into the neighbouring blocks: the editor grows over them,
         // so the selected text is always one continuous piece of Markdown
         use egui::text::{CCursor, CCursorRange};
         let chars = |n: usize| CCursorRange::two(CCursor::new(0), CCursor::new(n));
-        let cursor = egui::TextEdit::load_state(ui.ctx(), live_id).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.0);
-        let drag_y = ui.input(|i| i.pointer.latest_pos()).filter(|_| ui.ctx().dragged_id() == Some(live_id)).map(|p| p.y);
+        let cursor = egui::TextEdit::load_state(ui.ctx(), live_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| r.primary.index.0);
+        let drag_y = ui
+            .input(|i| i.pointer.latest_pos())
+            .filter(|_| ui.ctx().dragged_id() == Some(live_id))
+            .map(|p| p.y);
         let (mut grow_up, mut grow_down, mut grow_all) = (false, false, false);
         if let Some(c) = cursor.filter(|_| ui.memory(|m| m.has_focus(live_id))) {
             let at = md::live::edge(&buf, c);
@@ -1861,8 +2343,14 @@ impl App {
         // Page Up / Down left the editor: the block at that position opens
         let page_to = ac.page_to.take();
         let mut page_blk = None;
-        let mut editor = |ui: &mut egui::Ui, buf: &mut String, acts: &mut Vec<Act>, s: usize, ac: &mut complete::Ac| {
-            let (r, ch) = complete::editor(ui, live_id, buf, 1, size, p, &names, ac, focus, edit_click, &mut op);
+        let mut editor = |ui: &mut egui::Ui,
+                          buf: &mut String,
+                          acts: &mut Vec<Act>,
+                          s: usize,
+                          ac: &mut complete::Ac| {
+            let (r, ch) = complete::editor(
+                ui, live_id, buf, 1, size, p, &names, ac, focus, edit_click, &mut op,
+            );
             // opened by a drag: the editor takes the drag over, so it goes on selecting
             if focus && ui.input(|i| i.pointer.primary_down()) {
                 ui.ctx().set_dragged_id(live_id);
@@ -1878,7 +2366,11 @@ impl App {
         let blocks = md::blocks(&lines);
         // cursor keys leave the editor at its edges: the neighbouring line opens for editing
         // (as in Obsidian, where the whole note is one text the cursor walks through)
-        if let (Some(ed), Some(c), false) = (editing, cursor.filter(|_| ui.memory(|m| m.has_focus(live_id))), ac.active) {
+        if let (Some(ed), Some(c), false) = (
+            editing,
+            cursor.filter(|_| ui.memory(|m| m.has_focus(live_id))),
+            ac.active,
+        ) {
             use md::live::To;
             let (inf, edge) = (f32::INFINITY, md::live::edge(&buf, c));
             let nav = ui.input(|i| {
@@ -1906,7 +2398,10 @@ impl App {
                 self.edit_click = Some(complete::At::Pos(at));
             }
         }
-        let shown: Vec<(usize, usize)> = blocks.into_iter().filter(|(s, _)| *s >= body_start && !hidden(*s)).collect();
+        let shown: Vec<(usize, usize)> = blocks
+            .into_iter()
+            .filter(|(s, _)| *s >= body_start && !hidden(*s))
+            .collect();
         let starts = md::live::line_starts(&lines);
         for &(s, e) in &shown {
             if let Some(ed) = editing {
@@ -1931,13 +2426,18 @@ impl App {
             // what is drawn where is noted while a block may open: the cursor goes to the
             // Markdown of the text that was clicked, not to what the editor has at that place
             md::record_hits(click || right || drag_from.is_some());
-            let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks)).response;
+            let r = ui
+                .scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks))
+                .response;
             let hits = md::record_hits(false);
             let block = &text[md::live::span(&starts, (s, e))];
-            let at = |o: Pos2| md::hit_at(&hits, o, block).map_or(complete::At::Pos(o), complete::At::Char);
+            let at = |o: Pos2| {
+                md::hit_at(&hits, o, block).map_or(complete::At::Pos(o), complete::At::Char)
+            };
             if let (Some(g), Some(ed)) = (&mut grow, editing) {
                 if let Some(pg) = page_to
-                    && ((e <= ed.start && page_blk.is_none() && pg.y <= r.rect.bottom()) || (s >= ed.end() && pg.y >= r.rect.top()))
+                    && ((e <= ed.start && page_blk.is_none() && pg.y <= r.rect.bottom())
+                        || (s >= ed.end() && pg.y >= r.rect.top()))
                 {
                     page_blk = Some((s, e));
                 }
@@ -1950,30 +2450,48 @@ impl App {
                 }
             }
             // an embedded base is interactive: its source opens on double-click only
-            let is_base = lines[s].trim_start().starts_with("```base") || (lines[s].contains("![[") && lines[s].to_lowercase().contains(".base"));
-            let hit = if is_base { ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) } else { click };
+            let is_base = lines[s].trim_start().starts_with("```base")
+                || (lines[s].contains("![[") && lines[s].to_lowercase().contains(".base"));
+            let hit = if is_base {
+                ui.input(|i| {
+                    i.pointer
+                        .button_double_clicked(egui::PointerButton::Primary)
+                })
+            } else {
+                click
+            };
             if right && !is_base && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = ui.input(|i| i.pointer.interact_pos()).map(at);
                 complete::open_menu_next();
             }
-            if hit && clicks.len() == before && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
+            if hit
+                && clicks.len() == before
+                && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0)))
+            {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = ui.input(|i| i.pointer.interact_pos()).map(at);
             }
-            if let Some(o) = drag_from.filter(|o| !is_base && r.rect.expand2(Vec2::new(0.0, 3.0)).contains(*o)) {
+            if let Some(o) =
+                drag_from.filter(|o| !is_base && r.rect.expand2(Vec2::new(0.0, 3.0)).contains(*o))
+            {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = Some(at(o));
             }
             prev_end = e;
         }
         if let Some(ed) = editing
-            && !placed {
-                changed |= editor(ui, &mut buf, acts, ed.start, &mut ac);
-            }
+            && !placed
+        {
+            changed |= editor(ui, &mut buf, acts, ed.start, &mut ac);
+        }
         // click below the text: continue writing at the end of the note
         // (shorter when the backlinks follow the note)
-        let rest_h = if self.doc_backlinks { 60.0 } else { ui.available_height().max(160.0) };
+        let rest_h = if self.doc_backlinks {
+            60.0
+        } else {
+            ui.available_height().max(160.0)
+        };
         let rest = ui.allocate_response(Vec2::new(ui.available_width(), rest_h), Sense::click());
         if rest.clicked() {
             match Edit::below(&lines) {
@@ -1985,17 +2503,19 @@ impl App {
             acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
             self.edit_click = Some(complete::At::Pos(pg));
         }
-        if changed
-            && let Some(ed) = editing {
-                // delete line / cut line took the whole editor: its lines go, the next line opens
-                let typed = ed.typed(&lines, &buf, ac.gone);
-                self.set_text(rel, typed.text);
-                self.live_edit = Some((rel.to_path_buf(), typed.edit.start, typed.edit.count));
-                if let Some(next) = typed.next {
-                    acts.push(Act::StartEdit(rel.to_path_buf(), next.start, next.count));
-                    self.edit_click = Some(complete::At::Pos(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY)));
-                }
+        if changed && let Some(ed) = editing {
+            // delete line / cut line took the whole editor: its lines go, the next line opens
+            let typed = ed.typed(&lines, &buf, ac.gone);
+            self.set_text(rel, typed.text);
+            self.live_edit = Some((rel.to_path_buf(), typed.edit.start, typed.edit.count));
+            if let Some(next) = typed.next {
+                acts.push(Act::StartEdit(rel.to_path_buf(), next.start, next.count));
+                self.edit_click = Some(complete::At::Pos(Pos2::new(
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                )));
             }
+        }
         if let (Some((ds, de)), Some(ed), false) = (grow, editing, changed) {
             let (ks, ke) = ed.reach(&shown, grow_up, grow_down);
             let (mut ns, mut ne) = (ds.min(ks), de.max(ke));
@@ -2009,7 +2529,11 @@ impl App {
                 let range = if grow_all {
                     Some(chars(buf.chars().count()))
                 } else {
-                    st.cursor.char_range().map(|r| CCursorRange { primary: CCursor::new(r.primary.index.0 + shift), secondary: CCursor::new(r.secondary.index.0 + shift), ..r })
+                    st.cursor.char_range().map(|r| CCursorRange {
+                        primary: CCursor::new(r.primary.index.0 + shift),
+                        secondary: CCursor::new(r.secondary.index.0 + shift),
+                        ..r
+                    })
                 };
                 st.cursor.set_char_range(range);
                 // the undo history belongs to the old, shorter text
@@ -2024,7 +2548,17 @@ impl App {
     }
 
     fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
-        const PAGES: [&str; 9] = ["Editor", "Appearance", "Files & links", "Templates", "Vault", "Hotkeys", "File recovery", "AI agent", "Git"];
+        const PAGES: [&str; 9] = [
+            "Editor",
+            "Appearance",
+            "Files & links",
+            "Templates",
+            "Vault",
+            "Hotkeys",
+            "File recovery",
+            "AI agent",
+            "Git",
+        ];
         let m = egui::Modal::new(Id::unique("settings")).show(ctx, |ui| {
             // (as large as its fullest page needs, the agent's, and no larger than the window)
             let room = ctx.content_rect().size();
@@ -2255,19 +2789,33 @@ fn main() -> eframe::Result {
         }
     }
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--help" || a == "-h" || a == "--version" || a == "-V") {
+    if args
+        .iter()
+        .any(|a| a == "--help" || a == "-h" || a == "--version" || a == "-V")
+    {
         #[cfg(target_os = "windows")]
         notes_tui::attach_console();
         if args.iter().any(|a| a == "--version" || a == "-V") {
             println!("notes-vault {}", env!("CARGO_PKG_VERSION"));
         } else {
-            println!("{APP_TITLE}: Markdown notes in a folder (the vault).\n\nUsage: notes-vault [notesvault://…]\n       notes-vault --tui [VAULT_DIR]   the app in the terminal (as notes-vault-tui; --tui --help for more)\n       notes-vault --screenshot FILE.png [--view canvas|graph|reading|source]   the sample vault as a picture\n\n  -h, --help     print this help and exit\n  -V, --version  print the version and exit");
+            println!(
+                "{APP_TITLE}: Markdown notes in a folder (the vault).\n\nUsage: notes-vault [notesvault://…]\n       notes-vault --tui [VAULT_DIR]   the app in the terminal (as notes-vault-tui; --tui --help for more)\n       notes-vault --screenshot FILE.png [--view canvas|graph|reading|source]   the sample vault as a picture\n\n  -h, --help     print this help and exit\n  -V, --version  print the version and exit"
+            );
         }
         return Ok(());
     }
-    let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    let shot = args
+        .iter()
+        .position(|a| a == "--screenshot")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
     // optional for checks: --view canvas|graph|reading|source
-    let view = args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    let view = args
+        .iter()
+        .position(|a| a == "--view")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+        .unwrap_or_default();
     for a in args.iter().filter(|a| a.starts_with("notesvault:")) {
         sys::URLS.lock().unwrap().push(a.clone());
     }
@@ -2275,17 +2823,31 @@ fn main() -> eframe::Result {
         sys::install_url_handler();
     }
 
-    let size = if shot.is_some() { [1500.0, 943.0] } else { [1280.0, 820.0] };
+    let size = if shot.is_some() {
+        [1500.0, 943.0]
+    } else {
+        [1280.0, 820.0]
+    };
     // (as narrow as half of a small screen and less: 640 points on a laptop panel of 1280,
     // where the left sidebar closes; `view::narrow_window`)
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([480.0, 420.0]).with_title(APP_TITLE).with_drag_and_drop(true);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(size)
+        .with_min_inner_size([480.0, 420.0])
+        .with_title(APP_TITLE)
+        .with_drag_and_drop(true);
     // Inside the macOS app bundle the Dock shows the bundle's icon, which the system styles like
     // every other app (Liquid Glass). An empty icon keeps eframe from replacing it with a picture.
     // Elsewhere (cargo run, Windows, Linux) the window gets our icon instead of eframe's logo.
     // Windows icons fill their square, so the taskbar gets the picture without the Dock margin
     // (packaging/make_icon.py), the same one build.rs embeds in the executable.
-    const WINDOW_ICON: &[u8] = if cfg!(target_os = "windows") { include_bytes!("../packaging/AppIcon-windows.png") } else { include_bytes!("../packaging/AppIcon-512.png") };
-    let in_bundle = cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
+    const WINDOW_ICON: &[u8] = if cfg!(target_os = "windows") {
+        include_bytes!("../packaging/AppIcon-windows.png")
+    } else {
+        include_bytes!("../packaging/AppIcon-512.png")
+    };
+    let in_bundle = cfg!(target_os = "macos")
+        && std::env::current_exe()
+            .is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
     if in_bundle {
         viewport = viewport.with_icon(Arc::new(egui::IconData::default()));
     } else if let Ok(icon) = eframe::icon_data::from_png_bytes(WINDOW_ICON) {
@@ -2294,7 +2856,10 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     {
         // content under the title bar; the window buttons stay
-        viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+        viewport = viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false);
     }
     let mut options = eframe::NativeOptions::default();
     let quiet = shot.is_some();
@@ -2317,12 +2882,17 @@ fn main() -> eframe::Result {
         // while the mouse moves. DirectX 12 is the native path. WGPU_BACKEND still overrides.
         use eframe::{egui_wgpu::WgpuSetup, wgpu::Backends};
         if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-            setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
+            setup.instance_descriptor.backends =
+                Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
         }
     }
     if shot.is_some() {
         // (of the size asked for, whatever arranges the windows of this desktop)
-        viewport = viewport.with_active(false).with_resizable(false).with_min_inner_size(size).with_max_inner_size(size);
+        viewport = viewport
+            .with_active(false)
+            .with_resizable(false)
+            .with_min_inner_size(size)
+            .with_max_inner_size(size);
         #[cfg(target_os = "windows")]
         {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
@@ -2353,7 +2923,11 @@ fn main() -> eframe::Result {
             // the shared settings (`notes_core::settings`); eframe's storage keeps the window's own state
             // (with the language they name: the menu bar is built once, so it must be known first)
             // (a warning about damaged settings is shown in the window: a bundled app has no stderr)
-            let (store, stored, warning) = if shot.is_none() { notes_core::app::Core::load_store() } else { (None, settings::Settings::default(), None) };
+            let (store, stored, warning) = if shot.is_none() {
+                notes_core::app::Core::load_store()
+            } else {
+                (None, settings::Settings::default(), None)
+            };
             // (of the menu's checks, these are settings)
             let flag = |k: &str| {
                 shot.is_none()
@@ -2395,7 +2969,11 @@ fn main() -> eframe::Result {
                     app.error = Some((w, None));
                 }
             } else {
-                app.shot_scene(fixture.clone().expect("made before the window"), &view, &cc.egui_ctx);
+                app.shot_scene(
+                    fixture.clone().expect("made before the window"),
+                    &view,
+                    &cc.egui_ctx,
+                );
             }
             apply_theme(&cc.egui_ctx, app.dark);
             Ok(Box::new(app))
@@ -2415,7 +2993,10 @@ mod tests {
     /// not read as a file the app can write back.
     #[test]
     fn a_malformed_base_is_not_read_as_a_file() {
-        for text in ["views: soon\n", "views:\n  type: cards\n  filters: onlyMine\n"] {
+        for text in [
+            "views: soon\n",
+            "views:\n  type: cards\n  filters: onlyMine\n",
+        ] {
             assert!(!file_reads(std::path::Path::new("T.base"), text));
         }
     }
@@ -2437,11 +3018,15 @@ mod tests {
         fresh.open_vault(dir);
         fresh.restore_session(&(s + "\nlive\tgone.md"));
         assert_eq!(fresh.core.ws.tabs.len(), 3);
-        assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading);
+        assert!(
+            fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading
+        );
         // tabs before the active one are gone: it is still the active one
         fresh.restore_session("2\nlive\tgone.md\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph");
         assert_eq!(fresh.core.ws.tabs.len(), 3);
-        assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading);
+        assert!(
+            fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading
+        );
         // the active one itself is gone: the nearest one before it
         fresh.restore_session("1\nlive\ta.md\nlive\tgone.md\nreading\tsub/b.md");
         assert!(fresh.tab() == Tab::Note(PathBuf::from("a.md")));
@@ -2454,11 +3039,22 @@ mod tests {
     #[test]
     fn drag_selects_and_deletes() {
         let first = drag_delete("hello world\n\nsecond", egui::pos2(75.0, 12.0));
-        assert!(first.len() < "hello world\n\nsecond".len() - 1 && first.ends_with("\n\nsecond"), "{first:?}");
+        assert!(
+            first.len() < "hello world\n\nsecond".len() - 1 && first.ends_with("\n\nsecond"),
+            "{first:?}"
+        );
         // from the middle of one paragraph into the middle of a later one
         let text = "hello world\n\n- one\n- two\n\nlast paragraph here";
-        let ys: Vec<String> = (2..12).map(|k| drag_delete(text, egui::pos2(75.0, k as f32 * 12.0))).collect();
-        assert!(ys.iter().any(|t| !t.contains('\n') && t.starts_with("hel") && t.ends_with("here") && t.len() < 30), "{ys:?}");
+        let ys: Vec<String> = (2..12)
+            .map(|k| drag_delete(text, egui::pos2(75.0, k as f32 * 12.0)))
+            .collect();
+        assert!(
+            ys.iter().any(|t| !t.contains('\n')
+                && t.starts_with("hel")
+                && t.ends_with("here")
+                && t.len() < 30),
+            "{ys:?}"
+        );
     }
     /// Shift+Up grows the editor over the block above, Select All takes the whole note.
     #[test]
@@ -2472,9 +3068,18 @@ mod tests {
         app.open(rel.clone(), false);
         let ctx = egui::Context::default();
         app.apply(Act::StartEdit(rel.clone(), 2, 1), &ctx);
-        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
         for frame in 0..10 {
-            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            let mut input = egui::RawInput {
+                focused: true,
+                ..Default::default()
+            };
             match frame {
                 3 => {
                     input.events.push(key(Key::ArrowUp, Modifiers::SHIFT));
@@ -2502,10 +3107,19 @@ mod tests {
         app.open(rel.clone(), false);
         let ctx = egui::Context::default();
         app.apply(Act::StartEdit(rel.clone(), 2, 2), &ctx);
-        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
         let at = |app: &App| app.live_edit.as_ref().map(|(_, s, c)| (*s, *c));
         for frame in 0..52 {
-            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            let mut input = egui::RawInput {
+                focused: true,
+                ..Default::default()
+            };
             match frame {
                 // the cursor starts at the end of "second\nline": down leaves into the blank line, then "third"
                 3 => input.events.push(key(Key::ArrowDown, Modifiers::NONE)),
@@ -2533,14 +3147,19 @@ mod tests {
                 40 => input.events.push(key(Key::PageUp, Modifiers::NONE)),
                 44 => assert_eq!(at(&app), Some((0, 1))),
                 // delete that line: it is gone from the note and the next one is open
-                45 => input.events.push(key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT)),
+                45 => input
+                    .events
+                    .push(key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT)),
                 48 => assert_eq!(at(&app), Some((0, 1))),
                 49 => input.events.push(egui::Event::Text("+".into())),
                 _ => {}
             }
             crate::extras::review_tests::live_frame(&mut app, &ctx, &dir, &rel, input);
         }
-        assert_eq!(app.core.vault.note(&rel).unwrap().text, "+\nsecond\nline\n\nthird?");
+        assert_eq!(
+            app.core.vault.note(&rel).unwrap().text,
+            "+\nsecond\nline\n\nthird?"
+        );
     }
     #[cfg(test)]
     fn drag_delete(start: &str, to: egui::Pos2) -> String {
@@ -2554,16 +3173,35 @@ mod tests {
         let ctx = egui::Context::default();
         let from = egui::pos2(30.0, 12.0);
         for frame in 0..12 {
-            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            let mut input = egui::RawInput {
+                focused: true,
+                ..Default::default()
+            };
             let ev = &mut input.events;
             match frame {
                 2 => {
                     ev.push(egui::Event::PointerMoved(from));
-                    ev.push(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                    ev.push(egui::Event::PointerButton {
+                        pos: from,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    });
                 }
                 3..=7 => ev.push(egui::Event::PointerMoved(to)),
-                8 => ev.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }),
-                10 => ev.push(egui::Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }),
+                8 => ev.push(egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                }),
+                10 => ev.push(egui::Event::Key {
+                    key: Key::Backspace,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }),
                 _ => {}
             }
             crate::extras::review_tests::live_frame(&mut app, &ctx, &dir, &rel, input);

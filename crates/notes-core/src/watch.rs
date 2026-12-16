@@ -31,10 +31,17 @@ pub struct Watch {
 /// What the watcher thread does with one report of the system: the paths are queued; a
 /// report that names none, asks for a new look or is an error means the whole vault. Then
 /// the frontend is woken.
-fn report(res: notify::Result<notify::Event>, queue: &Mutex<Vec<PathBuf>>, rescan: &std::sync::atomic::AtomicBool, wake: &dyn Fn()) {
+fn report(
+    res: notify::Result<notify::Event>,
+    queue: &Mutex<Vec<PathBuf>>,
+    rescan: &std::sync::atomic::AtomicBool,
+    wake: &dyn Fn(),
+) {
     match res {
         Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) && !ev.need_rescan() => return,
-        Ok(ev) if !ev.need_rescan() && !ev.paths.is_empty() => queue.lock().unwrap().extend(ev.paths),
+        Ok(ev) if !ev.need_rescan() && !ev.paths.is_empty() => {
+            queue.lock().unwrap().extend(ev.paths)
+        }
         _ => rescan.store(true, std::sync::atomic::Ordering::SeqCst),
     }
     wake();
@@ -60,9 +67,18 @@ impl Watch {
         let queue: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let rescan: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let (q, r) = (queue.clone(), rescan.clone());
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| report(res, &q, &r, &wake))?;
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                report(res, &q, &r, &wake)
+            })?;
         watcher.watch(root, notify::RecursiveMode::Recursive)?;
-        Ok(Watch { _watcher: watcher, queue, pending: HashMap::new(), rescan, stirred: false })
+        Ok(Watch {
+            _watcher: watcher,
+            queue,
+            pending: HashMap::new(),
+            rescan,
+            stirred: false,
+        })
     }
 
     /// Take what was reported since the last look, for the vault in the folder `vault`
@@ -92,11 +108,19 @@ impl Watch {
             self.pending.clear();
             return Changes::All;
         }
-        let due: Vec<PathBuf> = self.pending.iter().filter(|(_, t)| t.elapsed() >= SETTLE).map(|(p, _)| p.clone()).collect();
+        let due: Vec<PathBuf> = self
+            .pending
+            .iter()
+            .filter(|(_, t)| t.elapsed() >= SETTLE)
+            .map(|(p, _)| p.clone())
+            .collect();
         for p in &due {
             self.pending.remove(p);
         }
-        Changes::Settled { due, waiting: !self.pending.is_empty() }
+        Changes::Settled {
+            due,
+            waiting: !self.pending.is_empty(),
+        }
     }
 }
 
@@ -111,7 +135,8 @@ impl Watch {
 }
 
 fn hidden(rel: &Path) -> bool {
-    rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+    rel.components()
+        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
 }
 
 /// For tests of a frontend: the watch as its thread sees it.
@@ -135,8 +160,15 @@ impl Watch {
 
     /// A watch that watches nothing: only what a test queues (`queue`) is reported.
     pub fn idle() -> Watch {
-        let watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).expect("a watcher that watches nothing");
-        Watch { _watcher: watcher, queue: Arc::default(), pending: HashMap::new(), rescan: Arc::default(), stirred: false }
+        let watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {})
+            .expect("a watcher that watches nothing");
+        Watch {
+            _watcher: watcher,
+            queue: Arc::default(),
+            pending: HashMap::new(),
+            rescan: Arc::default(),
+            stirred: false,
+        }
     }
 
     /// One report of the system, as the watcher thread takes it (without waking anyone).
@@ -153,7 +185,10 @@ mod tests {
 
     /// The system watcher itself: a write inside a subfolder reaches the queue.
     #[test]
-    #[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+    #[cfg_attr(
+        not(feature = "timing-tests"),
+        ignore = "depends on real time: cargo test --features timing-tests"
+    )]
     fn system_reports_changes() {
         let dir = std::env::temp_dir().join(format!("nv-watch-sys-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -185,11 +220,21 @@ mod tests {
         let dir = PathBuf::from("/vault");
         let mut told = |path: PathBuf| {
             w.queue.lock().unwrap().push(path);
-            let Changes::Settled { .. } = w.take(&dir, &dir) else { panic!("no report asked for the whole vault") };
-            (w.take_stirred(), w.take_stirred(), w.pending.keys().any(|p| p.starts_with(".git")))
+            let Changes::Settled { .. } = w.take(&dir, &dir) else {
+                panic!("no report asked for the whole vault")
+            };
+            (
+                w.take_stirred(),
+                w.take_stirred(),
+                w.pending.keys().any(|p| p.starts_with(".git")),
+            )
         };
         assert_eq!(told(PathBuf::from("/other/A.md")), (false, false, false));
-        assert_eq!(told(dir.join(".git").join("index")), (true, false, false), "told, once, and no file of the vault");
+        assert_eq!(
+            told(dir.join(".git").join("index")),
+            (true, false, false),
+            "told, once, and no file of the vault"
+        );
         assert_eq!(told(dir.join("A.md")), (true, false, false));
     }
 
@@ -202,12 +247,36 @@ mod tests {
             (queue.into_inner().unwrap(), rescan.into_inner())
         };
         let path = PathBuf::from("/vault/A.md");
-        assert_eq!(told(Ok(Event::new(EventKind::Any).add_path(path.clone()))), (vec![path.clone()], false));
-        assert_eq!(told(Ok(Event::new(EventKind::Access(AccessKind::Any)).add_path(path.clone()))), (vec![], false));
-        assert_eq!(told(Err(notify::Error::generic("the queue ran over"))), (vec![], true));
-        assert_eq!(told(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan))), (vec![], true));
-        assert_eq!(told(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan).add_path(path.clone()))), (vec![], true));
-        assert_eq!(told(Ok(Event::new(EventKind::Access(AccessKind::Any)).set_flag(Flag::Rescan))), (vec![], true));
+        assert_eq!(
+            told(Ok(Event::new(EventKind::Any).add_path(path.clone()))),
+            (vec![path.clone()], false)
+        );
+        assert_eq!(
+            told(Ok(
+                Event::new(EventKind::Access(AccessKind::Any)).add_path(path.clone())
+            )),
+            (vec![], false)
+        );
+        assert_eq!(
+            told(Err(notify::Error::generic("the queue ran over"))),
+            (vec![], true)
+        );
+        assert_eq!(
+            told(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan))),
+            (vec![], true)
+        );
+        assert_eq!(
+            told(Ok(Event::new(EventKind::Other)
+                .set_flag(Flag::Rescan)
+                .add_path(path.clone()))),
+            (vec![], true)
+        );
+        assert_eq!(
+            told(Ok(
+                Event::new(EventKind::Access(AccessKind::Any)).set_flag(Flag::Rescan)
+            )),
+            (vec![], true)
+        );
         assert_eq!(told(Ok(Event::new(EventKind::Any))), (vec![], true));
     }
 }

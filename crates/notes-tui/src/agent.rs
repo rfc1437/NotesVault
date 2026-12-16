@@ -36,9 +36,15 @@ pub enum AgentAct {
     /// ask for a setting that is typed
     Ask(AgentField),
     /// the model of the settings is this one, with the context size the endpoint told for it
-    Model { id: String, context: Option<u32> },
+    Model {
+        id: String,
+        context: Option<u32>,
+    },
     /// take over this model of the ones opencode is set up with on this machine
-    Import { provider: String, model: String },
+    Import {
+        provider: String,
+        model: String,
+    },
 }
 
 /// A setting of the agent that is typed (`Ask::AgentPref`).
@@ -65,22 +71,34 @@ impl AgentField {
 
     pub fn hint(&self) -> &'static str {
         match self {
-            AgentField::BaseUrl => "Where the endpoint is, such as http://localhost:11434/v1. Empty: there is no agent.",
+            AgentField::BaseUrl => {
+                "Where the endpoint is, such as http://localhost:11434/v1. Empty: there is no agent."
+            }
             AgentField::Key => "Kept in the system's password store, never in the vault.",
             AgentField::Model => "The name the endpoint knows it by.",
-            AgentField::Context => "Tokens the model's context holds. Older turns are summarised when the conversation nears it. Never sent.",
-            AgentField::CompactAt => "Tokens a conversation may fill before its older turns are summarised. Empty: four fifths of the context size.",
+            AgentField::Context => {
+                "Tokens the model's context holds. Older turns are summarised when the conversation nears it. Never sent."
+            }
+            AgentField::CompactAt => {
+                "Tokens a conversation may fill before its older turns are summarised. Empty: four fifths of the context size."
+            }
         }
     }
 }
 
 /// The endpoint of the agent as the settings hold it.
 fn endpoint(app: &App) -> Endpoint {
-    notes_agent::agent(&app.core).map(|a| a.endpoint().clone()).unwrap_or_default()
+    notes_agent::agent(&app.core)
+        .map(|a| a.endpoint().clone())
+        .unwrap_or_default()
 }
 
 fn kind_name(kind: Kind) -> &'static str {
-    tr(if kind == Kind::OpenAi { "OpenAI-compatible" } else { "Anthropic-compatible" })
+    tr(if kind == Kind::OpenAi {
+        "OpenAI-compatible"
+    } else {
+        "Anthropic-compatible"
+    })
 }
 
 fn effort_name(effort: Effort) -> &'static str {
@@ -96,7 +114,9 @@ fn effort_name(effort: Effort) -> &'static str {
 /// The settings of the agent, as entries of the settings list: each with what it is now and
 /// what taking it does.
 pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
-    let Some(agent) = notes_agent::agent(&app.core) else { return vec![] };
+    let Some(agent) = notes_agent::agent(&app.core) else {
+        return vec![];
+    };
     let e = agent.endpoint();
     let act = |a: AgentAct| Act::Agent(a);
     let key = match &agent.key_state {
@@ -124,7 +144,11 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         ("Agent: Test connection", tested, act(AgentAct::Test)),
     ];
     for kind in agent.allowed.always() {
-        v.push(("Agent: Take back what is always allowed", kind.label().to_string(), act(AgentAct::Revoke(*kind))));
+        v.push((
+            "Agent: Take back what is always allowed",
+            kind.label().to_string(),
+            act(AgentAct::Revoke(*kind)),
+        ));
     }
     v
 }
@@ -136,59 +160,169 @@ pub fn items(app: &App, kind: &PKind, q: &str) -> Option<Vec<Item>> {
     let it = |name: String, hint: String, act: Act| Item { name, hint, act };
     let found = match kind {
         PKind::AgentAnswer => {
-            let kinds = agent.session.asking.as_ref().map(|a| a.kinds.iter().map(Change::label).collect::<Vec<_>>().join("; ")).unwrap_or_default();
-            [(Answer::Reject, "Reject", ""), (Answer::Allow, "Allow", ""), (Answer::AllowSession, "Allow for session", kinds.as_str()), (Answer::AllowAlways, "Always allow", kinds.as_str())]
-                .into_iter()
-                .filter(|(answer, ..)| agent.session.asking.as_ref().is_none_or(|asking| asking.offers(*answer)))
-                .map(|(answer, name, hint)| it(tr(name).to_string(), hint.to_string(), Act::Cmd(Command::AgentDecide(answer))))
-                .collect()
+            let kinds = agent
+                .session
+                .asking
+                .as_ref()
+                .map(|a| {
+                    a.kinds
+                        .iter()
+                        .map(Change::label)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .unwrap_or_default();
+            [
+                (Answer::Reject, "Reject", ""),
+                (Answer::Allow, "Allow", ""),
+                (Answer::AllowSession, "Allow for session", kinds.as_str()),
+                (Answer::AllowAlways, "Always allow", kinds.as_str()),
+            ]
+            .into_iter()
+            .filter(|(answer, ..)| {
+                agent
+                    .session
+                    .asking
+                    .as_ref()
+                    .is_none_or(|asking| asking.offers(*answer))
+            })
+            .map(|(answer, name, hint)| {
+                it(
+                    tr(name).to_string(),
+                    hint.to_string(),
+                    Act::Cmd(Command::AgentDecide(answer)),
+                )
+            })
+            .collect()
         }
-        PKind::AgentPick => agent.session.input.iter().flat_map(|q| q.options.clone()).map(|o| it(o.clone(), String::new(), Act::Cmd(Command::AgentAnswer(o)))).collect(),
+        PKind::AgentPick => agent
+            .session
+            .input
+            .iter()
+            .flat_map(|q| q.options.clone())
+            .map(|o| it(o.clone(), String::new(), Act::Cmd(Command::AgentAnswer(o))))
+            .collect(),
         PKind::AgentSessions => {
             let mut out = vec![];
             for kept in agent.sessions(&app.core) {
-                let title = if kept.title.is_empty() { tr("(no name)").to_string() } else { kept.title.clone() };
+                let title = if kept.title.is_empty() {
+                    tr("(no name)").to_string()
+                } else {
+                    kept.title.clone()
+                };
                 let current = kept.id == agent.session.id;
-                out.push(it(title.clone(), if current { tr("current").to_string() } else { String::new() }, if current { Act::Escape } else { Act::Cmd(Command::AgentResume(kept.id.clone())) }));
-                out.push(it(format!("{}: {title}", tr("Delete this session")), String::new(), Act::Cmd(Command::AgentDelete(kept.id))));
+                out.push(it(
+                    title.clone(),
+                    if current {
+                        tr("current").to_string()
+                    } else {
+                        String::new()
+                    },
+                    if current {
+                        Act::Escape
+                    } else {
+                        Act::Cmd(Command::AgentResume(kept.id.clone()))
+                    },
+                ));
+                out.push(it(
+                    format!("{}: {title}", tr("Delete this session")),
+                    String::new(),
+                    Act::Cmd(Command::AgentDelete(kept.id)),
+                ));
             }
             if out.is_empty() {
-                out.push(it(tr("No sessions are kept for this vault yet.").to_string(), String::new(), Act::Escape));
+                out.push(it(
+                    tr("No sessions are kept for this vault yet.").to_string(),
+                    String::new(),
+                    Act::Escape,
+                ));
             }
             out
         }
         // the models opencode is set up with, read as the picker is drawn: one to take over
         PKind::AgentImport => match notes_agent::opencode::read_all() {
-            Ok(found) => found.iter().map(|f| it(f.label(), f.endpoint.base_url.clone(), Act::Agent(AgentAct::Import { provider: f.provider.clone(), model: f.endpoint.model.clone() }))).collect(),
+            Ok(found) => found
+                .iter()
+                .map(|f| {
+                    it(
+                        f.label(),
+                        f.endpoint.base_url.clone(),
+                        Act::Agent(AgentAct::Import {
+                            provider: f.provider.clone(),
+                            model: f.endpoint.model.clone(),
+                        }),
+                    )
+                })
+                .collect(),
             Err(why) => vec![it(why, String::new(), Act::Escape)],
         },
         PKind::AgentModels => match &agent.models {
-            Models::None | Models::Asking => vec![it(tr("Asking the endpoint for its models…").to_string(), String::new(), Act::Escape)],
-            Models::Failed(why) => vec![it(tr("The endpoint gave no list of models. Type the model's name into the field.").to_string(), why.clone(), Act::Agent(AgentAct::Ask(AgentField::Model)))],
-            Models::Listed(models) => models.iter().map(|m| it(m.id.clone(), m.name.clone().unwrap_or_default(), Act::Agent(AgentAct::Model { id: m.id.clone(), context: m.context }))).collect(),
+            Models::None | Models::Asking => vec![it(
+                tr("Asking the endpoint for its models…").to_string(),
+                String::new(),
+                Act::Escape,
+            )],
+            Models::Failed(why) => vec![it(
+                tr("The endpoint gave no list of models. Type the model's name into the field.")
+                    .to_string(),
+                why.clone(),
+                Act::Agent(AgentAct::Ask(AgentField::Model)),
+            )],
+            Models::Listed(models) => models
+                .iter()
+                .map(|m| {
+                    it(
+                        m.id.clone(),
+                        m.name.clone().unwrap_or_default(),
+                        Act::Agent(AgentAct::Model {
+                            id: m.id.clone(),
+                            context: m.context,
+                        }),
+                    )
+                })
+                .collect(),
         },
         _ => return None,
     };
-    Some(found.into_iter().filter(|i| fuzzy(q, &i.name).is_some()).collect())
+    Some(
+        found
+            .into_iter()
+            .filter(|i| fuzzy(q, &i.name).is_some())
+            .collect(),
+    )
 }
 
 /// What the page of the agent's tab is made from: another one whenever what it shows changed.
 pub fn page_key(app: &App) -> String {
-    let Some(agent) = notes_agent::agent(&app.core) else { return String::new() };
-    format!("{}-{}-{}-{}", agent.session.rev, agent.running(), agent.notice().is_some(), agent.model())
+    let Some(agent) = notes_agent::agent(&app.core) else {
+        return String::new();
+    };
+    format!(
+        "{}-{}-{}-{}",
+        agent.session.rev,
+        agent.running(),
+        agent.notice().is_some(),
+        agent.model()
+    )
 }
 
 /// The session of the agent as Markdown, with how it stands and the keys for it: what its
 /// tab shows.
 pub fn page_text(app: &App) -> String {
-    let Some(agent) = notes_agent::agent(&app.core) else { return String::new() };
+    let Some(agent) = notes_agent::agent(&app.core) else {
+        return String::new();
+    };
     let s = &agent.session;
     let mut text = String::new();
     for item in &s.items {
         match item {
-            notes_agent::Item::User(said) => text.push_str(&format!("### {}\n\n{}\n\n", tr("You"), said.trim())),
+            notes_agent::Item::User(said) => {
+                text.push_str(&format!("### {}\n\n{}\n\n", tr("You"), said.trim()))
+            }
             notes_agent::Item::Text(said) => text.push_str(&format!("{}\n\n", said.trim())),
-            notes_agent::Item::Note(said) => text.push_str(&format!("> {}\n\n", said.trim().replace('\n', "\n> "))),
+            notes_agent::Item::Note(said) => {
+                text.push_str(&format!("> {}\n\n", said.trim().replace('\n', "\n> ")))
+            }
             // (what it thought is not what it said)
             notes_agent::Item::Thinking(_) => {}
             notes_agent::Item::Tool(tool) => {
@@ -197,13 +331,24 @@ pub fn page_text(app: &App) -> String {
                     Some(Ok(_)) => "▸",
                     Some(Err(_)) => "✕",
                 };
-                text.push_str(&format!("`{mark} {}`\n\n", tool.summary().replace('`', "'")));
+                text.push_str(&format!(
+                    "`{mark} {}`\n\n",
+                    tool.summary().replace('`', "'")
+                ));
             }
         }
     }
     if let Some(asking) = &s.asking {
-        let fence = if asking.detail.contains("```") { "~~~~" } else { "```" };
-        text.push_str(&format!("---\n\n**{}**\n\n{fence}\n{}\n{fence}\n\n", asking.what, asking.detail.trim_end()));
+        let fence = if asking.detail.contains("```") {
+            "~~~~"
+        } else {
+            "```"
+        };
+        text.push_str(&format!(
+            "---\n\n**{}**\n\n{fence}\n{}\n{fence}\n\n",
+            asking.what,
+            asking.detail.trim_end()
+        ));
     }
     if let Some(q) = &s.input {
         text.push_str(&format!("---\n\n**{}**\n\n", q.text));
@@ -212,7 +357,11 @@ pub fn page_text(app: &App) -> String {
         text.push_str(&format!("*{waiting}*\n\n"));
     }
     for waits in &s.queued {
-        text.push_str(&format!("> *{}*\n> {}\n\n", tr("Waits for the answer before it"), waits.trim().replace('\n', "\n> ")));
+        text.push_str(&format!(
+            "> *{}*\n> {}\n\n",
+            tr("Waits for the answer before it"),
+            waits.trim().replace('\n', "\n> ")
+        ));
     }
     match &s.state {
         State::Failed(why) => text.push_str(&format!("**{why}**\n\n")),
@@ -224,13 +373,31 @@ pub fn page_text(app: &App) -> String {
 
 /// How the session stands, and the keys for it: the two lines over the page.
 pub fn page_head(app: &App) -> (String, &'static str, bool) {
-    let Some(agent) = notes_agent::agent(&app.core) else { return (String::new(), "", false) };
+    let Some(agent) = notes_agent::agent(&app.core) else {
+        return (String::new(), "", false);
+    };
     let s = &agent.session;
     if let Some(notice) = agent.notice() {
-        return (notice.replace('\n', " "), tr("The settings have the agent's endpoint (Agent: Settings)."), true);
+        return (
+            notice.replace('\n', " "),
+            tr("The settings have the agent's endpoint (Agent: Settings)."),
+            true,
+        );
     }
-    let model = if agent.model().is_empty() { tr("(no model)").to_string() } else { agent.model().to_string() };
-    let used = Some(agent.context_used()).filter(|used| *used > 0).map(|used| format!(" · {}%", used * 100 / u64::from(agent.endpoint().context()).max(1))).unwrap_or_default();
+    let model = if agent.model().is_empty() {
+        tr("(no model)").to_string()
+    } else {
+        agent.model().to_string()
+    };
+    let used = Some(agent.context_used())
+        .filter(|used| *used > 0)
+        .map(|used| {
+            format!(
+                " · {}%",
+                used * 100 / u64::from(agent.endpoint().context()).max(1)
+            )
+        })
+        .unwrap_or_default();
     let keys = if s.asking.is_some() || s.input.is_some() {
         tr("y answers it; s stops the agent")
     } else if agent.running() {
@@ -240,14 +407,21 @@ pub fn page_head(app: &App) -> (String, &'static str, bool) {
     } else {
         tr("i writes a message; r asks again for the last answer")
     };
-    (format!("{model}{used}"), keys, matches!(s.state, State::Failed(_)))
+    (
+        format!("{model}{used}"),
+        keys,
+        matches!(s.state, State::Failed(_)),
+    )
 }
 
 impl App {
     /// On the agent's tab a key of a script's output means the same of the agent: what `a`
     /// stands for there. None: `a` is what it is everywhere.
     pub(crate) fn on_agent_tab(&self, a: &Act) -> Option<Act> {
-        if self.core.ws.tab() != Tab::Agent || self.focus != crate::app::Focus::Main || self.overlay.is_some() {
+        if self.core.ws.tab() != Tab::Agent
+            || self.focus != crate::app::Focus::Main
+            || self.overlay.is_some()
+        {
             return None;
         }
         match a {
@@ -261,14 +435,24 @@ impl App {
 
     /// The settings list again, on the entry `name`.
     fn agent_settings_at(&mut self, name: &str) {
-        let sel = crate::pick::settings(self).iter().position(|(n, ..)| *n == name).unwrap_or(0);
-        self.overlay = Some(Overlay::Picker(Picker { kind: PKind::Settings, field: Field::default(), sel }));
+        let sel = crate::pick::settings(self)
+            .iter()
+            .position(|(n, ..)| *n == name)
+            .unwrap_or(0);
+        self.overlay = Some(Overlay::Picker(Picker {
+            kind: PKind::Settings,
+            field: Field::default(),
+            sel,
+        }));
     }
 
     /// The settings of the agent are `endpoint` from now on, and its key `key` where one is given.
     fn agent_save(&mut self, endpoint: Endpoint, key: Option<String>) {
         if let Err(why) = notes_agent::save_settings(&mut self.core, endpoint, key) {
-            self.take_in(vec![Effect::Error { msg: format!("{} {why}", tr("The password store could not be asked:")), file: None }]);
+            self.take_in(vec![Effect::Error {
+                msg: format!("{} {why}", tr("The password store could not be asked:")),
+                file: None,
+            }]);
         }
     }
 
@@ -279,25 +463,63 @@ impl App {
                 match notes_agent::agent(&self.core).and_then(|a| a.notice()) {
                     // (out of reach, or not set up: nothing is typed)
                     Some(notice) => self.note(notice.replace('\n', " ")),
-                    None => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::Agent, field: Field::default(), error: None })),
+                    None => {
+                        self.overlay = Some(Overlay::Prompt(Prompt {
+                            ask: Ask::Agent,
+                            field: Field::default(),
+                            error: None,
+                        }))
+                    }
                 }
             }
             AgentAct::Answer => {
-                let Some(agent) = notes_agent::agent(&self.core) else { return };
+                let Some(agent) = notes_agent::agent(&self.core) else {
+                    return;
+                };
                 match (&agent.session.asking, &agent.session.input) {
-                    (Some(_), _) => self.overlay = Some(Overlay::Picker(Picker { kind: PKind::AgentAnswer, field: Field::default(), sel: 0 })),
-                    (None, Some(q)) if q.options.is_empty() => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::AgentAnswer, field: Field::selected(&q.default), error: None })),
-                    (None, Some(_)) => self.overlay = Some(Overlay::Picker(Picker { kind: PKind::AgentPick, field: Field::default(), sel: 0 })),
+                    (Some(_), _) => {
+                        self.overlay = Some(Overlay::Picker(Picker {
+                            kind: PKind::AgentAnswer,
+                            field: Field::default(),
+                            sel: 0,
+                        }))
+                    }
+                    (None, Some(q)) if q.options.is_empty() => {
+                        self.overlay = Some(Overlay::Prompt(Prompt {
+                            ask: Ask::AgentAnswer,
+                            field: Field::selected(&q.default),
+                            error: None,
+                        }))
+                    }
+                    (None, Some(_)) => {
+                        self.overlay = Some(Overlay::Picker(Picker {
+                            kind: PKind::AgentPick,
+                            field: Field::default(),
+                            sel: 0,
+                        }))
+                    }
                     (None, None) => self.note(tr("The agent asks for nothing here.").to_string()),
                 }
             }
             AgentAct::Kind => {
                 let e = endpoint(self);
-                self.agent_save(Endpoint { kind: if e.kind == Kind::OpenAi { Kind::Anthropic } else { Kind::OpenAi }, ..e }, None);
+                self.agent_save(
+                    Endpoint {
+                        kind: if e.kind == Kind::OpenAi {
+                            Kind::Anthropic
+                        } else {
+                            Kind::OpenAi
+                        },
+                        ..e
+                    },
+                    None,
+                );
             }
             AgentAct::Effort => {
                 let e = endpoint(self);
-                let next = Effort::ALL[(Effort::ALL.iter().position(|x| *x == e.effort).unwrap_or(0) + 1) % Effort::ALL.len()];
+                let next =
+                    Effort::ALL[(Effort::ALL.iter().position(|x| *x == e.effort).unwrap_or(0) + 1)
+                        % Effort::ALL.len()];
                 self.agent_save(Endpoint { effort: next, ..e }, None);
             }
             AgentAct::Test => {
@@ -307,9 +529,15 @@ impl App {
                 }
             }
             AgentAct::Revoke(kind) => {
-                let failed = notes_agent::with_agent(&mut self.core, |agent, core| agent.set_always(core, kind, false)).and_then(Result::err);
+                let failed = notes_agent::with_agent(&mut self.core, |agent, core| {
+                    agent.set_always(core, kind, false)
+                })
+                .and_then(Result::err);
                 if let Some(e) = failed {
-                    self.take_in(vec![Effect::Error { msg: e.to_string(), file: None }]);
+                    self.take_in(vec![Effect::Error {
+                        msg: e.to_string(),
+                        file: None,
+                    }]);
                 }
             }
             AgentAct::Ask(field) => {
@@ -317,30 +545,57 @@ impl App {
                 let now = match field {
                     AgentField::BaseUrl => e.base_url,
                     AgentField::Model => e.model,
-                    AgentField::Context => e.context_size.map(|n| n.to_string()).unwrap_or_default(),
-                    AgentField::CompactAt => e.compact_at.map(|n| n.to_string()).unwrap_or_default(),
+                    AgentField::Context => {
+                        e.context_size.map(|n| n.to_string()).unwrap_or_default()
+                    }
+                    AgentField::CompactAt => {
+                        e.compact_at.map(|n| n.to_string()).unwrap_or_default()
+                    }
                     // (the key is typed anew: what is kept of it is not shown)
                     AgentField::Key => String::new(),
                 };
-                self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::AgentPref(field), field: Field::selected(&now), error: None }));
+                self.overlay = Some(Overlay::Prompt(Prompt {
+                    ask: Ask::AgentPref(field),
+                    field: Field::selected(&now),
+                    error: None,
+                }));
             }
             AgentAct::Import { provider, model } => {
-                let chosen = notes_agent::opencode::read_all().map(|found| found.into_iter().find(|f| f.provider == provider && f.endpoint.model == model));
+                let chosen = notes_agent::opencode::read_all().map(|found| {
+                    found
+                        .into_iter()
+                        .find(|f| f.provider == provider && f.endpoint.model == model)
+                });
                 match chosen {
                     Ok(Some(found)) => {
-                        let said = tr("Taken from opencode: the model “{}” of its provider “{}”.").replacen("{}", &found.endpoint.model, 1).replacen("{}", &found.provider, 1);
-                        self.agent_save(found.endpoint, (!found.key.is_empty()).then_some(found.key));
+                        let said = tr("Taken from opencode: the model “{}” of its provider “{}”.")
+                            .replacen("{}", &found.endpoint.model, 1)
+                            .replacen("{}", &found.provider, 1);
+                        self.agent_save(
+                            found.endpoint,
+                            (!found.key.is_empty()).then_some(found.key),
+                        );
                         self.agent_settings_at("Agent: Import from opencode");
                         self.note(said);
                     }
                     Ok(None) => {}
-                    Err(why) => self.take_in(vec![Effect::Error { msg: why, file: None }]),
+                    Err(why) => self.take_in(vec![Effect::Error {
+                        msg: why,
+                        file: None,
+                    }]),
                 }
             }
             AgentAct::Model { id, context } => {
                 let e = endpoint(self);
                 // (where the endpoint tells the size of its context, that goes with the model)
-                self.agent_save(Endpoint { model: id, context_size: context.or(e.context_size), ..e }, None);
+                self.agent_save(
+                    Endpoint {
+                        model: id,
+                        context_size: context.or(e.context_size),
+                        ..e
+                    },
+                    None,
+                );
                 if let Some(agent) = notes_agent::agent_mut(&mut self.core) {
                     agent.close_models();
                 }
@@ -374,35 +629,100 @@ impl App {
             Ok(vec![])
         };
         match message::slash(&self.core, text) {
-            Slash::Message => run(self, Command::AgentSend { text: text.trim().to_string(), note: None, line: None, selection: String::new() }),
-            Slash::Send(text) => run(self, Command::AgentSend { text, note: None, line: None, selection: String::new() }),
+            Slash::Message => run(
+                self,
+                Command::AgentSend {
+                    text: text.trim().to_string(),
+                    note: None,
+                    line: None,
+                    selection: String::new(),
+                },
+            ),
+            Slash::Send(text) => run(
+                self,
+                Command::AgentSend {
+                    text,
+                    note: None,
+                    line: None,
+                    selection: String::new(),
+                },
+            ),
             Slash::New => run(self, Command::AgentNew),
             Slash::Save => run(self, Command::AgentSaveNote),
             Slash::Compact => run(self, Command::AgentCompact),
             Slash::Retry => run(self, Command::AgentRetry),
             Slash::Model(name) if name.is_empty() => {
-                let model = notes_agent::agent(&self.core).map(|a| a.model().to_string()).unwrap_or_default();
-                say(self, tr("This session asks the model “{}”.").replace("{}", &model))
+                let model = notes_agent::agent(&self.core)
+                    .map(|a| a.model().to_string())
+                    .unwrap_or_default();
+                say(
+                    self,
+                    tr("This session asks the model “{}”.").replace("{}", &model),
+                )
             }
             Slash::Model(name) => {
-                let fx = self.core.run(Command::AgentModel(name.clone()), &mut self.docs);
-                say(self, tr("This session asks the model “{}” from now on.").replace("{}", &name)).map(|_: Vec<Effect>| fx)
+                let fx = self
+                    .core
+                    .run(Command::AgentModel(name.clone()), &mut self.docs);
+                say(
+                    self,
+                    tr("This session asks the model “{}” from now on.").replace("{}", &name),
+                )
+                .map(|_: Vec<Effect>| fx)
             }
             Slash::Say(said) => say(self, said),
         }
     }
 
     /// A setting of the agent that was typed is taken; the settings list comes back on it.
-    pub(crate) fn agent_set(&mut self, field: AgentField, text: &str) -> Result<Vec<Effect>, String> {
+    pub(crate) fn agent_set(
+        &mut self,
+        field: AgentField,
+        text: &str,
+    ) -> Result<Vec<Effect>, String> {
         let e = endpoint(self);
         let text = text.trim();
-        let tokens = || if text.is_empty() { Ok(None) } else { text.parse::<u32>().ok().filter(|n| *n > 0).map(Some).ok_or_else(|| tr("Type a number of tokens, or nothing.").to_string()) };
+        let tokens = || {
+            if text.is_empty() {
+                Ok(None)
+            } else {
+                text.parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .map(Some)
+                    .ok_or_else(|| tr("Type a number of tokens, or nothing.").to_string())
+            }
+        };
         match field {
-            AgentField::BaseUrl => self.agent_save(Endpoint { base_url: text.to_string(), ..e }, None),
-            AgentField::Model => self.agent_save(Endpoint { model: text.to_string(), ..e }, None),
+            AgentField::BaseUrl => self.agent_save(
+                Endpoint {
+                    base_url: text.to_string(),
+                    ..e
+                },
+                None,
+            ),
+            AgentField::Model => self.agent_save(
+                Endpoint {
+                    model: text.to_string(),
+                    ..e
+                },
+                None,
+            ),
             AgentField::Key => self.agent_save(e, Some(text.to_string())),
-            AgentField::Context => self.agent_save(Endpoint { context_size: tokens()?, ..e }, None),
-            AgentField::CompactAt => self.agent_save(Endpoint { compact_at: tokens()?, ..e }, None),
+            AgentField::Context => self.agent_save(
+                Endpoint {
+                    context_size: tokens()?,
+                    ..e
+                },
+                None,
+            ),
+            AgentField::CompactAt => self.agent_save(
+                Endpoint {
+                    compact_at: tokens()?,
+                    ..e
+                },
+                None,
+            ),
         }
         Ok(vec![])
     }

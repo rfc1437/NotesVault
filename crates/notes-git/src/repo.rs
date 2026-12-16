@@ -1,9 +1,15 @@
 //! What is read of a repository with libgit2. All of it runs on the worker's thread
 //! (`crate::work`), and gives plain data of the core (`notes_core::git`).
-use git2::{Delta, DiffFindOptions, DiffOptions, ErrorCode, Repository, RepositoryState, Status, StatusEntry, StatusOptions};
-use notes_core::git::{Changes, Coming, Commit, DIFF_MAX, DiffLine, FileChange, FileDiff, Incoming, IncomingFile, Kind, LOG_PAGE, Outcome, Problem, Repo, Side, State, Upstream};
-use std::collections::HashMap;
+use git2::{
+    Delta, DiffFindOptions, DiffOptions, ErrorCode, Repository, RepositoryState, Status,
+    StatusEntry, StatusOptions,
+};
+use notes_core::git::{
+    Changes, Coming, Commit, DIFF_MAX, DiffLine, FileChange, FileDiff, Incoming, IncomingFile,
+    Kind, LOG_PAGE, Outcome, Problem, Repo, Side, State, Upstream,
+};
 use notes_core::vaults::real;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 /// What was read of the repository of a vault.
@@ -28,8 +34,22 @@ pub(crate) fn state(folder: &Path) -> Read {
     // (the vault may be a folder of a larger repository: looked for upwards)
     let repo = match Repository::discover(folder) {
         Ok(repo) => repo,
-        Err(e) if e.code() == ErrorCode::NotFound => return Read { state: State::NoRepo, watch: vec![], head: None, passing: false },
-        Err(e) => return Read { state: failed(&e), watch: vec![], head: None, passing: false },
+        Err(e) if e.code() == ErrorCode::NotFound => {
+            return Read {
+                state: State::NoRepo,
+                watch: vec![],
+                head: None,
+                passing: false,
+            };
+        }
+        Err(e) => {
+            return Read {
+                state: failed(&e),
+                watch: vec![],
+                head: None,
+                passing: false,
+            };
+        }
     };
     let (state, passing) = match read(&repo, folder) {
         Ok(state) => (state, false),
@@ -39,16 +59,30 @@ pub(crate) fn state(folder: &Path) -> Read {
     // while it is read — which no test can time)
     #[cfg(test)]
     let (state, passing) = {
-        let mut failing = PASSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut failing = PASSING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match failing.iter().position(|of| of == folder) {
             Some(at) => {
                 failing.swap_remove(at);
-                (State::Failed(Problem::Other("error reading file for hashing: ".into())), true)
+                (
+                    State::Failed(Problem::Other("error reading file for hashing: ".into())),
+                    true,
+                )
             }
             None => (state, passing),
         }
     };
-    Read { state, watch: outside(&repo, folder), head: repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string()), passing }
+    Read {
+        state,
+        watch: outside(&repo, folder),
+        head: repo
+            .head()
+            .ok()
+            .and_then(|head| head.target())
+            .map(|id| id.to_string()),
+        passing,
+    }
 }
 
 /// The folders whose next reading a test has fail in passing (`state`), one entry a reading.
@@ -61,8 +95,14 @@ fn failed(e: &git2::Error) -> State {
 
 /// The folders of `repo` that are not below `folder`, none of them below another.
 fn outside(repo: &Repository, folder: &Path) -> Vec<PathBuf> {
-    let Some(folder) = real(folder) else { return vec![] };
-    let mut dirs: Vec<PathBuf> = [repo.commondir(), repo.path()].into_iter().filter_map(real).filter(|dir| !dir.starts_with(&folder)).collect();
+    let Some(folder) = real(folder) else {
+        return vec![];
+    };
+    let mut dirs: Vec<PathBuf> = [repo.commondir(), repo.path()]
+        .into_iter()
+        .filter_map(real)
+        .filter(|dir| !dir.starts_with(&folder))
+        .collect();
     dirs.dedup_by(|own, shared| own.starts_with(shared));
     dirs
 }
@@ -70,8 +110,14 @@ fn outside(repo: &Repository, folder: &Path) -> Vec<PathBuf> {
 /// The address of the remote that is spoken to, with `HEAD` as `head`: the one the branch
 /// follows, else `origin`.
 fn spoken_to(repo: &Repository, head: &git2::Reference) -> Option<String> {
-    let named = head.symbolic_target_bytes().and_then(|branch| std::str::from_utf8(branch).ok()).and_then(|branch| followed(repo, branch)).map_or_else(|| "origin".to_string(), |(remote, _)| remote);
-    repo.find_remote(&named).ok().and_then(|remote| remote.url().ok().map(str::to_string))
+    let named = head
+        .symbolic_target_bytes()
+        .and_then(|branch| std::str::from_utf8(branch).ok())
+        .and_then(|branch| followed(repo, branch))
+        .map_or_else(|| "origin".to_string(), |(remote, _)| remote);
+    repo.find_remote(&named)
+        .ok()
+        .and_then(|remote| remote.url().ok().map(str::to_string))
 }
 
 /// The host of the remote of the repository `folder` is in, as a sign-in is kept for it
@@ -85,13 +131,23 @@ pub(crate) fn site_at(folder: &Path) -> Option<String> {
 
 fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     // a repository without files of its own (a bare one) holds no vault
-    let Some(root) = repo.workdir().and_then(real) else { return Ok(State::NoRepo) };
-    let Some(prefix) = real(folder).and_then(|f| f.strip_prefix(&root).map(Path::to_path_buf).ok()) else { return Ok(State::NoRepo) };
+    let Some(root) = repo.workdir().and_then(real) else {
+        return Ok(State::NoRepo);
+    };
+    let Some(prefix) = real(folder).and_then(|f| f.strip_prefix(&root).map(Path::to_path_buf).ok())
+    else {
+        return Ok(State::NoRepo);
+    };
     // (`HEAD` names a branch also where that has no commit yet, which `Repository::head` refuses)
     let head = repo.find_reference("HEAD")?;
     // (as bytes: git takes a branch name that is no UTF-8, shown with what cannot be read replaced)
-    let branch = head.symbolic_target_bytes().and_then(|to| to.strip_prefix(b"refs/heads/")).map(|name| String::from_utf8_lossy(name).into_owned());
-    let upstream = head.symbolic_target_bytes().and_then(|local| upstream(repo, local));
+    let branch = head
+        .symbolic_target_bytes()
+        .and_then(|to| to.strip_prefix(b"refs/heads/"))
+        .map(|name| String::from_utf8_lossy(name).into_owned());
+    let upstream = head
+        .symbolic_target_bytes()
+        .and_then(|local| upstream(repo, local));
     let merging = repo.state() == RepositoryState::Merge;
     // (the remote that is spoken to: the one the branch follows, else `origin` — by its
     // address without what signs in there, which is for nobody to read)
@@ -103,18 +159,57 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     let index = repo.index()?;
     // (Git LFS: by the repository's own attributes, and by every `.gitattributes` git knows
     // of, in whatever folder — and the one at the top, which may be new)
-    let nested = index.iter().filter(|entry| entry.path == b".gitattributes" || entry.path.ends_with(b"/.gitattributes")).map(|entry| root.join(git_path(&entry.path)));
-    let lfs = [root.join(".gitattributes"), root.join(&prefix).join(".gitattributes"), repo.path().join("info/attributes")].into_iter().chain(nested).any(|at| uses_lfs(&at));
-    let conflicts_outside = conflicts(&index).into_iter().filter(|path| !held(&root, path).starts_with(&prefix)).map(|path| notes_core::paths::rel_str(&path)).collect();
-    let merge = if merging { merge_of_now(repo, &index, &root, &prefix, upstream.as_ref()) } else { None };
-    let head = repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string());
+    let nested = index
+        .iter()
+        .filter(|entry| entry.path == b".gitattributes" || entry.path.ends_with(b"/.gitattributes"))
+        .map(|entry| root.join(git_path(&entry.path)));
+    let lfs = [
+        root.join(".gitattributes"),
+        root.join(&prefix).join(".gitattributes"),
+        repo.path().join("info/attributes"),
+    ]
+    .into_iter()
+    .chain(nested)
+    .any(|at| uses_lfs(&at));
+    let conflicts_outside = conflicts(&index)
+        .into_iter()
+        .filter(|path| !held(&root, path).starts_with(&prefix))
+        .map(|path| notes_core::paths::rel_str(&path))
+        .collect();
+    let merge = if merging {
+        merge_of_now(repo, &index, &root, &prefix, upstream.as_ref())
+    } else {
+        None
+    };
+    let head = repo
+        .head()
+        .ok()
+        .and_then(|head| head.target())
+        .map(|id| id.to_string());
     // (what a pull would bring: only where the upstream has commits the branch has not)
     let incoming = match &upstream {
         // (where it cannot be told, nothing is: the rest of the reading stands)
-        Some(upstream) if upstream.behind > 0 => incoming(repo, &root, &prefix, upstream, &changes).unwrap_or_default(),
+        Some(upstream) if upstream.behind > 0 => {
+            incoming(repo, &root, &prefix, upstream, &changes).unwrap_or_default()
+        }
         _ => Incoming::default(),
     };
-    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, remote_host, lfs, merging, merge, head, stale: false, conflicts_outside, changes, incoming })))
+    Ok(State::Repo(Box::new(Repo {
+        root,
+        prefix,
+        branch,
+        upstream,
+        remote,
+        remote_host,
+        lfs,
+        merging,
+        merge,
+        head,
+        stale: false,
+        conflicts_outside,
+        changes,
+        incoming,
+    })))
 }
 
 /// The two comparisons what is incoming is told from (`incoming`), by the paths git has:
@@ -147,61 +242,121 @@ thread_local! {
 /// change, each marked where it is changed here too: among `changes`, or in the commits of
 /// the branch that the upstream has not. By their paths in the vault, mapped as `changes`
 /// maps them. Trees are compared, no file is read, and renames are not looked for.
-fn incoming(repo: &Repository, root: &Path, prefix: &Path, upstream: &Upstream, changes: &Changes) -> Result<Incoming, git2::Error> {
+fn incoming(
+    repo: &Repository,
+    root: &Path,
+    prefix: &Path,
+    upstream: &Upstream,
+    changes: &Changes,
+) -> Result<Incoming, git2::Error> {
     let tip = git2::Oid::from_str(&upstream.tip)?;
-    let Some(head) = repo.head().ok().and_then(|head| head.target()) else { return Ok(Incoming::default()) };
+    let Some(head) = repo.head().ok().and_then(|head| head.target()) else {
+        return Ok(Incoming::default());
+    };
     // (none: the two have no commit in common, and all the upstream has is new here)
     let base = repo.merge_base(head, tip).ok();
     let of: DiffsOf = (root.to_path_buf(), prefix.to_path_buf(), base, tip, head);
-    let made = DIFFS.with(|memo| memo.borrow().as_ref().filter(|(at, _)| *at == of).map(|(_, diffs)| diffs.clone()));
+    let made = DIFFS.with(|memo| {
+        memo.borrow()
+            .as_ref()
+            .filter(|(at, _)| *at == of)
+            .map(|(_, diffs)| diffs.clone())
+    });
     let diffs = match made {
         Some(diffs) => diffs,
         None => {
-            let diffs = diffs(repo, prefix, base, tip, (upstream.ahead > 0).then_some(head))?;
+            let diffs = diffs(
+                repo,
+                prefix,
+                base,
+                tip,
+                (upstream.ahead > 0).then_some(head),
+            )?;
             DIFFS.with(|memo| *memo.borrow_mut() = Some((of, diffs.clone())));
             diffs
         }
     };
-    let folds = repo.config().and_then(|config| config.get_bool("core.ignorecase")).unwrap_or(false);
+    let folds = repo
+        .config()
+        .and_then(|config| config.get_bool("core.ignorecase"))
+        .unwrap_or(false);
     let in_vault = |path: &Path| {
         let plain = !folds && path.to_str().is_some_and(str::is_ascii);
-        let held = if plain { path.to_path_buf() } else { held(root, path) };
+        let held = if plain {
+            path.to_path_buf()
+        } else {
+            held(root, path)
+        };
         held.strip_prefix(prefix).ok().map(Path::to_path_buf)
     };
-    let mut here: Vec<PathBuf> = diffs.here.iter().filter_map(|path| in_vault(path)).collect();
+    let mut here: Vec<PathBuf> = diffs
+        .here
+        .iter()
+        .filter_map(|path| in_vault(path))
+        .collect();
     here.sort();
-    let files = diffs.coming.iter().filter(|(path, _)| !left_alone(root, path)).filter_map(|(path, kind)| {
-        let rel = in_vault(path)?;
-        let clash = changes.kind(&rel).is_some() || here.binary_search(&rel).is_ok();
-        Some(IncomingFile { rel, kind: *kind, clash })
-    });
+    let files = diffs
+        .coming
+        .iter()
+        .filter(|(path, _)| !left_alone(root, path))
+        .filter_map(|(path, kind)| {
+            let rel = in_vault(path)?;
+            let clash = changes.kind(&rel).is_some() || here.binary_search(&rel).is_ok();
+            Some(IncomingFile {
+                rel,
+                kind: *kind,
+                clash,
+            })
+        });
     Ok(Incoming::new(files.collect()))
 }
 
 /// The two comparisons of `Diffs`: `base` to `tip`, and (some `head`) `base` to `head`,
 /// both of the files below `prefix` alone.
-fn diffs(repo: &Repository, prefix: &Path, base: Option<git2::Oid>, tip: git2::Oid, head: Option<git2::Oid>) -> Result<Diffs, git2::Error> {
+fn diffs(
+    repo: &Repository,
+    prefix: &Path,
+    base: Option<git2::Oid>,
+    tip: git2::Oid,
+    head: Option<git2::Oid>,
+) -> Result<Diffs, git2::Error> {
     #[cfg(test)]
     DIFFED.with(|diffed| diffed.set(diffed.get() + 1));
-    let tree = |id: Option<git2::Oid>| -> Result<Option<git2::Tree<'_>>, git2::Error> { id.map(|id| repo.find_commit(id)?.tree()).transpose() };
+    let tree = |id: Option<git2::Oid>| -> Result<Option<git2::Tree<'_>>, git2::Error> {
+        id.map(|id| repo.find_commit(id)?.tree()).transpose()
+    };
     let from = tree(base)?;
     let compare = |to: git2::Oid| -> Result<Vec<(PathBuf, Coming)>, git2::Error> {
         let mut options = DiffOptions::new();
         // (the vault's folder alone, where its name is spelled in one way: as `changes`
         // asks for it; what is outside is left out in any case)
-        let below: Option<Vec<_>> = prefix.components().map(|c| if let Component::Normal(part) = c { part.to_str().filter(|part| part.is_ascii()) } else { None }).collect();
+        let below: Option<Vec<_>> = prefix
+            .components()
+            .map(|c| {
+                if let Component::Normal(part) = c {
+                    part.to_str().filter(|part| part.is_ascii())
+                } else {
+                    None
+                }
+            })
+            .collect();
         if let Some(below) = below.filter(|below| !below.is_empty()) {
-            options.pathspec(below.join("/")).disable_pathspec_match(true);
+            options
+                .pathspec(below.join("/"))
+                .disable_pathspec_match(true);
         }
         options.ignore_submodules(true);
-        let diff = repo.diff_tree_to_tree(from.as_ref(), tree(Some(to))?.as_ref(), Some(&mut options))?;
+        let diff =
+            repo.diff_tree_to_tree(from.as_ref(), tree(Some(to))?.as_ref(), Some(&mut options))?;
         Ok(diff
             .deltas()
             .filter_map(|delta| {
                 Some(match delta.status() {
                     Delta::Added => (delta.new_file().path()?.to_path_buf(), Coming::Added),
                     Delta::Deleted => (delta.old_file().path()?.to_path_buf(), Coming::Deleted),
-                    Delta::Modified | Delta::Typechange => (delta.new_file().path()?.to_path_buf(), Coming::Modified),
+                    Delta::Modified | Delta::Typechange => {
+                        (delta.new_file().path()?.to_path_buf(), Coming::Modified)
+                    }
                     _ => return None,
                 })
             })
@@ -219,17 +374,37 @@ fn diffs(repo: &Repository, prefix: &Path, base: Option<git2::Oid>, tip: git2::O
 pub(crate) fn standing(folder: &Path) -> Result<notes_core::git::Standing, Problem> {
     let (repo, ..) = place(folder)?;
     // (as the status tells them: the branch by the name `HEAD` gives it, where it names one)
-    let branch = repo.find_reference("HEAD").ok().and_then(|head| head.symbolic_target_bytes().and_then(|to| to.strip_prefix(b"refs/heads/")).map(|name| String::from_utf8_lossy(name).into_owned()));
-    let head = repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string());
-    let merge = if repo.state() == RepositoryState::Merge { merge_heads(&repo).first().map(|id| id.to_string()) } else { None };
-    Ok(notes_core::git::Standing { branch, head, merge })
+    let branch = repo.find_reference("HEAD").ok().and_then(|head| {
+        head.symbolic_target_bytes()
+            .and_then(|to| to.strip_prefix(b"refs/heads/"))
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+    });
+    let head = repo
+        .head()
+        .ok()
+        .and_then(|head| head.target())
+        .map(|id| id.to_string());
+    let merge = if repo.state() == RepositoryState::Merge {
+        merge_heads(&repo).first().map(|id| id.to_string())
+    } else {
+        None
+    };
+    Ok(notes_core::git::Standing {
+        branch,
+        head,
+        merge,
+    })
 }
 
 /// What is expected of the repository of the vault in `folder` right before something is
 /// done to it (`notes_core::git::Expecting`) holds: it stands as it is to (`stands`), and
 /// — for a file a tool of the agent marks as resolved — the file at `settles` is none
 /// that is the user's alone, as the merge has its sides at this moment.
-pub(crate) fn expected(folder: &Path, expect: Option<&notes_core::git::Expecting>, settles: Option<&Path>) -> Result<(), Problem> {
+pub(crate) fn expected(
+    folder: &Path,
+    expect: Option<&notes_core::git::Expecting>,
+    settles: Option<&Path>,
+) -> Result<(), Problem> {
     let Some(expect) = expect else { return Ok(()) };
     stands(folder, expect.standing.as_ref())?;
     match settles.filter(|_| expect.agent) {
@@ -255,11 +430,23 @@ pub(crate) fn in_conflict(folder: &Path, rel: &Path) -> Result<Option<bool>, Pro
     let (repo, root, prefix) = place(folder)?;
     let mut index = repo.index().map_err(told)?;
     index.read(true).map_err(told)?;
-    if yours(&repo, &index, &root, &prefix).iter().any(|theirs| theirs == rel) {
+    if yours(&repo, &index, &root, &prefix)
+        .iter()
+        .any(|theirs| theirs == rel)
+    {
         return Ok(Some(true));
     }
-    let at = |side: &git2::IndexEntry| held(&root, &git_path(&side.path)).strip_prefix(&prefix).is_ok_and(|at| at == rel);
-    let conflicted = index.conflicts().map_err(told)?.flatten().any(|conflict| [&conflict.ancestor, &conflict.our, &conflict.their].into_iter().flatten().any(at));
+    let at = |side: &git2::IndexEntry| {
+        held(&root, &git_path(&side.path))
+            .strip_prefix(&prefix)
+            .is_ok_and(|at| at == rel)
+    };
+    let conflicted = index.conflicts().map_err(told)?.flatten().any(|conflict| {
+        [&conflict.ancestor, &conflict.our, &conflict.their]
+            .into_iter()
+            .flatten()
+            .any(at)
+    });
     Ok(conflicted.then_some(false))
 }
 
@@ -269,18 +456,32 @@ pub(crate) fn in_conflict(folder: &Path, rel: &Path) -> Result<Option<bool>, Pro
 /// them; the first bytes of those that are read).
 fn yours(repo: &Repository, index: &git2::Index, root: &Path, prefix: &Path) -> Vec<PathBuf> {
     let unreadable = |entry: &git2::IndexEntry| {
-        let size = repo.odb().and_then(|objects| objects.read_header(entry.id)).map(|(size, _)| size as u64);
+        let size = repo
+            .odb()
+            .and_then(|objects| objects.read_header(entry.id))
+            .map(|(size, _)| size as u64);
         match size {
-            Ok(size) if size <= notes_core::git::DIFF_MAX => repo.find_blob(entry.id).is_ok_and(|blob| blob.content().iter().take(8000).any(|byte| *byte == 0)),
+            Ok(size) if size <= notes_core::git::DIFF_MAX => repo
+                .find_blob(entry.id)
+                .is_ok_and(|blob| blob.content().iter().take(8000).any(|byte| *byte == 0)),
             _ => true,
         }
     };
     let mut yours = vec![];
     for conflict in index.conflicts().into_iter().flatten().flatten() {
-        let sides: Vec<&git2::IndexEntry> = [&conflict.ancestor, &conflict.our, &conflict.their].into_iter().flatten().collect();
-        let Some(path) = sides.first().map(|side| held(root, &git_path(&side.path))) else { continue };
-        let Ok(rel) = path.strip_prefix(prefix) else { continue };
-        let hidden = rel.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.'));
+        let sides: Vec<&git2::IndexEntry> = [&conflict.ancestor, &conflict.our, &conflict.their]
+            .into_iter()
+            .flatten()
+            .collect();
+        let Some(path) = sides.first().map(|side| held(root, &git_path(&side.path))) else {
+            continue;
+        };
+        let Ok(rel) = path.strip_prefix(prefix) else {
+            continue;
+        };
+        let hidden = rel
+            .components()
+            .any(|part| part.as_os_str().to_string_lossy().starts_with('.'));
         if hidden || sides.iter().any(|side| unreadable(side)) {
             yours.push(rel.to_path_buf());
         }
@@ -293,9 +494,14 @@ fn yours(repo: &Repository, index: &git2::Index, root: &Path, prefix: &Path) -> 
 /// What was asked for and allowed is done where the repository stands as it stood then
 /// (`expect`), and not where it does not: another commit is checked out, the merge it was
 /// of is over, or another one is going on. Looked at right before it is done.
-pub(crate) fn stands(folder: &Path, expect: Option<&notes_core::git::Standing>) -> Result<(), Problem> {
+pub(crate) fn stands(
+    folder: &Path,
+    expect: Option<&notes_core::git::Standing>,
+) -> Result<(), Problem> {
     match expect {
-        Some(expect) if standing(folder)? != *expect => Err(refused("The repository is not as it was when this was asked for (another branch or commit is checked out, or the merge is over or another one): nothing was done.")),
+        Some(expect) if standing(folder)? != *expect => Err(refused(
+            "The repository is not as it was when this was asked for (another branch or commit is checked out, or the merge is over or another one): nothing was done.",
+        )),
         _ => Ok(()),
     }
 }
@@ -306,15 +512,34 @@ pub(crate) fn stands(folder: &Path, expect: Option<&notes_core::git::Standing>) 
 /// repository while a merge goes on (their sizes; of those that can be compared, their
 /// first bytes); remember them by their names in the index if a merge with hundreds of
 /// conflicts reads slowly.
-fn merge_of_now(repo: &Repository, index: &git2::Index, root: &Path, prefix: &Path, upstream: Option<&Upstream>) -> Option<notes_core::git::Merge> {
+fn merge_of_now(
+    repo: &Repository,
+    index: &git2::Index,
+    root: &Path,
+    prefix: &Path,
+    upstream: Option<&Upstream>,
+) -> Option<notes_core::git::Merge> {
     let head = *merge_heads(repo).first()?;
     // what it is called: the branch that is followed, where that stands at it; else
     // another branch that does; else its name cut short
     let stands_at = |name: &str| repo.refname_to_id(name).ok() == Some(head);
-    let followed = upstream.map(|upstream| upstream.name.clone()).filter(|name| stands_at(&format!("refs/remotes/{name}")));
-    let other = || repo.references().ok()?.flatten().filter(|at| at.is_branch() || at.is_remote()).find(|at| at.target() == Some(head)).and_then(|at| at.shorthand().ok().map(str::to_string));
+    let followed = upstream
+        .map(|upstream| upstream.name.clone())
+        .filter(|name| stands_at(&format!("refs/remotes/{name}")));
+    let other = || {
+        repo.references()
+            .ok()?
+            .flatten()
+            .filter(|at| at.is_branch() || at.is_remote())
+            .find(|at| at.target() == Some(head))
+            .and_then(|at| at.shorthand().ok().map(str::to_string))
+    };
     let incoming = followed.or_else(other).unwrap_or_else(|| short(repo, head));
-    Some(notes_core::git::Merge { head: head.to_string(), incoming, yours: yours(repo, index, root, prefix) })
+    Some(notes_core::git::Merge {
+        head: head.to_string(),
+        incoming,
+        yours: yours(repo, index, root, prefix),
+    })
 }
 
 /// The branch of a remote that the branch `local` (`refs/heads/…`) follows, and how far the
@@ -324,8 +549,18 @@ fn upstream(repo: &Repository, local: &[u8]) -> Option<Upstream> {
     let name = repo.branch_upstream_name(local).ok()?;
     let name = std::str::from_utf8(&name).ok()?;
     let tip = repo.refname_to_id(name).ok()?;
-    let (ahead, behind) = repo.graph_ahead_behind(repo.refname_to_id(local).ok()?, tip).ok()?;
-    Some(Upstream { name: name.strip_prefix("refs/remotes/").unwrap_or(name).to_string(), ahead, behind, tip: tip.to_string() })
+    let (ahead, behind) = repo
+        .graph_ahead_behind(repo.refname_to_id(local).ok()?, tip)
+        .ok()?;
+    Some(Upstream {
+        name: name
+            .strip_prefix("refs/remotes/")
+            .unwrap_or(name)
+            .to_string(),
+        ahead,
+        behind,
+        tip: tip.to_string(),
+    })
 }
 
 /// The files below `prefix` of the worktree in `root` that are not as the commit checked
@@ -341,28 +576,60 @@ fn upstream(repo: &Repository, local: &[u8]) -> Option<Upstream> {
 /// git named in either are compared with the commit itself (`net`). That reads those files,
 /// and none of the others: all of the worktree against the commit would be one rule for
 /// both cases, and reads every file of the vault each time (a second for a gigabyte).
-pub(crate) fn changes(repo: &Repository, root: &Path, prefix: &Path) -> Result<Changes, git2::Error> {
+pub(crate) fn changes(
+    repo: &Repository,
+    root: &Path,
+    prefix: &Path,
+) -> Result<Changes, git2::Error> {
     let mut options = StatusOptions::new();
     // (the index is read and never written: a reading changes nothing below `.git`, so it
     // is no change that asks for another reading. Submodules are left out: the commit
     // of all of the vault must leave them alone as well, so that the two agree)
-    options.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false).exclude_submodules(true).renames_index_to_workdir(true).update_index(false);
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .exclude_submodules(true)
+        .renames_index_to_workdir(true)
+        .update_index(false);
     // Git is asked for the vault's folder alone where its name is spelled in one way but
     // for large and small letters, which git tells apart as the file system does (the
     // folder as it is spelled, not as a pattern; git's paths have `/` on every system). A
     // name with other letters git may hold in another spelling than the folder has
     // (`held`): all is asked for then, and what is outside is left out below, as it is in
     // any case.
-    let below: Option<Vec<_>> = prefix.components().map(|c| if let Component::Normal(part) = c { part.to_str().filter(|part| part.is_ascii()) } else { None }).collect();
+    let below: Option<Vec<_>> = prefix
+        .components()
+        .map(|c| {
+            if let Component::Normal(part) = c {
+                part.to_str().filter(|part| part.is_ascii())
+            } else {
+                None
+            }
+        })
+        .collect();
     if let Some(below) = below.filter(|below| !below.is_empty()) {
-        options.pathspec(below.join("/")).disable_pathspec_match(true);
+        options
+            .pathspec(below.join("/"))
+            .disable_pathspec_match(true);
     }
     let statuses = repo.statuses(Some(&mut options))?;
-    let staged = Status::INDEX_NEW | Status::INDEX_MODIFIED | Status::INDEX_DELETED | Status::INDEX_RENAMED | Status::INDEX_TYPECHANGE;
+    let staged = Status::INDEX_NEW
+        | Status::INDEX_MODIFIED
+        | Status::INDEX_DELETED
+        | Status::INDEX_RENAMED
+        | Status::INDEX_TYPECHANGE;
     // by the paths git has for them; of two for one path the first stands (`Changes::new`):
     // that a file conflicts is said by the index alone
-    let mut told: Vec<(PathBuf, Kind)> = statuses.iter().filter(|entry| entry.status().contains(Status::CONFLICTED)).filter_map(|entry| Some((now(&entry)?.to_path_buf(), Kind::Conflicted))).collect();
-    if statuses.iter().any(|entry| entry.status().intersects(staged)) {
+    let mut told: Vec<(PathBuf, Kind)> = statuses
+        .iter()
+        .filter(|entry| entry.status().contains(Status::CONFLICTED))
+        .filter_map(|entry| Some((now(&entry)?.to_path_buf(), Kind::Conflicted)))
+        .collect();
+    if statuses
+        .iter()
+        .any(|entry| entry.status().intersects(staged))
+    {
         told.extend(net(repo, &statuses)?);
     } else {
         told.extend(statuses.iter().filter_map(|entry| {
@@ -382,33 +649,59 @@ pub(crate) fn changes(repo: &Repository, root: &Path, prefix: &Path) -> Result<C
     }
     // (a name has one spelling where it is of plain letters and the repository tells large
     // and small ones apart: nothing is asked of the folders then)
-    let folds = repo.config().and_then(|config| config.get_bool("core.ignorecase")).unwrap_or(false);
+    let folds = repo
+        .config()
+        .and_then(|config| config.get_bool("core.ignorecase"))
+        .unwrap_or(false);
     // (and nothing the commit of all leaves alone: `left_alone`)
-    let files = told.into_iter().filter(|(path, _)| !left_alone(root, path)).filter_map(|(path, kind)| {
-        let plain = !folds && path.to_str().is_some_and(str::is_ascii);
-        let held = if plain { path } else { held(root, &path) };
-        Some(FileChange { rel: held.strip_prefix(prefix).ok()?.to_path_buf(), kind })
-    });
+    let files = told
+        .into_iter()
+        .filter(|(path, _)| !left_alone(root, path))
+        .filter_map(|(path, kind)| {
+            let plain = !folds && path.to_str().is_some_and(str::is_ascii);
+            let held = if plain { path } else { held(root, &path) };
+            Some(FileChange {
+                rel: held.strip_prefix(prefix).ok()?.to_path_buf(),
+                kind,
+            })
+        });
     Ok(Changes::new(files.collect()))
 }
 
 /// The path of the worktree a status entry is about, as the file is called now.
 fn now<'a>(entry: &'a StatusEntry<'_>) -> Option<&'a Path> {
-    entry.index_to_workdir().and_then(|d| d.new_file().path()).or_else(|| entry.head_to_index().and_then(|d| d.new_file().path()))
+    entry
+        .index_to_workdir()
+        .and_then(|d| d.new_file().path())
+        .or_else(|| entry.head_to_index().and_then(|d| d.new_file().path()))
 }
 
 /// How the files `statuses` names — under their old names and their new ones — differ from
 /// the commit checked out, whatever the index says of them: one comparison of that commit
 /// with the worktree for all of them, in which only those files are read. Renames are found
 /// among them, a file git was never told of included.
-fn net(repo: &Repository, statuses: &git2::Statuses<'_>) -> Result<Vec<(PathBuf, Kind)>, git2::Error> {
+fn net(
+    repo: &Repository,
+    statuses: &git2::Statuses<'_>,
+) -> Result<Vec<(PathBuf, Kind)>, git2::Error> {
     let mut options = DiffOptions::new();
     // (the paths as they are spelled, looked up and not matched one by one)
     // (a file that became a link, or a link a file, is one change, not a deletion and an addition)
-    options.disable_pathspec_match(true).include_untracked(true).recurse_untracked_dirs(true).include_typechange(true).ignore_submodules(true);
+    options
+        .disable_pathspec_match(true)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_typechange(true)
+        .ignore_submodules(true);
     for entry in statuses.iter() {
-        for delta in [entry.head_to_index(), entry.index_to_workdir()].into_iter().flatten() {
-            for path in [delta.old_file().path(), delta.new_file().path()].into_iter().flatten() {
+        for delta in [entry.head_to_index(), entry.index_to_workdir()]
+            .into_iter()
+            .flatten()
+        {
+            for path in [delta.old_file().path(), delta.new_file().path()]
+                .into_iter()
+                .flatten()
+            {
                 options.pathspec(path);
             }
         }
@@ -416,7 +709,9 @@ fn net(repo: &Repository, statuses: &git2::Statuses<'_>) -> Result<Vec<(PathBuf,
     // (none: there is no commit yet, and every file is new)
     let head = repo.head().ok().and_then(|head| head.peel_to_tree().ok());
     let mut diff = repo.diff_tree_to_workdir(head.as_ref(), Some(&mut options))?;
-    diff.find_similar(Some(DiffFindOptions::new().renames(true).for_untracked(true)))?;
+    diff.find_similar(Some(
+        DiffFindOptions::new().renames(true).for_untracked(true),
+    ))?;
     let told = diff.deltas().filter_map(|delta| {
         let (was, is) = (delta.old_file().path(), delta.new_file().path());
         Some(match delta.status() {
@@ -431,8 +726,15 @@ fn net(repo: &Repository, statuses: &git2::Statuses<'_>) -> Result<Vec<(PathBuf,
     // comparison, and is in the next commit all the same: told last, so that what the
     // comparison says of the path stands (`Changes::new`).
     let gone = Status::WT_DELETED | Status::WT_RENAMED;
-    let kept = statuses.iter().filter(|entry| entry.status().contains(Status::INDEX_NEW) && !entry.status().intersects(gone));
-    let kept = kept.filter_map(|entry| Some((entry.head_to_index()?.new_file().path()?.to_path_buf(), Kind::Added)));
+    let kept = statuses.iter().filter(|entry| {
+        entry.status().contains(Status::INDEX_NEW) && !entry.status().intersects(gone)
+    });
+    let kept = kept.filter_map(|entry| {
+        Some((
+            entry.head_to_index()?.new_file().path()?.to_path_buf(),
+            Kind::Added,
+        ))
+    });
     Ok(told.chain(kept).collect())
 }
 
@@ -455,10 +757,17 @@ fn held(root: &Path, path: &Path) -> PathBuf {
         there = above;
     }
     loop {
-        if let Some(held) = real(&root.join(there)).and_then(|held| held.strip_prefix(root).map(Path::to_path_buf).ok()) {
-            return rest.iter().rev().fold(held, |spelled, part| spelled.join(part));
+        if let Some(held) = real(&root.join(there))
+            .and_then(|held| held.strip_prefix(root).map(Path::to_path_buf).ok())
+        {
+            return rest
+                .iter()
+                .rev()
+                .fold(held, |spelled, part| spelled.join(part));
         }
-        let (Some(above), Some(name)) = (there.parent(), there.file_name()) else { return path.to_path_buf() };
+        let (Some(above), Some(name)) = (there.parent(), there.file_name()) else {
+            return path.to_path_buf();
+        };
         rest.push(name.to_os_string());
         there = above;
     }
@@ -469,7 +778,13 @@ fn held(root: &Path, path: &Path) -> PathBuf {
 fn listed(dir: &Path, file: &Path) -> Option<std::ffi::OsString> {
     use std::os::unix::fs::{DirEntryExt, MetadataExt};
     let number = std::fs::symlink_metadata(file).ok()?.ino();
-    Some(std::fs::read_dir(dir).ok()?.flatten().find(|entry| entry.ino() == number)?.file_name())
+    Some(
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .find(|entry| entry.ino() == number)?
+            .file_name(),
+    )
 }
 
 /// (Not asked where a folder has no numbers for its files: the name git has stands.)
@@ -529,7 +844,11 @@ pub(crate) const LOOK_UP: usize = 200;
 /// matters.
 pub(crate) fn log(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) {
     if let Err(e) = walk(folder, rel, step) {
-        step(Step::Page(Page { commits: vec![], more: false, head: None, problem: Some(Problem::Other(e.message().to_string())),
+        step(Step::Page(Page {
+            commits: vec![],
+            more: false,
+            head: None,
+            problem: Some(Problem::Other(e.message().to_string())),
             #[cfg(test)]
             looked: 0,
         }));
@@ -555,9 +874,15 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
         }
         Err(e) => return Err(e),
     };
-    let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
+    let place = repo
+        .workdir()
+        .and_then(real)
+        .and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
     // (no commit yet: no file has a history)
-    let (Some((prefix, root)), Some(first)) = (place, repo.head().ok().and_then(|head| head.peel_to_commit().ok())) else {
+    let (Some((prefix, root)), Some(first)) = (
+        place,
+        repo.head().ok().and_then(|head| head.peel_to_commit().ok()),
+    ) else {
         step(nothing(None));
         return Ok(());
     };
@@ -610,7 +935,11 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
             };
             theres.push(there);
         }
-        let mut changed = if theres.is_empty() { here.is_some() } else { theres.iter().all(|there| *there != here) };
+        let mut changed = if theres.is_empty() {
+            here.is_some()
+        } else {
+            theres.iter().all(|there| *there != here)
+        };
         // ponytail: of two sides with more than one commit in common that is no
         // ancestor of another (their histories were merged into each other before), git's
         // one best is taken; a merge of more than two is listed as `git log` lists it.
@@ -627,10 +956,18 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
             let author = commit.author();
             page.push(Commit {
                 id: commit.id().to_string(),
-                short: commit.as_object().short_id().ok().and_then(|short| short.as_str().ok().map(str::to_string)).unwrap_or_default(),
+                short: commit
+                    .as_object()
+                    .short_id()
+                    .ok()
+                    .and_then(|short| short.as_str().ok().map(str::to_string))
+                    .unwrap_or_default(),
                 author: String::from_utf8_lossy(author.name_bytes()).into_owned(),
                 time: author.when().seconds(),
-                summary: commit.summary_bytes().map(|line| String::from_utf8_lossy(line).into_owned()).unwrap_or_default(),
+                summary: commit
+                    .summary_bytes()
+                    .map(|line| String::from_utf8_lossy(line).into_owned())
+                    .unwrap_or_default(),
             });
             // (a page that ends with the history itself has nothing behind it; whether
             // one that ends before it has, only the commits that follow can tell)
@@ -666,19 +1003,34 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
 /// Part by part: the name the tree has where it has that very name, else the one of its
 /// names that is the same entry of the folder to the file system (`same_entry`); a part the
 /// tree has not at all (a file git was never told of) stays as it is.
-pub(crate) fn as_git_has_it(repo: &Repository, tree: &git2::Tree<'_>, root: &Path, file: &Path) -> PathBuf {
+pub(crate) fn as_git_has_it(
+    repo: &Repository,
+    tree: &git2::Tree<'_>,
+    root: &Path,
+    file: &Path,
+) -> PathBuf {
     let (mut git, mut dir, mut tree) = (PathBuf::new(), root.to_path_buf(), Some(tree.clone()));
-    for part in file.components().filter_map(|c| if let Component::Normal(part) = c { Some(part) } else { None }) {
+    for part in file.components().filter_map(|c| {
+        if let Component::Normal(part) = c {
+            Some(part)
+        } else {
+            None
+        }
+    }) {
         let named = tree.as_ref().and_then(|tree| {
             if let Some(name) = part.to_str().filter(|name| tree.get_name(name).is_some()) {
                 return Some(name.to_string());
             }
-            tree.iter().filter_map(|entry| entry.name().ok().map(str::to_string)).find(|name| same_entry(&dir.join(part), &dir.join(name)))
+            tree.iter()
+                .filter_map(|entry| entry.name().ok().map(str::to_string))
+                .find(|name| same_entry(&dir.join(part), &dir.join(name)))
         });
         // (on into a folder: an entry that is a file is not read for it, whatever its size)
         tree = named.as_deref().zip(tree).and_then(|(name, tree)| {
             let entry = tree.get_name(name)?;
-            (entry.kind() == Some(git2::ObjectType::Tree)).then(|| repo.find_tree(entry.id()).ok()).flatten()
+            (entry.kind() == Some(git2::ObjectType::Tree))
+                .then(|| repo.find_tree(entry.id()).ok())
+                .flatten()
         });
         match named {
             Some(name) => git.push(name),
@@ -704,22 +1056,38 @@ const CONTEXT: u32 = 3;
 /// all changed is changed in every line, unless git is set up to convert them.
 pub(crate) fn diff(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Problem> {
     // (what git said of it, or the system where a file of the folder could not be read)
-    compare(folder, rel, rev).map_err(|e| Problem::Other(e.downcast_ref::<git2::Error>().map_or_else(|| e.to_string(), |git| git.message().to_string())))
+    compare(folder, rel, rev).map_err(|e| {
+        Problem::Other(
+            e.downcast_ref::<git2::Error>()
+                .map_or_else(|| e.to_string(), |git| git.message().to_string()),
+        )
+    })
 }
 
 type Failed = Box<dyn std::error::Error>;
 
 fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Failed> {
     let repo = Repository::discover(folder)?;
-    let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
-    let Some((prefix, root)) = place else { return Ok(FileDiff::default()) };
+    let place = repo
+        .workdir()
+        .and_then(real)
+        .and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
+    let Some((prefix, root)) = place else {
+        return Ok(FileDiff::default());
+    };
     let file = prefix.join(rel);
     let mut options = DiffOptions::new();
-    options.disable_pathspec_match(true).context_lines(CONTEXT).include_typechange(true);
+    options
+        .disable_pathspec_match(true)
+        .context_lines(CONTEXT)
+        .include_typechange(true);
     let diff = match rev {
         None => {
             let head = repo.head().ok().and_then(|head| head.peel_to_tree().ok());
-            let path = head.as_ref().map_or_else(|| file.clone(), |tree| as_git_has_it(&repo, tree, &root, &file));
+            let path = head.as_ref().map_or_else(
+                || file.clone(),
+                |tree| as_git_has_it(&repo, tree, &root, &file),
+            );
             // A file the commit has not is new, all of it: read here, from the folder (git
             // is not asked for a file it was never told of: it may spell its name another way).
             // Nothing is read through a link on the way to it: a folder of the vault that
@@ -727,10 +1095,20 @@ fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Fai
             // and sent to the agent (`suggest`). Git does not go through one either: to it
             // a file below is not there.
             let linked = through_a_link(&root, &file);
-            if head.as_ref().is_none_or(|tree| tree.get_path(&path).is_err()) {
-                return if linked { Ok(FileDiff::default()) } else { all_new(&root.join(&file)) };
+            if head
+                .as_ref()
+                .is_none_or(|tree| tree.get_path(&path).is_err())
+            {
+                return if linked {
+                    Ok(FileDiff::default())
+                } else {
+                    all_new(&root.join(&file))
+                };
             }
-            if !linked && std::fs::symlink_metadata(root.join(&file)).is_ok_and(|on_disk| on_disk.is_file() && on_disk.len() > DIFF_MAX) {
+            if !linked
+                && std::fs::symlink_metadata(root.join(&file))
+                    .is_ok_and(|on_disk| on_disk.is_file() && on_disk.len() > DIFF_MAX)
+            {
                 let mut large = FileDiff::of_too_large();
                 large.kind = Some(Kind::Modified);
                 return Ok(large);
@@ -739,7 +1117,9 @@ fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Fai
             repo.diff_tree_to_workdir(head.as_ref(), Some(&mut options))?
         }
         Some(rev) => {
-            let tree = |id: &str| -> Result<git2::Tree<'_>, git2::Error> { repo.find_commit(git2::Oid::from_str(id)?)?.tree() };
+            let tree = |id: &str| -> Result<git2::Tree<'_>, git2::Error> {
+                repo.find_commit(git2::Oid::from_str(id)?)?.tree()
+            };
             let (was, is) = match rev {
                 // what a pull would bring (`notes_core::git::INCOMING`), as the repository
                 // stands now: the commit where the branch and its upstream last met against
@@ -747,24 +1127,53 @@ fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Fai
                 // is new then. Nothing, where nothing waits.
                 notes_core::git::INCOMING => {
                     let head = repo.find_reference("HEAD")?;
-                    let upstream = head.symbolic_target_bytes().and_then(|local| upstream(&repo, local)).filter(|upstream| upstream.behind > 0);
-                    let (Some(upstream), Some(at)) = (upstream, head.resolve().ok().and_then(|head| head.target())) else { return Ok(FileDiff::default()) };
-                    let base = repo.merge_base(at, git2::Oid::from_str(&upstream.tip)?).ok();
-                    (base.map(|base| tree(&base.to_string())).transpose()?, tree(&upstream.tip)?)
+                    let upstream = head
+                        .symbolic_target_bytes()
+                        .and_then(|local| upstream(&repo, local))
+                        .filter(|upstream| upstream.behind > 0);
+                    let (Some(upstream), Some(at)) =
+                        (upstream, head.resolve().ok().and_then(|head| head.target()))
+                    else {
+                        return Ok(FileDiff::default());
+                    };
+                    let base = repo
+                        .merge_base(at, git2::Oid::from_str(&upstream.tip)?)
+                        .ok();
+                    (
+                        base.map(|base| tree(&base.to_string())).transpose()?,
+                        tree(&upstream.tip)?,
+                    )
                 }
                 // a commit against the one before it
                 _ => {
                     let commit = repo.find_commit(git2::Oid::from_str(rev)?)?;
-                    (commit.parent(0).ok().map(|before| before.tree()).transpose()?, commit.tree()?)
+                    (
+                        commit
+                            .parent(0)
+                            .ok()
+                            .map(|before| before.tree())
+                            .transpose()?,
+                        commit.tree()?,
+                    )
                 }
             };
             // (the name as the later one spells it, or the earlier one where the file went with it)
-            let path = [Some(&is), was.as_ref()].into_iter().flatten().map(|tree| as_git_has_it(&repo, tree, &root, &file)).find(|path| is.get_path(path).is_ok() || was.as_ref().is_some_and(|was| was.get_path(path).is_ok())).unwrap_or_else(|| file.clone());
+            let path = [Some(&is), was.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|tree| as_git_has_it(&repo, tree, &root, &file))
+                .find(|path| {
+                    is.get_path(path).is_ok()
+                        || was.as_ref().is_some_and(|was| was.get_path(path).is_ok())
+                })
+                .unwrap_or_else(|| file.clone());
             options.pathspec(&path);
             repo.diff_tree_to_tree(was.as_ref(), Some(&is), Some(&mut options))?
         }
     };
-    let Some(delta) = diff.get_delta(0) else { return Ok(FileDiff::default()) };
+    let Some(delta) = diff.get_delta(0) else {
+        return Ok(FileDiff::default());
+    };
     // what became of the file as a whole, which is told also where no line of it is
     let kind = match delta.status() {
         Delta::Added | Delta::Untracked => Kind::Added,
@@ -777,11 +1186,19 @@ fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Fai
         diff
     };
     // (the size of what git holds is asked of its header: the file is not read for it)
-    let large = |file: git2::DiffFile<'_>| !file.id().is_zero() && repo.odb().and_then(|odb| odb.read_header(file.id())).is_ok_and(|(size, _)| size as u64 > DIFF_MAX);
+    let large = |file: git2::DiffFile<'_>| {
+        !file.id().is_zero()
+            && repo
+                .odb()
+                .and_then(|odb| odb.read_header(file.id()))
+                .is_ok_and(|(size, _)| size as u64 > DIFF_MAX)
+    };
     if large(delta.old_file()) || large(delta.new_file()) {
         return Ok(told(FileDiff::of_too_large()));
     }
-    let Some(patch) = git2::Patch::from_diff(&diff, 0)? else { return Ok(told(FileDiff::default())) };
+    let Some(patch) = git2::Patch::from_diff(&diff, 0)? else {
+        return Ok(told(FileDiff::default()));
+    };
     if patch.delta().flags().is_binary() {
         return Ok(told(FileDiff::of_binary()));
     }
@@ -798,14 +1215,28 @@ fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Fai
                 // git's remark that the file ends without a line end: no line of the file,
                 // told of the line before it, which is the one that ends so
                 '=' | '>' | '<' => {
-                    lines.last_mut().into_iter().for_each(|last| last.no_newline = true);
+                    lines
+                        .last_mut()
+                        .into_iter()
+                        .for_each(|last| last.no_newline = true);
                     continue;
                 }
                 _ => continue,
             };
-            lines.push(DiffLine { side, old: line.old_lineno(), new: line.new_lineno(), text: text_of(line.content()), no_newline: false });
+            lines.push(DiffLine {
+                side,
+                old: line.old_lineno(),
+                new: line.new_lineno(),
+                text: text_of(line.content()),
+                no_newline: false,
+            });
         }
-        hunks.push((String::from_utf8_lossy(hunk.header()).trim_end().to_string(), lines));
+        hunks.push((
+            String::from_utf8_lossy(hunk.header())
+                .trim_end()
+                .to_string(),
+            lines,
+        ));
     }
     Ok(told(FileDiff::new(hunks)))
 }
@@ -822,7 +1253,13 @@ fn text_of(line: &[u8]) -> String {
 // two is followed); open below the root without following links (openat2,
 // O_NOFOLLOW_ANY) where that gap matters.
 fn through_a_link(root: &Path, file: &Path) -> bool {
-    file.ancestors().skip(1).take_while(|folder| !folder.as_os_str().is_empty()).any(|folder| std::fs::symlink_metadata(root.join(folder)).is_ok_and(|on_disk| on_disk.file_type().is_symlink()))
+    file.ancestors()
+        .skip(1)
+        .take_while(|folder| !folder.as_os_str().is_empty())
+        .any(|folder| {
+            std::fs::symlink_metadata(root.join(folder))
+                .is_ok_and(|on_disk| on_disk.file_type().is_symlink())
+        })
 }
 
 /// The file at `at` as one that is all new: every line of it added. Nothing where it is
@@ -842,14 +1279,23 @@ fn all_new(at: &Path) -> Result<FileDiff, Failed> {
         Err(e) => return Err(e.into()),
     };
     let bytes = if on_disk.file_type().is_symlink() {
-        std::fs::read_link(at)?.to_string_lossy().into_owned().into_bytes()
+        std::fs::read_link(at)?
+            .to_string_lossy()
+            .into_owned()
+            .into_bytes()
     } else if on_disk.is_file() {
         let mut bytes = vec![];
-        std::fs::File::open(at)?.take(DIFF_MAX + 1).read_to_end(&mut bytes)?;
+        std::fs::File::open(at)?
+            .take(DIFF_MAX + 1)
+            .read_to_end(&mut bytes)?;
         bytes
     } else {
         let name = at.file_name().unwrap_or_default().to_string_lossy();
-        return Err(notes_core::i18n::tr("“{}” is no file that can be compared: it is neither a file nor a link.").replace("{}", &name).into());
+        return Err(notes_core::i18n::tr(
+            "“{}” is no file that can be compared: it is neither a file nor a link.",
+        )
+        .replace("{}", &name)
+        .into());
     };
     if bytes.len() as u64 > DIFF_MAX {
         return Ok(new(FileDiff::of_too_large()));
@@ -861,12 +1307,31 @@ fn all_new(at: &Path) -> Result<FileDiff, Failed> {
     if bytes.is_empty() {
         return Ok(new(FileDiff::default()));
     }
-    let mut lines: Vec<DiffLine> = bytes.strip_suffix(b"\n").unwrap_or(&bytes).split(|b| *b == b'\n').zip(1..).map(|(line, n)| DiffLine { side: Side::Added, old: None, new: Some(n), text: text_of(line), no_newline: false }).collect();
+    let mut lines: Vec<DiffLine> = bytes
+        .strip_suffix(b"\n")
+        .unwrap_or(&bytes)
+        .split(|b| *b == b'\n')
+        .zip(1..)
+        .map(|(line, n)| DiffLine {
+            side: Side::Added,
+            old: None,
+            new: Some(n),
+            text: text_of(line),
+            no_newline: false,
+        })
+        .collect();
     if !bytes.ends_with(b"\n") {
-        lines.last_mut().into_iter().for_each(|last| last.no_newline = true);
+        lines
+            .last_mut()
+            .into_iter()
+            .for_each(|last| last.no_newline = true);
     }
     // (as git writes the header of such a stretch: a single line without its count)
-    let header = if lines.len() == 1 { "@@ -0,0 +1 @@".to_string() } else { format!("@@ -0,0 +1,{} @@", lines.len()) };
+    let header = if lines.len() == 1 {
+        "@@ -0,0 +1 @@".to_string()
+    } else {
+        format!("@@ -0,0 +1,{} @@", lines.len())
+    };
     Ok(new(FileDiff::new(vec![(header, lines)])))
 }
 
@@ -876,7 +1341,11 @@ fn all_new(at: &Path) -> Result<FileDiff, Failed> {
 #[cfg(unix)]
 fn same_entry(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let entry = |at: &Path| std::fs::symlink_metadata(at).ok().map(|of| (of.dev(), of.ino()));
+    let entry = |at: &Path| {
+        std::fs::symlink_metadata(at)
+            .ok()
+            .map(|of| (of.dev(), of.ino()))
+    };
     entry(a).is_some_and(|a| Some(a) == entry(b))
 }
 
@@ -891,7 +1360,8 @@ fn same_entry(a: &Path, b: &Path) -> bool {
 fn uses_lfs(at: &Path) -> bool {
     use std::io::Read;
     let mut text = vec![];
-    std::fs::File::open(at).is_ok_and(|file| file.take(1 << 16).read_to_end(&mut text).is_ok()) && String::from_utf8_lossy(&text).contains("filter=lfs")
+    std::fs::File::open(at).is_ok_and(|file| file.take(1 << 16).read_to_end(&mut text).is_ok())
+        && String::from_utf8_lossy(&text).contains("filter=lfs")
 }
 
 /// Whether the commit of all of the vault leaves `path` of the worktree in `root` alone,
@@ -913,7 +1383,9 @@ fn left_alone(root: &Path, path: &Path) -> bool {
 /// said in its own words.
 pub(crate) fn told(e: git2::Error) -> Problem {
     if e.code() == ErrorCode::Locked {
-        return refused("Another git program is working on this repository (its index is locked). Try again when it is done.");
+        return refused(
+            "Another git program is working on this repository (its index is locked). Try again when it is done.",
+        );
     }
     Problem::Other(e.message().to_string())
 }
@@ -926,8 +1398,15 @@ pub(crate) fn refused(why: &str) -> Problem {
 /// The name and the e-mail address git is told for the commits of the repository of the
 /// vault in `folder` (in its own settings or the user's), each empty where it is told none.
 pub(crate) fn who(folder: &Path) -> (String, String) {
-    let config = Repository::discover(folder).and_then(|repo| repo.config()).ok();
-    let told = |key: &str| config.as_ref().and_then(|config| config.get_string(key).ok()).unwrap_or_default();
+    let config = Repository::discover(folder)
+        .and_then(|repo| repo.config())
+        .ok();
+    let told = |key: &str| {
+        config
+            .as_ref()
+            .and_then(|config| config.get_string(key).ok())
+            .unwrap_or_default()
+    };
     (told("user.name"), told("user.email"))
 }
 
@@ -960,7 +1439,10 @@ pub(crate) fn hooks(step: &str) -> &'static Hooks {
 /// calls it with each step's name).
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn hooked(step: &str, folder: PathBuf, then: Between) {
-    hooks(step).lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((folder, std::sync::Arc::new(std::sync::Mutex::new(then))));
+    hooks(step)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((folder, std::sync::Arc::new(std::sync::Mutex::new(then))));
 }
 
 /// The commit in `folder` is between two of its steps: `step` is done.
@@ -969,7 +1451,13 @@ pub(crate) fn between(_folder: &Path, _step: &str) {
     {
         // (the hooks of this folder, taken with the list held for that moment alone: one
         // that waits for its test keeps nobody else's step waiting)
-        let mine: Vec<_> = hooks(_step).lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(of, _)| of == _folder).map(|(_, then)| then.clone()).collect();
+        let mine: Vec<_> = hooks(_step)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(of, _)| of == _folder)
+            .map(|(_, then)| then.clone())
+            .collect();
         for then in mine {
             // (one that is at another step of this folder right now, waiting: not asked twice at once)
             if let Ok(mut then) = then.try_lock() {
@@ -1000,15 +1488,27 @@ const OTHER_OPERATION: &str = "The repository is in the middle of another operat
 /// The repository the vault in `folder` is in, its worktree, and the vault's path below that.
 pub(crate) fn place(folder: &Path) -> Result<(Repository, PathBuf, PathBuf), Problem> {
     let repo = Repository::discover(folder).map_err(told)?;
-    let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
-    let Some((prefix, root)) = place else { return Err(refused("This vault is not a git repository.")) };
+    let place = repo
+        .workdir()
+        .and_then(real)
+        .and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
+    let Some((prefix, root)) = place else {
+        return Err(refused("This vault is not a git repository."));
+    };
     Ok((repo, root, prefix))
 }
 
 /// Not where another git program is at work on the repository: nothing is begun beside it.
 pub(crate) fn unlocked(repo: &Repository) -> Result<(), Problem> {
-    if repo.index().ok().and_then(|index| index.path().map(|at| at.with_extension("lock"))).is_some_and(|lock| lock.exists()) {
-        return Err(refused("Another git program is working on this repository (its index is locked). Try again when it is done."));
+    if repo
+        .index()
+        .ok()
+        .and_then(|index| index.path().map(|at| at.with_extension("lock")))
+        .is_some_and(|lock| lock.exists())
+    {
+        return Err(refused(
+            "Another git program is working on this repository (its index is locked). Try again when it is done.",
+        ));
     }
     Ok(())
 }
@@ -1016,18 +1516,38 @@ pub(crate) fn unlocked(repo: &Repository) -> Result<(), Problem> {
 /// Who makes a commit at the second `now`, as git is told (`Problem::NoIdentity`: it is not).
 fn author(repo: &Repository, now: i64) -> Result<git2::Signature<'static>, Problem> {
     let config = repo.config().map_err(told)?;
-    let known = |key: &str| config.get_string(key).ok().filter(|told| !told.trim().is_empty());
-    let (Some(name), Some(email)) = (known("user.name"), known("user.email")) else { return Err(Problem::NoIdentity) };
+    let known = |key: &str| {
+        config
+            .get_string(key)
+            .ok()
+            .filter(|told| !told.trim().is_empty())
+    };
+    let (Some(name), Some(email)) = (known("user.name"), known("user.email")) else {
+        return Err(Problem::NoIdentity);
+    };
     // (the time is the caller's; how far the user's clock is from Greenwich is asked of git)
-    let offset = repo.signature().map_or(0, |now| now.when().offset_minutes());
+    let offset = repo
+        .signature()
+        .map_or(0, |now| now.when().offset_minutes());
     git2::Signature::new(&name, &email, &git2::Time::new(now, offset)).map_err(told)
 }
 
 /// The branch `branch` is moved from the commit `tip` (none: it has none yet) to `id`, or
 /// not at all. Whether it was: not where it stands elsewhere by now, or another branch is
 /// checked out.
-fn published(repo: &Repository, branch: &str, tip: Option<git2::Oid>, id: git2::Oid, log: &str) -> Result<bool, Problem> {
-    if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) {
+fn published(
+    repo: &Repository,
+    branch: &str,
+    tip: Option<git2::Oid>,
+    id: git2::Oid,
+    log: &str,
+) -> Result<bool, Problem> {
+    if repo
+        .find_reference("HEAD")
+        .map_err(told)?
+        .symbolic_target_bytes()
+        != Some(branch.as_bytes())
+    {
         return Ok(false);
     }
     let published = match tip {
@@ -1044,12 +1564,20 @@ fn published(repo: &Repository, branch: &str, tip: Option<git2::Oid>, id: git2::
 
 /// The short name of the commit `id`.
 fn short(repo: &Repository, id: git2::Oid) -> String {
-    repo.find_object(id, None).and_then(|commit| commit.short_id()).ok().and_then(|short| short.as_str().ok().map(str::to_string)).unwrap_or_else(|| id.to_string())
+    repo.find_object(id, None)
+        .and_then(|commit| commit.short_id())
+        .ok()
+        .and_then(|short| short.as_str().ok().map(str::to_string))
+        .unwrap_or_else(|| id.to_string())
 }
 
 /// The paths `index` holds in conflict, as git has them, each once.
 pub(crate) fn conflicts(index: &git2::Index) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = index.iter().filter(|entry| (entry.flags >> 12) & 3 != 0).map(|entry| git_path(&entry.path)).collect();
+    let mut paths: Vec<PathBuf> = index
+        .iter()
+        .filter(|entry| (entry.flags >> 12) & 3 != 0)
+        .map(|entry| git_path(&entry.path))
+        .collect();
     paths.dedup();
     paths
 }
@@ -1057,7 +1585,11 @@ pub(crate) fn conflicts(index: &git2::Index) -> Vec<PathBuf> {
 /// The commits that are being merged into the one checked out (git's `MERGE_HEAD`); none:
 /// no merge is going on.
 fn merge_heads(repo: &Repository) -> Vec<git2::Oid> {
-    std::fs::read_to_string(repo.path().join("MERGE_HEAD")).unwrap_or_default().lines().filter_map(|line| git2::Oid::from_str(line.trim()).ok()).collect()
+    std::fs::read_to_string(repo.path().join("MERGE_HEAD"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| git2::Oid::from_str(line.trim()).ok())
+        .collect()
 }
 
 /// Not where one of `paths` (as git has them) is a file git is told to change on its way in
@@ -1065,23 +1597,47 @@ fn merge_heads(repo: &Repository) -> Vec<git2::Oid> {
 /// (`working-tree-encoding`): none of that is done here. `rules`: where the rules for that
 /// are read (the `.gitattributes` of the worktree, or of the index of `repo` alone). `why`:
 /// what is said then, before the names of the first of them.
-fn fit(repo: &Repository, root: &Path, prefix: &Path, paths: &[PathBuf], rules: git2::AttrCheckFlags, why: &str) -> Result<(), Problem> {
+fn fit(
+    repo: &Repository,
+    root: &Path,
+    prefix: &Path,
+    paths: &[PathBuf],
+    rules: git2::AttrCheckFlags,
+    why: &str,
+) -> Result<(), Problem> {
     let mut unfit: Vec<(String, String)> = vec![];
     for path in paths {
         for attribute in ["filter", "working-tree-encoding"] {
-            if let git2::AttrValue::String(how) = git2::AttrValue::from_string(repo.get_attr(path, attribute, rules).map_err(told)?) {
-                unfit.push((notes_core::paths::rel_str(held(root, path).strip_prefix(prefix).unwrap_or(path)), format!("{attribute}={how}")));
+            if let git2::AttrValue::String(how) =
+                git2::AttrValue::from_string(repo.get_attr(path, attribute, rules).map_err(told)?)
+            {
+                unfit.push((
+                    notes_core::paths::rel_str(
+                        held(root, path).strip_prefix(prefix).unwrap_or(path),
+                    ),
+                    format!("{attribute}={how}"),
+                ));
             }
         }
     }
-    let Some((_, how)) = unfit.first() else { return Ok(()) };
-    Err(Problem::Other(format!("{} {}", notes_core::i18n::tr(why).replace("{}", how), some(unfit.iter().map(|(name, _)| name.as_str())))))
+    let Some((_, how)) = unfit.first() else {
+        return Ok(());
+    };
+    Err(Problem::Other(format!(
+        "{} {}",
+        notes_core::i18n::tr(why).replace("{}", how),
+        some(unfit.iter().map(|(name, _)| name.as_str()))
+    )))
 }
 
 /// The first few of `names`, as a list to read.
 fn some<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let all: Vec<&str> = names.collect();
-    format!("{}{}", all[..all.len().min(5)].join(", "), if all.len() > 5 { ", …" } else { "" })
+    format!(
+        "{}{}",
+        all[..all.len().min(5)].join(", "),
+        if all.len() > 5 { ", …" } else { "" }
+    )
 }
 
 /// A commit that was made (`commit`).
@@ -1109,7 +1665,15 @@ pub(crate) fn message_of(repo: &Repository, message: &str) -> Result<(String, bo
     let message = git2::message_prettify(message, None).map_err(told)?;
     // (a merge has a message of its own where none is typed: the one git wrote down for it,
     // without the lines that are for its reader alone)
-    let message = if merging && message.trim().is_empty() { git2::message_prettify(repo.message().unwrap_or_else(|_| "Merge".to_string()), Some(b'#')).map_err(told)? } else { message };
+    let message = if merging && message.trim().is_empty() {
+        git2::message_prettify(
+            repo.message().unwrap_or_else(|_| "Merge".to_string()),
+            Some(b'#'),
+        )
+        .map_err(told)?
+    } else {
+        message
+    };
     if message.trim().is_empty() {
         return Err(refused("A commit needs a message that says what changed."));
     }
@@ -1150,28 +1714,50 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     let (repo, root, prefix) = place(folder)?;
     // (the vault's folder was taken away and something else put in its place: no folder to commit)
     if !root.join(&prefix).is_dir() {
-        return Err(refused("The vault's folder is no folder any more: there is nothing of it to commit."));
+        return Err(refused(
+            "The vault's folder is no folder any more: there is nothing of it to commit.",
+        ));
     }
     let (message, merging) = message_of(&repo, message)?;
     // A commit made with no branch checked out belongs to none, and is hard to find again
     // once another is checked out: not made here, where no branch can be made for it.
-    let detached = || refused("No branch is checked out (a detached HEAD): a commit made now would belong to no branch. Check out a branch with your git tool first.");
-    let branch = repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes().and_then(|name| std::str::from_utf8(name).ok().map(str::to_string)).ok_or_else(detached)?;
+    let detached = || {
+        refused(
+            "No branch is checked out (a detached HEAD): a commit made now would belong to no branch. Check out a branch with your git tool first.",
+        )
+    };
+    let branch = repo
+        .find_reference("HEAD")
+        .map_err(told)?
+        .symbolic_target_bytes()
+        .and_then(|name| std::str::from_utf8(name).ok().map(str::to_string))
+        .ok_or_else(detached)?;
     // (none: the branch has no commit yet, and this is its first)
     let tip = match repo.refname_to_id(&branch) {
         Ok(tip) => Some(tip),
         Err(e) if e.code() == ErrorCode::NotFound => None,
         Err(e) => return Err(told(e)),
     };
-    let parent = tip.map(|tip| repo.find_commit(tip)).transpose().map_err(told)?;
+    let parent = tip
+        .map(|tip| repo.find_commit(tip))
+        .transpose()
+        .map_err(told)?;
     let base = match &parent {
         Some(parent) => parent.tree().map_err(told)?,
-        None => repo.find_tree(repo.treebuilder(None).and_then(|empty| empty.write()).map_err(told)?).map_err(told)?,
+        None => repo
+            .find_tree(
+                repo.treebuilder(None)
+                    .and_then(|empty| empty.write())
+                    .map_err(told)?,
+            )
+            .map_err(told)?,
     };
     unlocked(&repo)?;
     // (a merge is concluded also where it changed nothing)
     if !merging && changes(&repo, &root, &prefix).map_err(told)?.is_empty() {
-        return Err(refused("Nothing changed since the last commit: there is nothing to commit."));
+        return Err(refused(
+            "Nothing changed since the last commit: there is nothing to commit.",
+        ));
     }
     let config = repo.config().map_err(told)?;
     let author = author(&repo, now)?;
@@ -1181,11 +1767,33 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     // not tell it); else by where the path is on disk (`held`), as the status does.
     let folds = config.get_bool("core.ignorecase").unwrap_or(false);
     let spelled = as_git_has_it(&repo, &base, &root, &prefix);
-    let plain: Option<Vec<String>> = spelled.components().map(|c| if let Component::Normal(part) = c { part.to_str().filter(|part| part.is_ascii()).map(str::to_string) } else { None }).collect();
+    let plain: Option<Vec<String>> = spelled
+        .components()
+        .map(|c| {
+            if let Component::Normal(part) = c {
+                part.to_str()
+                    .filter(|part| part.is_ascii())
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .collect();
     let in_vault = |path: &Path| match &plain {
         Some(folder) => {
             let mut parts = path.components();
-            folder.iter().all(|of| parts.next().and_then(|part| part.as_os_str().to_str()).is_some_and(|part| if folds { part.eq_ignore_ascii_case(of) } else { part == of }))
+            folder.iter().all(|of| {
+                parts
+                    .next()
+                    .and_then(|part| part.as_os_str().to_str())
+                    .is_some_and(|part| {
+                        if folds {
+                            part.eq_ignore_ascii_case(of)
+                        } else {
+                            part == of
+                        }
+                    })
+            })
         }
         None => held(&root, path).starts_with(&prefix),
     };
@@ -1202,32 +1810,74 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     // A file of the vault that git holds in conflict — also where no merge is going on any
     // more: after a stash that did not apply, say — has the marks of both sides in it, and
     // is not committed so: nothing is, until it is settled.
-    let conflicted: Vec<String> = index.iter().filter(|entry| (entry.flags >> 12) & 3 != 0).map(|entry| git_path(&entry.path)).filter(|path| in_vault(path)).map(|path| notes_core::paths::rel_str(held(&root, &path).strip_prefix(&prefix).unwrap_or(&path))).collect();
+    let conflicted: Vec<String> = index
+        .iter()
+        .filter(|entry| (entry.flags >> 12) & 3 != 0)
+        .map(|entry| git_path(&entry.path))
+        .filter(|path| in_vault(path))
+        .map(|path| {
+            notes_core::paths::rel_str(held(&root, &path).strip_prefix(&prefix).unwrap_or(&path))
+        })
+        .collect();
     if let Some(first) = conflicted.first() {
         return Err(Problem::Other(notes_core::i18n::tr("“{}” has a conflict that is not settled. Settle it with your git tool first: nothing is committed while a file holds both sides of a conflict.").replace("{}", first)));
     }
     // what the index has of the vault now, to tell afterwards what the staging changed
-    let before: HashMap<Vec<u8>, (git2::Oid, u32)> = index.iter().filter(|entry| in_vault(&git_path(&entry.path))).map(|entry| (entry.path, (entry.id, entry.mode))).collect();
+    let before: HashMap<Vec<u8>, (git2::Oid, u32)> = index
+        .iter()
+        .filter(|entry| in_vault(&git_path(&entry.path)))
+        .map(|entry| (entry.path, (entry.id, entry.mode)))
+        .collect();
     // ponytail: a submodule is committed as git's index has it (also where its folder is
     // gone, which is no deletion to commit), not put back to what the last commit had
-    let links: Vec<PathBuf> = index.iter().filter(|entry| entry.mode == u32::from(git2::FileMode::Commit)).map(|entry| git_path(&entry.path)).collect();
-    let ours = |path: &Path| in_vault(path) && !links.iter().any(|link| path.starts_with(link)) && !left_alone(&root, path);
+    let links: Vec<PathBuf> = index
+        .iter()
+        .filter(|entry| entry.mode == u32::from(git2::FileMode::Commit))
+        .map(|entry| git_path(&entry.path))
+        .collect();
+    let ours = |path: &Path| {
+        in_vault(path)
+            && !links.iter().any(|link| path.starts_with(link))
+            && !left_alone(&root, path)
+    };
     // The vault's files: what git has and the folder has changed or has no more, then what
     // git was never told of. Git's own matching narrows that to the folder where its name
     // can be no pattern; which paths are taken is said here in every case.
-    let exact = plain.as_ref().filter(|folder| !folder.is_empty() && !folder.iter().any(|part| part.contains(['*', '?', '[', ']', '\\']))).map(|folder| folder.join("/"));
+    let exact = plain
+        .as_ref()
+        .filter(|folder| {
+            !folder.is_empty()
+                && !folder
+                    .iter()
+                    .any(|part| part.contains(['*', '?', '[', ']', '\\']))
+        })
+        .map(|folder| folder.join("/"));
     let (spec, flags) = match &exact {
-        Some(folder) => (folder.as_str(), git2::IndexAddOption::DISABLE_PATHSPEC_MATCH),
+        Some(folder) => (
+            folder.as_str(),
+            git2::IndexAddOption::DISABLE_PATHSPEC_MATCH,
+        ),
         None => ("*", git2::IndexAddOption::DEFAULT),
     };
     // (0: staged; 1: left as it is)
     let mut take = |path: &Path, _: &[u8]| i32::from(!ours(path));
     index.update_all([spec], Some(&mut take)).map_err(told)?;
-    index.add_all([spec], flags, Some(&mut take)).map_err(told)?;
+    index
+        .add_all([spec], flags, Some(&mut take))
+        .map_err(told)?;
     // What that changed in the index: the files that are staged anew, and (none) those it
     // has no more. This is what is committed beyond the last commit.
-    let mut staged: Vec<(Vec<u8>, Option<git2::IndexEntry>)> = index.iter().filter(|entry| before.get(&entry.path) != Some(&(entry.id, entry.mode))).map(|entry| (entry.path.clone(), Some(entry))).collect();
-    staged.extend(before.keys().filter(|path| index.get_path(&git_path(path), 0).is_none()).map(|path| (path.clone(), None)));
+    let mut staged: Vec<(Vec<u8>, Option<git2::IndexEntry>)> = index
+        .iter()
+        .filter(|entry| before.get(&entry.path) != Some(&(entry.id, entry.mode)))
+        .map(|entry| (entry.path.clone(), Some(entry)))
+        .collect();
+    staged.extend(
+        before
+            .keys()
+            .filter(|path| index.get_path(&git_path(path), 0).is_none())
+            .map(|path| (path.clone(), None)),
+    );
     staged.retain(|(path, _)| in_vault(&git_path(path)));
     // A file that git is told to change on its way in — through a filter (`filter=lfs`, or
     // any other program), or into another encoding (`working-tree-encoding`) — would be
@@ -1240,20 +1890,43 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     // with its marks, on purpose, is not staged anew: it is as it was settled.)
     if merging {
         let settled = match (&parent, &merge_heads(&repo)[..]) {
-            (Some(ours), [theirs]) => of_merge(&repo, ours, *theirs).ok().map(|(_, conflicted)| conflicted),
+            (Some(ours), [theirs]) => of_merge(&repo, ours, *theirs)
+                .ok()
+                .map(|(_, conflicted)| conflicted),
             _ => None,
         };
         for (path, entry) in &staged {
-            let (path, Some(entry)) = (git_path(path), entry) else { continue };
+            let (path, Some(entry)) = (git_path(path), entry) else {
+                continue;
+            };
             // (where the files of the merge cannot be told: every file that is staged)
-            if settled.as_ref().is_none_or(|settled| settled.contains(&path)) && repo.find_blob(entry.id).is_ok_and(|text| has_marks(&repo, &path, text.content())) {
-                let name = notes_core::paths::rel_str(held(&root, &path).strip_prefix(&prefix).unwrap_or(&path));
+            if settled
+                .as_ref()
+                .is_none_or(|settled| settled.contains(&path))
+                && repo
+                    .find_blob(entry.id)
+                    .is_ok_and(|text| has_marks(&repo, &path, text.content()))
+            {
+                let name = notes_core::paths::rel_str(
+                    held(&root, &path).strip_prefix(&prefix).unwrap_or(&path),
+                );
                 return Err(Problem::Other(notes_core::i18n::tr("“{}” has conflict markers (<<<<<<<, >>>>>>>) that were not in it when it was marked as resolved. Edit them away, or use “Git: Mark file resolved (keep conflict markers)”.").replace("{}", &name)));
             }
         }
     }
-    let taken: Vec<PathBuf> = staged.iter().filter(|(_, entry)| entry.is_some()).map(|(path, _)| git_path(path)).collect();
-    fit(&repo, &root, &prefix, &taken, git2::AttrCheckFlags::FILE_THEN_INDEX, "These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:")?;
+    let taken: Vec<PathBuf> = staged
+        .iter()
+        .filter(|(_, entry)| entry.is_some())
+        .map(|(path, _)| git_path(path))
+        .collect();
+    fit(
+        &repo,
+        &root,
+        &prefix,
+        &taken,
+        git2::AttrCheckFlags::FILE_THEN_INDEX,
+        "These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:",
+    )?;
     index.write().map_err(told)?;
     // 3. The tree: the last commit's, with the vault's folder as it is staged now. Nothing
     // that git has outside the vault is in this index any more when its tree is written:
@@ -1261,21 +1934,29 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     // (A merge is of the whole repository, and so is its commit: all of the index, which
     // holds what the merge brought, and the vault as it is staged now.)
     let tree = if merging {
-        repo.find_tree(index.write_tree().map_err(told)?).map_err(told)?
+        repo.find_tree(index.write_tree().map_err(told)?)
+            .map_err(told)?
     } else {
-        let of_vault: Vec<git2::IndexEntry> = index.iter().filter(|entry| in_vault(&git_path(&entry.path))).collect();
+        let of_vault: Vec<git2::IndexEntry> = index
+            .iter()
+            .filter(|entry| in_vault(&git_path(&entry.path)))
+            .collect();
         index.clear().map_err(told)?;
         for entry in &of_vault {
             index.add(entry).map_err(told)?;
         }
-        let all = repo.find_tree(index.write_tree().map_err(told)?).map_err(told)?;
+        let all = repo
+            .find_tree(index.write_tree().map_err(told)?)
+            .map_err(told)?;
         if prefix.as_os_str().is_empty() {
             all
         } else {
             let spelled = as_git_has_it(&repo, &all, &root, &prefix);
             let folder = all.get_path(&spelled).ok().map(|folder| folder.id());
-            let parts: Vec<&std::ffi::OsStr> = spelled.components().map(|part| part.as_os_str()).collect();
-            repo.find_tree(grafted(&repo, Some(&base), &parts, folder).map_err(told)?).map_err(told)?
+            let parts: Vec<&std::ffi::OsStr> =
+                spelled.components().map(|part| part.as_os_str()).collect();
+            repo.find_tree(grafted(&repo, Some(&base), &parts, folder).map_err(told)?)
+                .map_err(told)?
         }
     };
     between(folder, "staged");
@@ -1291,33 +1972,72 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
             parents.push(repo.find_commit(id).map_err(told)?);
         }
     }
-    let id = repo.commit(None, &author, &author, &message, &tree, &parents.iter().collect::<Vec<_>>()).map_err(told)?;
+    let id = repo
+        .commit(
+            None,
+            &author,
+            &author,
+            &message,
+            &tree,
+            &parents.iter().collect::<Vec<_>>(),
+        )
+        .map_err(told)?;
     between(folder, "made");
 
     // 4. The branch moves from where it stood to the commit, or nothing does.
-    let log = format!("commit{}: {}", if tip.is_none() { " (initial)" } else if merging { " (merge)" } else { "" }, message.lines().next().unwrap_or_default());
+    let log = format!(
+        "commit{}: {}",
+        if tip.is_none() {
+            " (initial)"
+        } else if merging {
+            " (merge)"
+        } else {
+            ""
+        },
+        message.lines().next().unwrap_or_default()
+    );
     if !published(&repo, &branch, tip, id, &log)? {
-        return Err(refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was committed; try again."));
+        return Err(refused(
+            "The repository changed meanwhile (another program committed or checked out a branch). Nothing was committed; try again.",
+        ));
     }
     between(folder, "published");
     // (the merge is concluded: what git kept of it below `.git` is taken away)
-    let kept = if merging { repo.cleanup_state().err() } else { None };
+    let kept = if merging {
+        repo.cleanup_state().err()
+    } else {
+        None
+    };
 
     let note = kept.map(|why| notes_core::i18n::tr("The merge was committed, but what git kept of it could not be cleared away ({}): git still tells a merge in progress. Abort that one; the commit stands.").replace("{}", why.message()));
-    Ok(Made { id: id.to_string(), short: short(&repo, id), note })
+    Ok(Made {
+        id: id.to_string(),
+        short: short(&repo, id),
+        note,
+    })
 }
 
 /// The tree `base` (none: an empty one) with the tree `folder` at the path `parts` below it
 /// (none: with nothing there), whatever was at that path or on the way to it before — a
 /// file where a folder is now is replaced. A folder that is left empty by it is not kept.
-fn grafted(repo: &Repository, base: Option<&git2::Tree<'_>>, parts: &[&std::ffi::OsStr], folder: Option<git2::Oid>) -> Result<git2::Oid, git2::Error> {
-    let Some((first, rest)) = parts.split_first() else { return folder.map_or_else(|| repo.treebuilder(None)?.write(), Ok) };
+fn grafted(
+    repo: &Repository,
+    base: Option<&git2::Tree<'_>>,
+    parts: &[&std::ffi::OsStr],
+    folder: Option<git2::Oid>,
+) -> Result<git2::Oid, git2::Error> {
+    let Some((first, rest)) = parts.split_first() else {
+        return folder.map_or_else(|| repo.treebuilder(None)?.write(), Ok);
+    };
     let name = Path::new(first);
     let mut tree = repo.treebuilder(base)?;
     let child = if rest.is_empty() {
         folder
     } else {
-        let below = base.and_then(|base| base.get_path(name).ok()).filter(|entry| entry.kind() == Some(git2::ObjectType::Tree)).and_then(|entry| repo.find_tree(entry.id()).ok());
+        let below = base
+            .and_then(|base| base.get_path(name).ok())
+            .filter(|entry| entry.kind() == Some(git2::ObjectType::Tree))
+            .and_then(|entry| repo.find_tree(entry.id()).ok());
         let below = grafted(repo, below.as_ref(), rest, folder)?;
         (!repo.find_tree(below)?.is_empty()).then_some(below)
     };
@@ -1333,12 +2053,24 @@ fn grafted(repo: &Repository, base: Option<&git2::Tree<'_>>, parts: &[&std::ffi:
 /// repository's own settings, which leaves the user's as they are.
 pub(crate) fn identify(folder: &Path, name: &str, email: &str) -> Result<(), Problem> {
     let (name, email) = (name.trim(), email.trim());
-    if name.is_empty() || email.is_empty() || [name, email].iter().any(|told| told.contains(['<', '>', '\n', '\r'])) {
-        return Err(refused("A name and an e-mail address are both needed, without <, > or line breaks."));
+    if name.is_empty()
+        || email.is_empty()
+        || [name, email]
+            .iter()
+            .any(|told| told.contains(['<', '>', '\n', '\r']))
+    {
+        return Err(refused(
+            "A name and an e-mail address are both needed, without <, > or line breaks.",
+        ));
     }
     let repo = Repository::discover(folder).map_err(told)?;
-    let mut own = repo.config().and_then(|config| config.open_level(git2::ConfigLevel::Local)).map_err(told)?;
-    own.set_str("user.name", name).and_then(|()| own.set_str("user.email", email)).map_err(told)
+    let mut own = repo
+        .config()
+        .and_then(|config| config.open_level(git2::ConfigLevel::Local))
+        .map_err(told)?;
+    own.set_str("user.name", name)
+        .and_then(|()| own.set_str("user.email", email))
+        .map_err(told)
 }
 
 /// The vault's folder `folder` is made a repository, with no commit yet (the first is made
@@ -1351,8 +2083,19 @@ pub(crate) fn init(folder: &Path) -> Result<(), Problem> {
         Err(e) if e.code() == ErrorCode::NotFound => {}
         Err(e) => return Err(told(e)),
     }
-    let branch = git2::Config::open_default().and_then(|config| config.get_string("init.defaultBranch")).ok().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "main".to_string());
-    Repository::init_opts(folder, git2::RepositoryInitOptions::new().initial_head(&branch).no_reinit(true)).map(drop).map_err(told)
+    let branch = git2::Config::open_default()
+        .and_then(|config| config.get_string("init.defaultBranch"))
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "main".to_string());
+    Repository::init_opts(
+        folder,
+        git2::RepositoryInitOptions::new()
+            .initial_head(&branch)
+            .no_reinit(true),
+    )
+    .map(drop)
+    .map_err(told)
 }
 
 /// The remote `origin` of the repository of the vault in `folder` is at `url` from now on:
@@ -1378,9 +2121,22 @@ pub(crate) fn set_remote(folder: &Path, url: &str) -> Result<(), Problem> {
 /// two sides merged in memory), and those `merged` holds in conflict. As git has them, in
 /// their order. A file both sides have alike is none of them, whatever the two began with:
 /// the merge leaves it alone, and so does all that is done about a merge here.
-fn written(repo: &Repository, ours: Option<&git2::Tree<'_>>, merged: &git2::Index) -> Result<Vec<PathBuf>, git2::Error> {
+fn written(
+    repo: &Repository,
+    ours: Option<&git2::Tree<'_>>,
+    merged: &git2::Index,
+) -> Result<Vec<PathBuf>, git2::Error> {
     let diff = repo.diff_tree_to_index(ours, Some(merged), None)?;
-    let mut paths: Vec<PathBuf> = diff.deltas().flat_map(|delta| [delta.old_file().path().map(Path::to_path_buf), delta.new_file().path().map(Path::to_path_buf)]).flatten().collect();
+    let mut paths: Vec<PathBuf> = diff
+        .deltas()
+        .flat_map(|delta| {
+            [
+                delta.old_file().path().map(Path::to_path_buf),
+                delta.new_file().path().map(Path::to_path_buf),
+            ]
+        })
+        .flatten()
+        .collect();
     paths.extend(conflicts(merged));
     paths.sort();
     paths.dedup();
@@ -1393,10 +2149,25 @@ fn written(repo: &Repository, ours: Option<&git2::Tree<'_>>, merged: &git2::Inde
 /// be written over. Said with the names of the first of them.
 // ponytail: all else that stands in a merge's way (a changed file, one git knows nothing
 // of) is the safe checkout's to find (`safely`), which writes nothing where it does
-fn unstaged(repo: &Repository, ours: Option<&git2::Tree<'_>>, staged: &git2::Index, paths: &[PathBuf]) -> Result<(), Problem> {
-    let among = |path: Option<&Path>| path.filter(|path| paths.binary_search_by(|of| of.as_path().cmp(path)).is_ok()).map(notes_core::paths::rel_str);
-    let diff = repo.diff_tree_to_index(ours, Some(staged), None).map_err(told)?;
-    let held: Vec<String> = diff.deltas().filter_map(|delta| among(delta.new_file().path()).or_else(|| among(delta.old_file().path()))).collect();
+fn unstaged(
+    repo: &Repository,
+    ours: Option<&git2::Tree<'_>>,
+    staged: &git2::Index,
+    paths: &[PathBuf],
+) -> Result<(), Problem> {
+    let among = |path: Option<&Path>| {
+        path.filter(|path| paths.binary_search_by(|of| of.as_path().cmp(path)).is_ok())
+            .map(notes_core::paths::rel_str)
+    };
+    let diff = repo
+        .diff_tree_to_index(ours, Some(staged), None)
+        .map_err(told)?;
+    let held: Vec<String> = diff
+        .deltas()
+        .filter_map(|delta| {
+            among(delta.new_file().path()).or_else(|| among(delta.old_file().path()))
+        })
+        .collect();
     if !held.is_empty() {
         return Err(Problem::Other(notes_core::i18n::tr("Files the merge would change have staged changes of their own ({}). Commit or unstage them with your git tool first.").replace("{}", &some(held.iter().map(String::as_str)))));
     }
@@ -1409,10 +2180,13 @@ fn unstaged(repo: &Repository, ours: Option<&git2::Tree<'_>>, staged: &git2::Ind
 /// at all (libgit2 looks at every file before it writes the first).
 fn safely(way: &mut Vec<String>) -> git2::build::CheckoutBuilder<'_> {
     let mut how = git2::build::CheckoutBuilder::new();
-    how.safe().overwrite_ignored(false).notify_on(git2::CheckoutNotificationType::CONFLICT).notify(move |_, path, _, _, _| {
-        way.extend(path.map(notes_core::paths::rel_str));
-        true
-    });
+    how.safe()
+        .overwrite_ignored(false)
+        .notify_on(git2::CheckoutNotificationType::CONFLICT)
+        .notify(move |_, path, _, _, _| {
+            way.extend(path.map(notes_core::paths::rel_str));
+            true
+        });
     how
 }
 
@@ -1456,11 +2230,32 @@ fn restore(repo: &Repository, commit: &git2::Commit<'_>, paths: &[PathBuf]) -> R
     // the way to one, would go with the checkout (it clears the path for what it writes).
     // Looked at before anything is written; a link on the way is left to libgit2, which
     // does not follow it.
-    let root = repo.workdir().ok_or_else(|| refused("This vault is not a git repository."))?;
-    let kind = |path: &Path| std::fs::symlink_metadata(root.join(path)).ok().map(|meta| meta.file_type());
-    let full = |path: &Path| kind(path).is_some_and(|kind| kind.is_dir()) && std::fs::read_dir(root.join(path)).is_ok_and(|mut held| held.next().is_some());
+    let root = repo
+        .workdir()
+        .ok_or_else(|| refused("This vault is not a git repository."))?;
+    let kind = |path: &Path| {
+        std::fs::symlink_metadata(root.join(path))
+            .ok()
+            .map(|meta| meta.file_type())
+    };
+    let full = |path: &Path| {
+        kind(path).is_some_and(|kind| kind.is_dir())
+            && std::fs::read_dir(root.join(path)).is_ok_and(|mut held| held.next().is_some())
+    };
     let file = |path: &Path| kind(path).is_some_and(|kind| !kind.is_dir() && !kind.is_symlink());
-    let way: Vec<String> = paths.iter().filter_map(|path| if full(path) { Some(path.as_path()) } else { path.ancestors().skip(1).find(|above| !above.as_os_str().is_empty() && file(above)) }).map(notes_core::paths::rel_str).collect();
+    let way: Vec<String> = paths
+        .iter()
+        .filter_map(|path| {
+            if full(path) {
+                Some(path.as_path())
+            } else {
+                path.ancestors()
+                    .skip(1)
+                    .find(|above| !above.as_os_str().is_empty() && file(above))
+            }
+        })
+        .map(notes_core::paths::rel_str)
+        .collect();
     if !way.is_empty() {
         return Err(Problem::Other(notes_core::i18n::tr("Something was put where the merge wrote a file ({}), and would be lost. Move it away first; nothing was changed.").replace("{}", &some(way.iter().map(String::as_str)))));
     }
@@ -1468,17 +2263,36 @@ fn restore(repo: &Repository, commit: &git2::Commit<'_>, paths: &[PathBuf]) -> R
     index.read(true).map_err(told)?;
     let zero = git2::IndexTime::new(0, 0);
     let mut back = git2::build::CheckoutBuilder::new();
-    back.force().remove_untracked(true).remove_ignored(true).disable_pathspec_match(true);
+    back.force()
+        .remove_untracked(true)
+        .remove_ignored(true)
+        .disable_pathspec_match(true);
     for path in paths {
         drop(index.conflict_remove(path));
         match tree.get_path(path) {
-            Ok(entry) if entry.kind() != Some(git2::ObjectType::Tree) => index.add(&git2::IndexEntry { ctime: zero, mtime: zero, dev: 0, ino: 0, mode: entry.filemode().cast_unsigned(), uid: 0, gid: 0, file_size: 0, id: entry.id(), flags: 0, flags_extended: 0, path: git_bytes(path) }).map_err(told)?,
+            Ok(entry) if entry.kind() != Some(git2::ObjectType::Tree) => index
+                .add(&git2::IndexEntry {
+                    ctime: zero,
+                    mtime: zero,
+                    dev: 0,
+                    ino: 0,
+                    mode: entry.filemode().cast_unsigned(),
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: entry.id(),
+                    flags: 0,
+                    flags_extended: 0,
+                    path: git_bytes(path),
+                })
+                .map_err(told)?,
             _ => drop(index.remove_path(path)),
         }
         back.path(path);
     }
     index.write().map_err(told)?;
-    repo.checkout_tree(commit.as_object(), Some(&mut back)).map_err(told)
+    repo.checkout_tree(commit.as_object(), Some(&mut back))
+        .map_err(told)
 }
 
 /// What the branch `branch` (`refs/heads/…`) is set up to follow: (the remote, its branch
@@ -1490,7 +2304,12 @@ fn restore(repo: &Repository, commit: &git2::Commit<'_>, paths: &[PathBuf]) -> R
 pub(crate) fn followed(repo: &Repository, branch: &str) -> Option<(String, String)> {
     let name = branch.strip_prefix("refs/heads/")?;
     let config = repo.config().ok()?;
-    let set = |key: &str| config.get_string(&format!("branch.{name}.{key}")).ok().filter(|set| !set.is_empty());
+    let set = |key: &str| {
+        config
+            .get_string(&format!("branch.{name}.{key}"))
+            .ok()
+            .filter(|set| !set.is_empty())
+    };
     Some((set("remote").filter(|remote| remote != ".")?, set("merge")?))
 }
 
@@ -1499,28 +2318,56 @@ pub(crate) fn followed(repo: &Repository, branch: &str) -> Option<(String, Strin
 /// to follow nothing at all. Not (Err) where it follows a branch of this repository
 /// (`branch.….remote = .`: nothing is fetched, pulled or pushed for it here, and what it
 /// follows is not set up anew), nor where it is set up by half: neither is following none.
-pub(crate) fn follows(repo: &Repository, branch: &str) -> Result<Option<(String, String)>, Problem> {
+pub(crate) fn follows(
+    repo: &Repository,
+    branch: &str,
+) -> Result<Option<(String, String)>, Problem> {
     let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-    let config = repo.config().and_then(|mut config| config.snapshot()).map_err(told)?;
-    let set = |key: &str| config.get_string(&format!("branch.{name}.{key}")).ok().filter(|set| !set.is_empty());
+    let config = repo
+        .config()
+        .and_then(|mut config| config.snapshot())
+        .map_err(told)?;
+    let set = |key: &str| {
+        config
+            .get_string(&format!("branch.{name}.{key}"))
+            .ok()
+            .filter(|set| !set.is_empty())
+    };
     match (set("remote"), set("merge")) {
         (None, None) => Ok(None),
-        (Some(here), _) if here == "." => Err(refused("This branch follows a branch of this repository, not one of a remote: fetching, pulling and pushing it are not supported here. Use your git tool.")),
+        (Some(here), _) if here == "." => Err(refused(
+            "This branch follows a branch of this repository, not one of a remote: fetching, pulling and pushing it are not supported here. Use your git tool.",
+        )),
         (Some(remote), Some(theirs)) => Ok(Some((remote, theirs))),
-        _ => Err(refused("This branch is set up to follow a branch only by half (branch.<name>.remote without branch.<name>.merge, or the other way round). Set that right with your git tool.")),
+        _ => Err(refused(
+            "This branch is set up to follow a branch only by half (branch.<name>.remote without branch.<name>.merge, or the other way round). Set that right with your git tool.",
+        )),
     }
 }
 
 /// The branch `branch` of `repo` follows the branch `theirs` of `remote` from now on (both
 /// by their whole names), unless it was given something to follow meanwhile (false).
-pub(crate) fn follow(repo: &Repository, branch: &str, remote: &str, theirs: &str) -> Result<bool, Problem> {
+pub(crate) fn follow(
+    repo: &Repository,
+    branch: &str,
+    remote: &str,
+    theirs: &str,
+) -> Result<bool, Problem> {
     let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-    let mut own = repo.config().and_then(|config| config.open_level(git2::ConfigLevel::Local)).map_err(told)?;
+    let mut own = repo
+        .config()
+        .and_then(|config| config.open_level(git2::ConfigLevel::Local))
+        .map_err(told)?;
     // (only where it still follows none: what another program set meanwhile stays)
-    if ["remote", "merge"].iter().any(|key| own.get_entry(&format!("branch.{name}.{key}")).is_ok()) {
+    if ["remote", "merge"]
+        .iter()
+        .any(|key| own.get_entry(&format!("branch.{name}.{key}")).is_ok())
+    {
         return Ok(false);
     }
-    own.set_str(&format!("branch.{name}.remote"), remote).and_then(|()| own.set_str(&format!("branch.{name}.merge"), theirs)).map_err(told)?;
+    own.set_str(&format!("branch.{name}.remote"), remote)
+        .and_then(|()| own.set_str(&format!("branch.{name}.merge"), theirs))
+        .map_err(told)?;
     Ok(true)
 }
 
@@ -1550,7 +2397,10 @@ pub(crate) fn address(url: &str) -> Option<(Option<&str>, &str, &str)> {
 /// without `://` is a folder, and has nobody to sign in.
 pub(crate) fn shown(url: &str) -> String {
     match (url.split_once("://"), address(url)) {
-        (Some((how, _)), Some((_, host, after))) => format!("{how}://{host}{}", &after[..after.find(['?', '#']).unwrap_or(after.len())]),
+        (Some((how, _)), Some((_, host, after))) => format!(
+            "{how}://{host}{}",
+            &after[..after.find(['?', '#']).unwrap_or(after.len())]
+        ),
         _ => url.to_string(),
     }
 }
@@ -1558,16 +2408,22 @@ pub(crate) fn shown(url: &str) -> String {
 #[cfg(any(test, feature = "test-hooks"))]
 /// A test talks to a server of its own on this machine, which has no certificate
 /// (`crate::test_hooks::Server`): `http://` to this machine is spoken as `https://` is.
-pub(crate) static PLAIN_HTTP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static PLAIN_HTTP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the address `url` is one of a remote that is signed in at: `https://` alone —
 /// what signs in is sent over no other line.
 pub(crate) fn signed_in_at(url: &str) -> bool {
     #[cfg(any(test, feature = "test-hooks"))]
-    if PLAIN_HTTP.load(std::sync::atomic::Ordering::Relaxed) && ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"].iter().any(|own| shown(url).starts_with(own)) {
+    if PLAIN_HTTP.load(std::sync::atomic::Ordering::Relaxed)
+        && ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
+            .iter()
+            .any(|own| shown(url).starts_with(own))
+    {
         return true;
     }
-    url.get(..8).is_some_and(|how| how.eq_ignore_ascii_case("https://"))
+    url.get(..8)
+        .is_some_and(|how| how.eq_ignore_ascii_case("https://"))
 }
 
 /// The host of the address `url` as a sign-in is kept for it: with its port where the
@@ -1578,9 +2434,22 @@ pub(crate) fn site(url: &str) -> Option<String> {
     let (_, host, _) = address(url).filter(|_| signed_in_at(url))?;
     // (the port every such address has unsaid is not said here either: one name for a
     // host, however its address is written)
-    let usual = if url.get(..5).is_some_and(|how| how.eq_ignore_ascii_case("http:")) { ":80" } else { ":443" };
+    let usual = if url
+        .get(..5)
+        .is_some_and(|how| how.eq_ignore_ascii_case("http:"))
+    {
+        ":80"
+    } else {
+        ":443"
+    };
     let host = host.to_ascii_lowercase();
-    Some(host.strip_suffix(usual).filter(|name| !name.contains(':') || name.ends_with(']')).unwrap_or(&host).to_string()).filter(|host| !host.is_empty())
+    Some(
+        host.strip_suffix(usual)
+            .filter(|name| !name.contains(':') || name.ends_with(']'))
+            .unwrap_or(&host)
+            .to_string(),
+    )
+    .filter(|host| !host.is_empty())
 }
 
 /// The account of the password store that what signs in at `site` is kept under.
@@ -1596,7 +2465,10 @@ pub(crate) fn account(site: &str) -> String {
 pub(crate) fn account_for(site: &str, vault: Option<&Path>) -> String {
     match vault {
         // (a host has no blank in it: where the host ends is told without a doubt)
-        Some(vault) => format!("git:{site} vault:{}", notes_core::settings::below_base(vault).to_string_lossy()),
+        Some(vault) => format!(
+            "git:{site} vault:{}",
+            notes_core::settings::below_base(vault).to_string_lossy()
+        ),
         None => account(site),
     }
 }
@@ -1604,7 +2476,14 @@ pub(crate) fn account_for(site: &str, vault: Option<&Path>) -> String {
 /// The host of the address `url`, without its port; empty where it has none.
 pub(crate) fn host(url: &str) -> &str {
     let host = address(url).map_or("", |(_, host, _)| host);
-    if host.starts_with('[') { host.split(']').next().unwrap_or_default().trim_start_matches('[') } else { host.split(':').next().unwrap_or_default() }
+    if host.starts_with('[') {
+        host.split(']')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('[')
+    } else {
+        host.split(':').next().unwrap_or_default()
+    }
 }
 
 /// Whether an address in a running text ends before `c`: at a blank, at what closes a
@@ -1612,7 +2491,12 @@ pub(crate) fn host(url: &str) -> &str {
 /// any character that controls. (A short list, and all of it: what is not on it is taken
 /// for part of the address — and of what is dropped from it.)
 fn ends_an_address(c: char) -> bool {
-    c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | '`' | ',' | ';' | ')' | ']' | '}')
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '<' | '>' | '"' | '\'' | '`' | ',' | ';' | ')' | ']' | '}'
+        )
 }
 
 /// `text` without what an address in it may hold that is for nobody to read: who signs in
@@ -1640,7 +2524,15 @@ pub(crate) fn unsigned(text: &str) -> String {
     let mut before = None;
     let mut letters = text.char_indices().peekable();
     while let Some((at, c)) = letters.next() {
-        let starts = c == '/' && text[at + 1..].starts_with('/') && before.is_none_or(|b: char| b.is_whitespace() || ends_an_address(b) || matches!(b, '(' | '[' | '{' | '=')) && text[at + 2..].chars().next().is_some_and(|next| !next.is_whitespace() && next != '/');
+        let starts = c == '/'
+            && text[at + 1..].starts_with('/')
+            && before.is_none_or(|b: char| {
+                b.is_whitespace() || ends_an_address(b) || matches!(b, '(' | '[' | '{' | '=')
+            })
+            && text[at + 2..]
+                .chars()
+                .next()
+                .is_some_and(|next| !next.is_whitespace() && next != '/');
         if starts {
             marked.push_str(WAY);
             marked.push_str("://");
@@ -1661,9 +2553,18 @@ fn with_a_way(text: &str) -> String {
     while let Some(at) = rest.find("://") {
         let (before, after) = (&rest[..at], &rest[at + 3..]);
         // (what names how it is spoken to: letters, digits, `+`, `.`, `-`, a letter first)
-        let named = before.len() - before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')).len();
-        let scheme = before[before.len() - named..].trim_start_matches(|c: char| !c.is_ascii_alphabetic());
-        clean.push_str(&unnamed(&before[..before.len() - scheme.len()], !scheme.is_empty()));
+        let named = before.len()
+            - before
+                .trim_end_matches(|c: char| {
+                    c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')
+                })
+                .len();
+        let scheme =
+            before[before.len() - named..].trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+        clean.push_str(&unnamed(
+            &before[..before.len() - scheme.len()],
+            !scheme.is_empty(),
+        ));
         clean.push_str(scheme);
         clean.push_str("://");
         rest = after;
@@ -1678,7 +2579,9 @@ fn with_a_way(text: &str) -> String {
             None => after,
         };
         // who signs in, and the host
-        let authority = &own[..own.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace() || c.is_control()).unwrap_or(own.len())];
+        let authority = &own[..own
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace() || c.is_control())
+            .unwrap_or(own.len())];
         let (host, from) = match authority.rfind('@') {
             Some(signs) => (&authority[signs + 1..], signs + 1),
             None => (authority, 0),
@@ -1686,7 +2589,13 @@ fn with_a_way(text: &str) -> String {
         // (a host that is an address in numbers stands in brackets, which are its own)
         let numbers = host.strip_prefix('[').and_then(|within| within.find(']'));
         let host = match numbers {
-            Some(end) => &host[..end + 2 + host[end + 2..].find(ends_an_address).unwrap_or(host.len() - end - 2)],
+            Some(end) => {
+                &host[..end
+                    + 2
+                    + host[end + 2..]
+                        .find(ends_an_address)
+                        .unwrap_or(host.len() - end - 2)]
+            }
             None => &host[..host.find(ends_an_address).unwrap_or(host.len())],
         };
         clean.push_str(host);
@@ -1711,12 +2620,17 @@ fn unnamed(text: &str, followed: bool) -> String {
     let (mut clean, mut rest) = (String::with_capacity(text.len()), text);
     loop {
         let (run, after) = rest.split_at(rest.find(ends_an_address).unwrap_or(rest.len()));
-        let mut signs = run.char_indices().filter(|(at, c)| *c == '@' && run[..*at].contains(':')).filter(|(at, _)| match run[at + 1..].chars().next() {
-            Some(host) => host.is_alphanumeric() || host == '[',
-            None => followed && after.is_empty(),
-        });
+        let mut signs = run
+            .char_indices()
+            .filter(|(at, c)| *c == '@' && run[..*at].contains(':'))
+            .filter(|(at, _)| match run[at + 1..].chars().next() {
+                Some(host) => host.is_alphanumeric() || host == '[',
+                None => followed && after.is_empty(),
+            });
         clean.push_str(signs.next_back().map_or(run, |(at, _)| &run[at + 1..]));
-        let Some(ends) = after.chars().next() else { return clean };
+        let Some(ends) = after.chars().next() else {
+            return clean;
+        };
         clean.push(ends);
         rest = &after[ends.len_utf8()..];
     }
@@ -1755,9 +2669,21 @@ pub(crate) struct Pulled {
 pub(crate) fn merging(folder: &Path) -> Option<Pulled> {
     let (repo, ..) = place(folder).ok()?;
     let branch = merged_into(&repo).ok()?;
-    let upstream = repo.branch_upstream_name(&branch).ok()?.as_str().ok()?.to_string();
+    let upstream = repo
+        .branch_upstream_name(&branch)
+        .ok()?
+        .as_str()
+        .ok()?
+        .to_string();
     let id = repo.refname_to_id(&upstream).ok()?;
-    Some(Pulled { head: repo.refname_to_id(&branch).ok(), branch, upstream, id, adopt: false, plain: true })
+    Some(Pulled {
+        head: repo.refname_to_id(&branch).ok(),
+        branch,
+        upstream,
+        id,
+        adopt: false,
+        plain: true,
+    })
 }
 
 /// The branch a merge is made into: the one checked out in `repo`, by its whole name. Not
@@ -1765,21 +2691,40 @@ pub(crate) fn merging(folder: &Path) -> Option<Pulled> {
 pub(crate) fn merged_into(repo: &Repository) -> Result<String, Problem> {
     match repo.state() {
         RepositoryState::Clean => {}
-        RepositoryState::Merge => return Err(refused("A merge is in progress already: conclude or abort it first.")),
+        RepositoryState::Merge => {
+            return Err(refused(
+                "A merge is in progress already: conclude or abort it first.",
+            ));
+        }
         _ => return Err(refused(OTHER_OPERATION)),
     }
-    let detached = || refused("No branch is checked out (a detached HEAD): there is none to merge into. Check out a branch with your git tool first.");
-    repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes().and_then(|name| std::str::from_utf8(name).ok().map(str::to_string)).ok_or_else(detached)
+    let detached = || {
+        refused(
+            "No branch is checked out (a detached HEAD): there is none to merge into. Check out a branch with your git tool first.",
+        )
+    };
+    repo.find_reference("HEAD")
+        .map_err(told)?
+        .symbolic_target_bytes()
+        .and_then(|name| std::str::from_utf8(name).ok().map(str::to_string))
+        .ok_or_else(detached)
 }
 
 /// Not where a merge cannot start for what the vault below `prefix` of the worktree `root`
 /// holds: a file in conflict (anywhere in `index`), or a change of the vault's.
-pub(crate) fn without_changes(repo: &Repository, index: &git2::Index, root: &Path, prefix: &Path) -> Result<(), Problem> {
+pub(crate) fn without_changes(
+    repo: &Repository,
+    index: &git2::Index,
+    root: &Path,
+    prefix: &Path,
+) -> Result<(), Problem> {
     if let Some(first) = conflicts(index).first() {
         return Err(Problem::Other(notes_core::i18n::tr("“{}” has a conflict that is not settled. Settle it with your git tool first: nothing is merged while a file holds both sides of a conflict.").replace("{}", &notes_core::paths::rel_str(first))));
     }
     if !root.join(prefix).is_dir() || !changes(repo, root, prefix).map_err(told)?.is_empty() {
-        return Err(refused("Commit your changes first: a merge starts from a vault without changes, so that it can be taken back."));
+        return Err(refused(
+            "Commit your changes first: a merge starts from a vault without changes, so that it can be taken back.",
+        ));
     }
     Ok(())
 }
@@ -1825,7 +2770,10 @@ pub(crate) fn merge(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Ou
     let made = merge_of(folder, now, pull)?;
     if let Some(pull) = pull.filter(|pull| pull.adopt) {
         // (not written: the next pull finds the namesake again)
-        drop(place(folder).and_then(|(repo, _, _)| follow(&repo, &pull.branch, "origin", &pull.branch)));
+        drop(
+            place(folder)
+                .and_then(|(repo, _, _)| follow(&repo, &pull.branch, "origin", &pull.branch)),
+        );
     }
     Ok(made)
 }
@@ -1838,24 +2786,52 @@ fn merge_of(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, P
         Err(e) if e.code() == ErrorCode::NotFound => None,
         Err(e) => return Err(told(e)),
     };
-    let nothing = || refused("The branch follows no branch of a remote: there is nothing to merge.");
-    let meanwhile = || refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was merged; try again.");
-    let set_up = repo.branch_upstream_name(&branch).ok().and_then(|name| name.as_str().ok().map(str::to_string));
+    let nothing =
+        || refused("The branch follows no branch of a remote: there is nothing to merge.");
+    let meanwhile = || {
+        refused(
+            "The repository changed meanwhile (another program committed or checked out a branch). Nothing was merged; try again.",
+        )
+    };
+    let set_up = repo
+        .branch_upstream_name(&branch)
+        .ok()
+        .and_then(|name| name.as_str().ok().map(str::to_string));
     let upstream = match pull {
         None => set_up.ok_or_else(nothing)?,
         // (the branch the pull was asked for, following what it followed then)
-        Some(pull) if pull.branch != branch || pull.head != tip || set_up.as_ref().is_some_and(|set_up| *set_up != pull.upstream) || (set_up.is_none() && !pull.adopt) => return Err(meanwhile()),
+        Some(pull)
+            if pull.branch != branch
+                || pull.head != tip
+                || set_up
+                    .as_ref()
+                    .is_some_and(|set_up| *set_up != pull.upstream)
+                || (set_up.is_none() && !pull.adopt) =>
+        {
+            return Err(meanwhile());
+        }
         Some(pull) => pull.upstream.clone(),
     };
     let named = upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream);
-    let unfetched = || Problem::Other(notes_core::i18n::tr("Nothing was fetched of “{}” yet: there is nothing to merge.").replace("{}", named));
+    let unfetched = || {
+        Problem::Other(
+            notes_core::i18n::tr("Nothing was fetched of “{}” yet: there is nothing to merge.")
+                .replace("{}", named),
+        )
+    };
     // What is merged: for a pull the commit that was fetched for it, and no other; else
     // what the repository knows the branch of the remote to stand at.
     let (theirs, annotated) = match pull {
-        Some(pull) => (repo.find_commit(pull.id).map_err(|_| unfetched())?, repo.find_annotated_commit(pull.id).map_err(told)?),
+        Some(pull) => (
+            repo.find_commit(pull.id).map_err(|_| unfetched())?,
+            repo.find_annotated_commit(pull.id).map_err(told)?,
+        ),
         None => {
             let from = repo.find_reference(&upstream).map_err(|_| unfetched())?;
-            (from.peel_to_commit().map_err(told)?, repo.reference_to_annotated_commit(&from).map_err(told)?)
+            (
+                from.peel_to_commit().map_err(told)?,
+                repo.reference_to_annotated_commit(&from).map_err(told)?,
+            )
         }
     };
     unlocked(&repo)?;
@@ -1865,10 +2841,22 @@ fn merge_of(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, P
     }
     let index = repo.index().map_err(told)?;
     without_changes(&repo, &index, &root, &prefix)?;
-    let ours = tip.map(|tip| repo.find_commit(tip)).transpose().map_err(told)?;
-    let our_tree = ours.as_ref().map(git2::Commit::tree).transpose().map_err(told)?;
-    if ours.as_ref().is_some_and(|ours| repo.merge_base(ours.id(), theirs.id()).is_err()) {
-        return Err(refused("The two branches share no history: they cannot be merged here."));
+    let ours = tip
+        .map(|tip| repo.find_commit(tip))
+        .transpose()
+        .map_err(told)?;
+    let our_tree = ours
+        .as_ref()
+        .map(git2::Commit::tree)
+        .transpose()
+        .map_err(told)?;
+    if ours
+        .as_ref()
+        .is_some_and(|ours| repo.merge_base(ours.id(), theirs.id()).is_err())
+    {
+        return Err(refused(
+            "The two branches share no history: they cannot be merged here.",
+        ));
     }
     // What the merge comes to, in memory (for a branch without a commit: the other side),
     // and with it the paths it writes.
@@ -1886,28 +2874,56 @@ fn merge_of(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, P
     // merge, together with the files it is about — which are read from what was merged,
     // as the index of a second look at the repository.
     // (of every path the merge leaves a file at, one in conflict included)
-    let there: Vec<PathBuf> = written.iter().filter(|path| (0..=3).any(|stage| merged.get_path(path, stage).is_some())).cloned().collect();
+    let there: Vec<PathBuf> = written
+        .iter()
+        .filter(|path| (0..=3).any(|stage| merged.get_path(path, stage).is_some()))
+        .cloned()
+        .collect();
     let probe = Repository::open(repo.path()).map_err(told)?;
     probe.set_index(&mut merged).map_err(told)?;
-    fit(&probe, &root, &prefix, &there, git2::AttrCheckFlags::INDEX_ONLY, "These files are kept through a git filter the app cannot run ({}), and the merge would write them unfiltered. Merge with your git tool:")?;
+    fit(
+        &probe,
+        &root,
+        &prefix,
+        &there,
+        git2::AttrCheckFlags::INDEX_ONLY,
+        "These files are kept through a git filter the app cannot run ({}), and the merge would write them unfiltered. Merge with your git tool:",
+    )?;
     drop(probe);
     unstaged(&repo, our_tree.as_ref(), &index, &written)?;
     // ponytail: the branch is moved only from where it stood (`published`); where another
     // program moved it while the files were written, they stay as the merge left them,
     // and that is said — they are not put back
-    let moved = || refused("The branch was moved by another program while the files were brought up to date. The files are as the merge left them, and show as changes against the branch now; nothing is lost. Look at the repository with your git tool.");
+    let moved = || {
+        refused(
+            "The branch was moved by another program while the files were brought up to date. The files are as the merge left them, and show as changes against the branch now; nothing is lost. Look at the repository with your git tool.",
+        )
+    };
 
     if ours.is_none() || (analysis.is_fast_forward() && !wish.is_no_fast_forward()) {
         check_out(&repo, theirs.as_object())?;
         between(folder, "checked out");
-        if !published(&repo, &branch, tip, theirs.id(), &format!("merge {named}: Fast-forward"))? {
+        if !published(
+            &repo,
+            &branch,
+            tip,
+            theirs.id(),
+            &format!("merge {named}: Fast-forward"),
+        )? {
             return Err(moved());
         }
-        return Ok(Outcome::FastForwarded { from: tip.map(|tip| short(&repo, tip)), to: short(&repo, theirs.id()) });
+        return Ok(Outcome::FastForwarded {
+            from: tip.map(|tip| short(&repo, tip)),
+            to: short(&repo, theirs.id()),
+        });
     }
-    let Some(ours) = ours else { return Err(nothing()) };
+    let Some(ours) = ours else {
+        return Err(nothing());
+    };
     if wish.is_fastforward_only() {
-        return Err(refused("Git is set to move a branch on only (merge.ff = only), and this branch has commits of its own: they are not merged here."));
+        return Err(refused(
+            "Git is set to move a branch on only (merge.ff = only), and this branch has commits of its own: they are not merged here.",
+        ));
     }
     // (git's own words for it)
     let message = format!("Merge remote-tracking branch '{named}'\n");
@@ -1916,31 +2932,58 @@ fn merge_of(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, P
         let mut way = vec![];
         // (the two sides are marked in a file as git names them: libgit2 would call the
         // other one by the last part of its name alone)
-        let done = repo.merge(&[&annotated], None, Some(safely(&mut way).our_label("HEAD").their_label(named)));
+        let done = repo.merge(
+            &[&annotated],
+            None,
+            Some(safely(&mut way).our_label("HEAD").their_label(named)),
+        );
         checked(done, &way)?;
         let left = repo.index().map(|index| conflicts(&index)).map_err(told)?;
         // (the message the commit that concludes it has where none is given, as git writes
         // it down: libgit2 names the branch by its whole reference. Not written: it is
         // libgit2's then.)
-        let listed: String = left.iter().map(|path| format!("#\t{}\n", notes_core::paths::rel_str(path))).collect();
-        drop(std::fs::write(repo.path().join("MERGE_MSG"), format!("{message}\n# Conflicts:\n{listed}")));
+        let listed: String = left
+            .iter()
+            .map(|path| format!("#\t{}\n", notes_core::paths::rel_str(path)))
+            .collect();
+        drop(std::fs::write(
+            repo.path().join("MERGE_MSG"),
+            format!("{message}\n# Conflicts:\n{listed}"),
+        ));
         return Ok(Outcome::Conflicts { files: left.len() });
     }
     let author = author(&repo, now)?;
-    let tree = repo.find_tree(merged.write_tree_to(&repo).map_err(told)?).map_err(told)?;
-    let id = repo.commit(None, &author, &author, &message, &tree, &[&ours, &theirs]).map_err(told)?;
+    let tree = repo
+        .find_tree(merged.write_tree_to(&repo).map_err(told)?)
+        .map_err(told)?;
+    let id = repo
+        .commit(None, &author, &author, &message, &tree, &[&ours, &theirs])
+        .map_err(told)?;
     check_out(&repo, &repo.find_object(id, None).map_err(told)?)?;
     between(folder, "checked out");
-    if !published(&repo, &branch, tip, id, &format!("merge {named}: Merge made by the 'ort' strategy."))? {
+    if !published(
+        &repo,
+        &branch,
+        tip,
+        id,
+        &format!("merge {named}: Merge made by the 'ort' strategy."),
+    )? {
         return Err(moved());
     }
-    Ok(Outcome::Merged { id: id.to_string(), short: short(&repo, id) })
+    Ok(Outcome::Merged {
+        id: id.to_string(),
+        short: short(&repo, id),
+    })
 }
 
 /// Whether a folder on the way from `root` to the file at `at` is no folder: something else
 /// stands there (a file, a link), so the file is not gone but cannot be looked at.
 fn no_folder(root: &Path, at: &Path) -> bool {
-    let nearest = at.ancestors().skip(1).take_while(|dir| dir.starts_with(root)).find_map(|dir| std::fs::symlink_metadata(dir).ok());
+    let nearest = at
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .find_map(|dir| std::fs::symlink_metadata(dir).ok());
     nearest.is_some_and(|nearest| !nearest.is_dir())
 }
 
@@ -1962,8 +3005,16 @@ pub(crate) fn resolve(folder: &Path, rel: &Path, anyway: bool) -> Result<Outcome
     let path = match conflicts(&index).into_iter().find(is_it) {
         Some(path) => path,
         None => {
-            let known = index.iter().map(|entry| git_path(&entry.path)).find(is_it).filter(|_| anyway && repo.state() == RepositoryState::Merge);
-            known.ok_or_else(|| Problem::Other(notes_core::i18n::tr("“{}” is not in conflict.").replace("{}", &name)))?
+            let known = index
+                .iter()
+                .map(|entry| git_path(&entry.path))
+                .find(is_it)
+                .filter(|_| anyway && repo.state() == RepositoryState::Merge);
+            known.ok_or_else(|| {
+                Problem::Other(
+                    notes_core::i18n::tr("“{}” is not in conflict.").replace("{}", &name),
+                )
+            })?
         }
     };
     let at = root.join(&path);
@@ -1971,26 +3022,57 @@ pub(crate) fn resolve(folder: &Path, rel: &Path, anyway: bool) -> Result<Outcome
         // (gone, and only then: a file that cannot be looked at is not taken for deleted)
         // (Windows says "not found" also where a file stands in the place of one of its
         // folders, which is told apart elsewhere: the file cannot be looked at, then)
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && no_folder(&root, &at) => return Err(Problem::Other(format!("{name}: {}", std::io::Error::from(std::io::ErrorKind::NotADirectory)))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => index.conflict_remove(&path).map_err(told)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && no_folder(&root, &at) => {
+            return Err(Problem::Other(format!(
+                "{name}: {}",
+                std::io::Error::from(std::io::ErrorKind::NotADirectory)
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            index.conflict_remove(&path).map_err(told)?
+        }
         Err(e) => return Err(Problem::Other(format!("{name}: {e}"))),
         Ok(file) => {
-            if file.is_file() && !anyway && has_marks(&repo, &path, &std::fs::read(&at).map_err(|e| Problem::Other(format!("{name}: {e}")))?) {
+            if file.is_file()
+                && !anyway
+                && has_marks(
+                    &repo,
+                    &path,
+                    &std::fs::read(&at).map_err(|e| Problem::Other(format!("{name}: {e}")))?,
+                )
+            {
                 return Err(Problem::Other(notes_core::i18n::tr("“{}” still has conflict markers (<<<<<<<, >>>>>>>). Edit them away, or use “Git: Mark file resolved (keep conflict markers)”.").replace("{}", &name)));
             }
-            fit(&repo, &root, &prefix, std::slice::from_ref(&path), git2::AttrCheckFlags::FILE_THEN_INDEX, "These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:")?;
+            fit(
+                &repo,
+                &root,
+                &prefix,
+                std::slice::from_ref(&path),
+                git2::AttrCheckFlags::FILE_THEN_INDEX,
+                "These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:",
+            )?;
             index.add_path(&path).map_err(told)?;
         }
     }
     index.write().map_err(told)?;
-    Ok(Outcome::Resolved { rel: rel.to_path_buf() })
+    Ok(Outcome::Resolved {
+        rel: rel.to_path_buf(),
+    })
 }
 
 /// How long the marks of a conflict are in the file at `path` of `repo` (its path in the
 /// repository): seven signs, unless the file is set up for another length
 /// (`conflict-marker-size` in a `.gitattributes`: any number above none, as git takes it).
 pub(crate) fn mark_size(repo: &Repository, path: &Path) -> usize {
-    let set = repo.get_attr(path, "conflict-marker-size", git2::AttrCheckFlags::FILE_THEN_INDEX).ok().flatten().and_then(|size| size.trim().parse().ok());
+    let set = repo
+        .get_attr(
+            path,
+            "conflict-marker-size",
+            git2::AttrCheckFlags::FILE_THEN_INDEX,
+        )
+        .ok()
+        .flatten()
+        .and_then(|size| size.trim().parse().ok());
     set.filter(|size| *size > 0).unwrap_or(7)
 }
 
@@ -2010,18 +3092,33 @@ fn has_marks(repo: &Repository, path: &Path, text: &[u8]) -> bool {
 /// sides (`=======`: also what underlines a heading there) —, and git stages a file that
 /// has one; beside a line that opens or closes, the file is marked anyway.
 pub(crate) fn marked(text: &[u8], size: usize) -> bool {
-    text.split(|byte| *byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line)).any(|line| {
-        let Some(sign) = line.first().copied().filter(|sign| matches!(sign, b'<' | b'>')) else { return false };
-        let run = line.iter().take_while(|byte| **byte == sign).count();
-        run == size && line.get(run).is_none_or(|next| *next == b' ')
-    })
+    text.split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .any(|line| {
+            let Some(sign) = line
+                .first()
+                .copied()
+                .filter(|sign| matches!(sign, b'<' | b'>'))
+            else {
+                return false;
+            };
+            let run = line.iter().take_while(|byte| **byte == sign).count();
+            run == size && line.get(run).is_none_or(|next| *next == b' ')
+        })
 }
 
 /// The files that the merge going on in `repo`, of `theirs` into `ours`, wrote and left in
 /// conflict, told by making the merge once more in memory: (all it wrote, those in conflict).
-fn of_merge(repo: &Repository, ours: &git2::Commit<'_>, theirs: git2::Oid) -> Result<(Vec<PathBuf>, Vec<PathBuf>), git2::Error> {
+fn of_merge(
+    repo: &Repository,
+    ours: &git2::Commit<'_>,
+    theirs: git2::Oid,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), git2::Error> {
     let merged = repo.merge_commits(ours, &repo.find_commit(theirs)?, None)?;
-    Ok((written(repo, Some(&ours.tree()?), &merged)?, conflicts(&merged)))
+    Ok((
+        written(repo, Some(&ours.tree()?), &merged)?,
+        conflicts(&merged),
+    ))
 }
 
 /// The merge that is going on in the repository of the vault in `folder` is given up: the
@@ -2038,9 +3135,16 @@ pub(crate) fn abort(folder: &Path) -> Result<Outcome, Problem> {
         return Err(refused("No merge is in progress."));
     }
     // (what a merge of more than two wrote is not told by the merge of two)
-    let [theirs] = merged[..] else { return Err(refused("More than two branches are being merged: abort this merge with your git tool.")) };
+    let [theirs] = merged[..] else {
+        return Err(refused(
+            "More than two branches are being merged: abort this merge with your git tool.",
+        ));
+    };
     unlocked(&repo)?;
-    let head = repo.head().and_then(|head| head.peel_to_commit()).map_err(told)?;
+    let head = repo
+        .head()
+        .and_then(|head| head.peel_to_commit())
+        .map_err(told)?;
     let (mut wrote, _) = of_merge(&repo, &head, theirs).map_err(told)?;
     let mut index = repo.index().map_err(told)?;
     index.read(true).map_err(told)?;

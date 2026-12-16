@@ -8,7 +8,10 @@
 //! from the row each is (`Changes::row`), when they are drawn.
 use crate::app::{App, Go, RightView};
 use crate::draw;
-use notes_core::git::{Commit, DiffLine, DiffOf, DiffPair, DiffRow, FileChange, IncomingFile, Kind, Mark, Repo, Row, Side, State, Tone};
+use notes_core::git::{
+    Commit, DiffLine, DiffOf, DiffPair, DiffRow, FileChange, IncomingFile, Kind, Mark, Repo, Row,
+    Side, State, Tone,
+};
 use notes_core::i18n::tr;
 use notes_core::paths::rel_str;
 use ratatui::Frame;
@@ -75,7 +78,11 @@ impl History<'_> {
 
     /// The line the entry `nth` begins in.
     fn line_of(&self, nth: usize) -> usize {
-        if nth < self.first() { nth } else { self.first() + 2 * (nth - self.first()) }
+        if nth < self.first() {
+            nth
+        } else {
+            self.first() + 2 * (nth - self.first())
+        }
     }
 
     /// What the line `k` of the list is, and which entry it belongs to (none: to no entry).
@@ -83,8 +90,14 @@ impl History<'_> {
         let first = self.first();
         match (self.uncommitted, k.checked_sub(first)) {
             (Some(kind), None) => Some((Part::Uncommitted(kind), Some(0))),
-            (_, Some(k)) if k / 2 < self.commits.len() => Some((Part::Commit(&self.commits[k / 2], k % 2 == 1), Some(first + k / 2))),
-            (_, Some(k)) if k == 2 * self.commits.len() && self.foot != Foot::None => Some((Part::Foot(self.foot), (self.foot == Foot::More).then_some(first + self.commits.len()))),
+            (_, Some(k)) if k / 2 < self.commits.len() => Some((
+                Part::Commit(&self.commits[k / 2], k % 2 == 1),
+                Some(first + k / 2),
+            )),
+            (_, Some(k)) if k == 2 * self.commits.len() && self.foot != Foot::None => Some((
+                Part::Foot(self.foot),
+                (self.foot == Foot::More).then_some(first + self.commits.len()),
+            )),
             _ => None,
         }
     }
@@ -104,7 +117,11 @@ impl History<'_> {
     /// commit with the line under it).
     fn top(&self, sel: usize, h: usize) -> usize {
         let all = self.head.len() + self.lines();
-        let at = if self.entries() == 0 { 0 } else { self.head.len() + self.line_of(sel) };
+        let at = if self.entries() == 0 {
+            0
+        } else {
+            self.head.len() + self.line_of(sel)
+        };
         (at + 3).saturating_sub(h).min(all.saturating_sub(h))
     }
 }
@@ -131,8 +148,17 @@ enum ComingRow<'a> {
 
 impl<'a> Coming<'a> {
     fn of(repo: &'a Repo) -> Self {
-        let (clashing, coming): (Vec<&IncomingFile>, Vec<&IncomingFile>) = repo.incoming.files().iter().partition(|file| file.clash);
-        Coming { groups: [("Changed here and on the remote", clashing), ("Incoming", coming)].into_iter().filter(|(_, files)| !files.is_empty()).collect() }
+        let (clashing, coming): (Vec<&IncomingFile>, Vec<&IncomingFile>) =
+            repo.incoming.files().iter().partition(|file| file.clash);
+        Coming {
+            groups: [
+                ("Changed here and on the remote", clashing),
+                ("Incoming", coming),
+            ]
+            .into_iter()
+            .filter(|(_, files)| !files.is_empty())
+            .collect(),
+        }
     }
 
     /// how many files: the entries it adds to the list
@@ -184,29 +210,53 @@ impl App {
     /// What Enter or a click on a commit of a file's history does: what the commit changed
     /// in the file is shown in a tab.
     pub(crate) fn open_commit(&mut self, rel: std::path::PathBuf, id: String, new_tab: bool) {
-        self.run(notes_core::command::Command::Show { tab: notes_core::workspace::Tab::Diff { rel, rev: Some(id) }, new_tab });
+        self.run(notes_core::command::Command::Show {
+            tab: notes_core::workspace::Tab::Diff { rel, rev: Some(id) },
+            new_tab,
+        });
     }
 
     /// What Enter or a click on the changes of a file that are not committed does: they
     /// are shown in a tab, against the last commit.
     pub(crate) fn open_uncommitted(&mut self, rel: std::path::PathBuf, new_tab: bool) {
-        self.run(notes_core::command::Command::Show { tab: notes_core::workspace::Tab::Diff { rel, rev: None }, new_tab });
+        self.run(notes_core::command::Command::Show {
+            tab: notes_core::workspace::Tab::Diff { rel, rev: None },
+            new_tab,
+        });
     }
 
     /// The history panel as it is laid out in `w` columns (`History`).
     fn history(&self, w: usize) -> History<'_> {
         let state = self.git_state();
-        let mut shown = History { head: vec![], rel: None, uncommitted: None, commits: &[], foot: Foot::None };
-        let mut say = |tone, text: &str| shown.head.extend(draw::wrap_words(text, w).into_iter().map(|line| (tone, line)));
+        let mut shown = History {
+            head: vec![],
+            rel: None,
+            uncommitted: None,
+            commits: &[],
+            foot: Foot::None,
+        };
+        let mut say = |tone, text: &str| {
+            shown.head.extend(
+                draw::wrap_words(text, w)
+                    .into_iter()
+                    .map(|line| (tone, line)),
+            )
+        };
         let Some(repo) = state.repo() else {
-            state.summary(self.core.git_sync(), std::time::SystemTime::now()).iter().for_each(|(tone, text)| say(*tone, text));
+            state
+                .summary(self.core.git_sync(), std::time::SystemTime::now())
+                .iter()
+                .for_each(|(tone, text)| say(*tone, text));
             return shown;
         };
         let Some(rel) = self.core.git_file() else {
             say(Tone::Muted, tr("No file is shown."));
             return shown;
         };
-        say(Tone::Title, &rel.file_name().unwrap_or_default().to_string_lossy());
+        say(
+            Tone::Title,
+            &rel.file_name().unwrap_or_default().to_string_lossy(),
+        );
         let log = self.core.git_log().filter(|log| log.rel == rel);
         match log {
             None => say(Tone::Muted, tr("Reading the history…")),
@@ -216,7 +266,9 @@ impl App {
                 }
                 match (log.commits.is_empty(), log.reading) {
                     (true, true) => say(Tone::Muted, tr("Reading the history…")),
-                    (true, false) if log.problem.is_none() => say(Tone::Muted, tr("This file is not committed yet.")),
+                    (true, false) if log.problem.is_none() => {
+                        say(Tone::Muted, tr("This file is not committed yet."))
+                    }
                     _ => {}
                 }
             }
@@ -224,7 +276,13 @@ impl App {
         shown.uncommitted = repo.changes.kind(&rel);
         if let Some(log) = log.filter(|log| !log.commits.is_empty()) {
             shown.commits = &log.commits;
-            shown.foot = if log.reading { Foot::Reading } else if log.more { Foot::More } else { Foot::None };
+            shown.foot = if log.reading {
+                Foot::Reading
+            } else if log.more {
+                Foot::More
+            } else {
+                Foot::None
+            };
         }
         shown.rel = Some(rel);
         shown
@@ -245,14 +303,32 @@ impl App {
                 let done = tr("Committed {}.").replace("{}", &short);
                 self.note(note.map_or(done.clone(), |note| format!("{done} {note}")));
             }
-            Outcome::NeedsIdentity { name, .. } => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitName, field: Field::new(&name), error: None })),
+            Outcome::NeedsIdentity { name, .. } => {
+                self.overlay = Some(Overlay::Prompt(Prompt {
+                    ask: Ask::GitName,
+                    field: Field::new(&name),
+                    error: None,
+                }))
+            }
             Outcome::Initialised => self.note(tr("The vault is a git repository now.").to_string()),
             Outcome::RemoteSet => self.note(tr("The remote is set.").to_string()),
             // the remote asks who is there: said, and asked of the user — the name, then
             // the password. A prompt that is left leaves what was said.
             Outcome::Failed(doing, problem @ notes_core::git::Problem::NeedsAuth { .. }) => {
-                let notes_core::git::Problem::NeedsAuth { host, .. } = &problem else { return };
-                self.msg = Some(crate::app::Msg { text: format!("{} {}", tr(notes_core::git::failure_title(doing)), problem.text()), error: true, file: None, until: None, settings: false });
+                let notes_core::git::Problem::NeedsAuth { host, .. } = &problem else {
+                    return;
+                };
+                self.msg = Some(crate::app::Msg {
+                    text: format!(
+                        "{} {}",
+                        tr(notes_core::git::failure_title(doing)),
+                        problem.text()
+                    ),
+                    error: true,
+                    file: None,
+                    until: None,
+                    settings: false,
+                });
                 // (asked once nothing else is open: `App::tick`)
                 self.git_sign_in_due = Some(host.clone());
             }
@@ -267,7 +343,10 @@ impl App {
     }
 
     fn git_state(&self) -> &State {
-        self.core.git.as_ref().map_or(&State::Unknown, |git| git.state())
+        self.core
+            .git
+            .as_ref()
+            .map_or(&State::Unknown, |git| git.state())
     }
 
     /// How many entries the list of git's view that is shown has: what its selection moves
@@ -275,15 +354,26 @@ impl App {
     pub fn git_entries(&self) -> usize {
         match self.right_view {
             RightView::History => self.history(usize::MAX).entries(),
-            _ => self.git_state().repo().map_or(0, |repo| repo.changes.files().len() + Coming::of(repo).len()),
+            _ => self.git_state().repo().map_or(0, |repo| {
+                repo.changes.files().len() + Coming::of(repo).len()
+            }),
         }
     }
 
     /// The changed file that is selected in the git panel, where that is shown — none where
     /// what is selected is a file a pull would change (`Coming`), which is no change here.
     pub(crate) fn git_selected(&self) -> Option<std::path::PathBuf> {
-        let changes = &self.git_state().repo().filter(|_| self.right_view == RightView::Git)?.changes;
-        Some(changes.nth(self.right_sel.min(self.git_entries().saturating_sub(1)))?.rel.clone())
+        let changes = &self
+            .git_state()
+            .repo()
+            .filter(|_| self.right_view == RightView::Git)?
+            .changes;
+        Some(
+            changes
+                .nth(self.right_sel.min(self.git_entries().saturating_sub(1)))?
+                .rel
+                .clone(),
+        )
     }
 
     /// Where the entry `nth` of that list leads.
@@ -296,7 +386,10 @@ impl App {
             None => open_change(repo.changes.nth(nth)?),
             // what a pull would bring to a file is shown in a tab (also of one the remote
             // added, or one deleted here)
-            Some(nth) => Some(Go::Commit(Coming::of(repo).nth(nth)?.rel.clone(), repo.incoming_rev()?)),
+            Some(nth) => Some(Go::Commit(
+                Coming::of(repo).nth(nth)?.rel.clone(),
+                repo.incoming_rev()?,
+            )),
         }
     }
 
@@ -312,8 +405,16 @@ impl App {
             0 if sync.checking => Some(Span::styled("⟳", th.dim())),
             0 => sync.failed.is_some().then(|| Span::styled("!", th.dim())),
             behind => {
-                let mark = if repo.incoming.clashes() > 0 { Mark::Clash } else { Mark::Incoming };
-                let sign = if th.color { '↓' } else { th.git_mark_letter(mark).unwrap_or('↓') };
+                let mark = if repo.incoming.clashes() > 0 {
+                    Mark::Clash
+                } else {
+                    Mark::Incoming
+                };
+                let sign = if th.color {
+                    '↓'
+                } else {
+                    th.git_mark_letter(mark).unwrap_or('↓')
+                };
                 Some(Span::styled(format!("{sign}{behind}"), th.git_mark(mark)))
             }
         }
@@ -327,30 +428,64 @@ impl App {
         // what the panel says of the repository, and what can be done with it from here
         let mut said = state.summary(self.core.git_sync(), std::time::SystemTime::now());
         match (state, self.core.git_doing()) {
-            (_, Some(notes_core::git::Doing::Commit)) => said.push((Tone::Muted, tr("Committing…").to_string())),
+            (_, Some(notes_core::git::Doing::Commit)) => {
+                said.push((Tone::Muted, tr("Committing…").to_string()))
+            }
             // what is asked of the remote: how far it is, and the key that gives it up
             (_, Some(doing)) if doing.remote() => match self.core.git_progress() {
-                Some(at) => said.push((Tone::Muted, format!("{} · {}", at.told(doing), tr("X: cancel")))),
+                Some(at) => said.push((
+                    Tone::Muted,
+                    format!("{} · {}", at.told(doing), tr("X: cancel")),
+                )),
                 None => said.push((Tone::Muted, tr("Merging…").to_string())),
             },
-            (State::NoRepo, _) => said.push((Tone::Muted, tr("Enter: make this folder a git repository").to_string())),
+            (State::NoRepo, _) => said.push((
+                Tone::Muted,
+                tr("Enter: make this folder a git repository").to_string(),
+            )),
             (State::Repo(repo), _) => {
                 if repo.remote.is_none() {
-                    said.push((Tone::Muted, format!("{} ({})", tr("No remote is set."), tr("Git: Set remote…"))));
+                    said.push((
+                        Tone::Muted,
+                        format!("{} ({})", tr("No remote is set."), tr("Git: Set remote…")),
+                    ));
                 }
                 if repo.remote.is_some() {
-                    let (ahead, behind) = repo.upstream.as_ref().map_or((0, 0), |upstream| (upstream.ahead, upstream.behind));
-                    said.push((Tone::Muted, tr("f: fetch · p: pull ↓{} · P: push ↑{}").replacen("{}", &behind.to_string(), 1).replacen("{}", &ahead.to_string(), 1)));
+                    let (ahead, behind) = repo
+                        .upstream
+                        .as_ref()
+                        .map_or((0, 0), |upstream| (upstream.ahead, upstream.behind));
+                    said.push((
+                        Tone::Muted,
+                        tr("f: fetch · p: pull ↓{} · P: push ↑{}")
+                            .replacen("{}", &behind.to_string(), 1)
+                            .replacen("{}", &ahead.to_string(), 1),
+                    ));
                     // the remote has commits the branch has not: it did not take the push
-                    if let Some(told) = self.core.git_outcome().filter(|(_, outcome)| *outcome == notes_core::git::Outcome::PushRejected).and_then(|(_, outcome)| outcome.told()) {
+                    if let Some(told) = self
+                        .core
+                        .git_outcome()
+                        .filter(|(_, outcome)| *outcome == notes_core::git::Outcome::PushRejected)
+                        .and_then(|(_, outcome)| outcome.told())
+                    {
                         said.push((Tone::Warn, told));
                     }
-                    said.extend(repo.remote_hints().into_iter().map(|hint| (Tone::Muted, tr(hint).to_string())));
+                    said.extend(
+                        repo.remote_hints()
+                            .into_iter()
+                            .map(|hint| (Tone::Muted, tr(hint).to_string())),
+                    );
                 }
                 if repo.merging {
-                    said.push((Tone::Muted, tr("r: mark resolved · A: abort merge · c: conclude").to_string()));
+                    said.push((
+                        Tone::Muted,
+                        tr("r: mark resolved · A: abort merge · c: conclude").to_string(),
+                    ));
                     if self.git_agent_can_help() {
-                        said.push((Tone::Muted, tr("a: ask the agent to help with the conflicts").to_string()));
+                        said.push((
+                            Tone::Muted,
+                            tr("a: ask the agent to help with the conflicts").to_string(),
+                        ));
                     }
                 } else if !repo.changes.is_empty() {
                     said.push((Tone::Muted, tr("c: commit").to_string()));
@@ -359,18 +494,38 @@ impl App {
                     let told = self.core.git_suggestion().cloned().unwrap_or_default();
                     if told.asking {
                         said.push((Tone::Muted, tr("Suggesting a commit message…").to_string()));
-                    } else if !self.git_message.is_empty() && Some(&self.git_message) == self.git_suggested.as_ref() {
-                        said.push((Tone::Muted, format!("{} {}", tr("Suggested:"), self.git_message)));
+                    } else if !self.git_message.is_empty()
+                        && Some(&self.git_message) == self.git_suggested.as_ref()
+                    {
+                        said.push((
+                            Tone::Muted,
+                            format!("{} {}", tr("Suggested:"), self.git_message),
+                        ));
                     } else if told.no_agent && self.git_message.is_empty() {
-                        said.push((Tone::Muted, tr("Commit messages are suggested once the agent is set up.").to_string()));
+                        said.push((
+                            Tone::Muted,
+                            tr("Commit messages are suggested once the agent is set up.")
+                                .to_string(),
+                        ));
                     }
                 }
             }
             _ => {}
         }
-        let mut head: Vec<(Tone, String)> = said.into_iter().flat_map(|(tone, text)| draw::wrap_words(&text, w).into_iter().map(move |line| (tone, line))).collect();
+        let mut head: Vec<(Tone, String)> = said
+            .into_iter()
+            .flat_map(|(tone, text)| {
+                draw::wrap_words(&text, w)
+                    .into_iter()
+                    .map(move |line| (tone, line))
+            })
+            .collect();
         // (the changes here, then what a pull would bring)
-        let (rows, at) = match state.repo().map(|repo| (repo, Coming::of(repo))).filter(|(repo, coming)| !repo.changes.is_empty() || coming.len() > 0) {
+        let (rows, at) = match state
+            .repo()
+            .map(|repo| (repo, Coming::of(repo)))
+            .filter(|(repo, coming)| !repo.changes.is_empty() || coming.len() > 0)
+        {
             Some((repo, coming)) => {
                 head.push((Tone::Muted, String::new()));
                 let local = repo.changes.files().len();
@@ -383,7 +538,11 @@ impl App {
             None => (0, 0),
         };
         let all = head.len() + rows;
-        (head, all, (at + 2).saturating_sub(h).min(all.saturating_sub(h)))
+        (
+            head,
+            all,
+            (at + 2).saturating_sub(h).min(all.saturating_sub(h)),
+        )
     }
 
     /// The entry of the list of git's view that is shown in `list`, at the row `y` of the
@@ -395,7 +554,8 @@ impl App {
         let sel = self.right_sel.min(self.git_entries().saturating_sub(1));
         if self.right_view == RightView::History {
             let shown = self.history(list.width as usize);
-            let k = (shown.top(sel, list.height as usize) + (y - list.y) as usize).checked_sub(shown.head.len())?;
+            let k = (shown.top(sel, list.height as usize) + (y - list.y) as usize)
+                .checked_sub(shown.head.len())?;
             return shown.part(k)?.1;
         }
         let (head, _, top) = self.git_lines(sel, list.width as usize, list.height as usize);
@@ -433,16 +593,50 @@ fn draw_history(f: &mut Frame, app: &App, list: Rect, focused: bool) {
         let (line, entry) = match shown.head.get(k) {
             Some((tone, text)) => (Line::styled(text.clone(), said(app, *tone)), None),
             None => match shown.part(k - shown.head.len()) {
-                Some((Part::Uncommitted(kind), entry)) => (Line::styled(draw::cut(&format!("{} {}", kind.letter(), tr("Uncommitted changes")), w), th.git(kind)), entry),
-                Some((Part::Commit(commit, false), entry)) => (Line::raw(draw::cut(&commit.summary, w)), entry),
+                Some((Part::Uncommitted(kind), entry)) => (
+                    Line::styled(
+                        draw::cut(
+                            &format!("{} {}", kind.letter(), tr("Uncommitted changes")),
+                            w,
+                        ),
+                        th.git(kind),
+                    ),
+                    entry,
+                ),
+                Some((Part::Commit(commit, false), entry)) => {
+                    (Line::raw(draw::cut(&commit.summary, w)), entry)
+                }
                 // (the line under it is not marked with it: it is told by its place)
-                Some((Part::Commit(commit, true), _)) => (Line::styled(draw::cut(&format!("  {}  {}  {}", commit.date(), commit.author, commit.short), w), th.dim()), None),
-                Some((Part::Foot(Foot::More), entry)) => (Line::styled(tr("Show more").to_string(), th.accent()), entry),
-                Some((Part::Foot(_), _)) => (Line::styled(draw::cut(tr("Reading the history…"), w), th.dim()), None),
+                Some((Part::Commit(commit, true), _)) => (
+                    Line::styled(
+                        draw::cut(
+                            &format!("  {}  {}  {}", commit.date(), commit.author, commit.short),
+                            w,
+                        ),
+                        th.dim(),
+                    ),
+                    None,
+                ),
+                Some((Part::Foot(Foot::More), entry)) => (
+                    Line::styled(tr("Show more").to_string(), th.accent()),
+                    entry,
+                ),
+                Some((Part::Foot(_), _)) => (
+                    Line::styled(draw::cut(tr("Reading the history…"), w), th.dim()),
+                    None,
+                ),
                 None => (Line::default(), None),
             },
         };
-        let line = if entry == Some(sel) && shown.entries() > 0 { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line };
+        let line = if entry == Some(sel) && shown.entries() > 0 {
+            line.style(if focused {
+                th.selected()
+            } else {
+                th.selected_idle()
+            })
+        } else {
+            line
+        };
         draw::row(f, list, k - top, line);
     }
 }
@@ -465,9 +659,25 @@ pub fn draw(f: &mut Frame, app: &App, list: Rect, focused: bool) {
     // (a title too long for the row is cut, so that its count stays on it)
     let group = |title: &str, count: usize| {
         let count = format!("  {count}");
-        Line::from(vec![Span::styled(draw::cut(tr(title), w.saturating_sub(count.width())), th.bold()), Span::styled(count, th.dim())])
+        Line::from(vec![
+            Span::styled(
+                draw::cut(tr(title), w.saturating_sub(count.width())),
+                th.bold(),
+            ),
+            Span::styled(count, th.dim()),
+        ])
     };
-    let chosen = |line: Line<'static>, nth: usize| if nth == sel { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line };
+    let chosen = |line: Line<'static>, nth: usize| {
+        if nth == sel {
+            line.style(if focused {
+                th.selected()
+            } else {
+                th.selected_idle()
+            })
+        } else {
+            line
+        }
+    };
     for k in top..all.min(top + h) {
         let line = match head.get(k) {
             Some((tone, text)) => Line::styled(text.clone(), said(app, *tone)),
@@ -475,13 +685,41 @@ pub fn draw(f: &mut Frame, app: &App, list: Rect, focused: bool) {
                 let k = k - head.len();
                 match repo.map(|repo| (repo.changes.row(k), repo.changes.rows())) {
                     Some((Some(Row::Group { title, count }), _)) => group(title, count),
-                    Some((Some(Row::File { change, nth }), _)) => chosen(file_line(app, &format!("{} ", change.kind.letter()), th.git(change.kind), &change.rel, None, w), nth),
+                    Some((Some(Row::File { change, nth }), _)) => chosen(
+                        file_line(
+                            app,
+                            &format!("{} ", change.kind.letter()),
+                            th.git(change.kind),
+                            &change.rel,
+                            None,
+                            w,
+                        ),
+                        nth,
+                    ),
                     // (below the changes here: what a pull would bring)
-                    Some((None, rows)) => match coming.as_ref().zip(k.checked_sub(rows)).and_then(|(coming, k)| coming.row(k)) {
+                    Some((None, rows)) => match coming
+                        .as_ref()
+                        .zip(k.checked_sub(rows))
+                        .and_then(|(coming, k)| coming.row(k))
+                    {
                         Some(ComingRow::Group(title, count)) => group(title, count),
                         Some(ComingRow::File(file, nth)) => {
-                            let (sign, mark) = if file.clash { ("↕ ", Mark::Clash) } else { ("↓ ", Mark::Incoming) };
-                            chosen(file_line(app, sign, th.git_mark(mark), &file.rel, Some(file.kind.letter()), w), local + nth)
+                            let (sign, mark) = if file.clash {
+                                ("↕ ", Mark::Clash)
+                            } else {
+                                ("↓ ", Mark::Incoming)
+                            };
+                            chosen(
+                                file_line(
+                                    app,
+                                    sign,
+                                    th.git_mark(mark),
+                                    &file.rel,
+                                    Some(file.kind.letter()),
+                                    w,
+                                ),
+                                local + nth,
+                            )
                         }
                         None => Line::default(),
                     },
@@ -507,14 +745,25 @@ fn cut_start(s: &str, w: usize) -> String {
         }
         end.push(c);
     }
-    if end.is_empty() { String::new() } else { std::iter::once('…').chain(end.into_iter().rev()).collect() }
+    if end.is_empty() {
+        String::new()
+    } else {
+        std::iter::once('…').chain(end.into_iter().rev()).collect()
+    }
 }
 
 /// A file of the panel in `w` columns: its sign (the letter of its change; for what a pull
 /// would bring `↓`, or `↕` where it is changed here as well) and name in `style`, and its
 /// folder at the right, cut at its start where there is no room for all of it — and after
 /// that, dim, the letter `after` (what the remote did to a file a pull would change).
-fn file_line(app: &App, sign: &str, style: ratatui::style::Style, rel: &std::path::Path, after: Option<char>, w: usize) -> Line<'static> {
+fn file_line(
+    app: &App,
+    sign: &str,
+    style: ratatui::style::Style,
+    rel: &std::path::Path,
+    after: Option<char>,
+    w: usize,
+) -> Line<'static> {
     let th = app.theme;
     let w = w.saturating_sub(if after.is_some() { 2 } else { 0 });
     let name = rel.file_name().unwrap_or_default().to_string_lossy();
@@ -523,10 +772,24 @@ fn file_line(app: &App, sign: &str, style: ratatui::style::Style, rel: &std::pat
     // for all of it, the name leaves the folder a third of the row, and the folder is cut
     // at its start, the end being what differs)
     let folder = cut_start(&folder, w.saturating_sub(4 + name.width()).max(w / 3));
-    let name = draw::cut(&name, w.saturating_sub(2 + if folder.is_empty() { 0 } else { folder.width() + 2 }));
-    let mut spans = vec![Span::styled(sign.to_string(), style), Span::styled(name, style)];
+    let name = draw::cut(
+        &name,
+        w.saturating_sub(
+            2 + if folder.is_empty() {
+                0
+            } else {
+                folder.width() + 2
+            },
+        ),
+    );
+    let mut spans = vec![
+        Span::styled(sign.to_string(), style),
+        Span::styled(name, style),
+    ];
     if !folder.is_empty() || after.is_some() {
-        let pad = w.saturating_sub(spans.iter().map(|s| s.content.width()).sum::<usize>() + folder.width());
+        let pad = w.saturating_sub(
+            spans.iter().map(|s| s.content.width()).sum::<usize>() + folder.width(),
+        );
         spans.push(Span::raw(" ".repeat(pad)));
         spans.push(Span::styled(folder, th.dim()));
     }
@@ -544,7 +807,11 @@ pub const SPLIT_FROM: usize = 100;
 /// How many columns a character of a line takes as the terminal shows it: a tab as four
 /// blanks, a control character as one.
 fn columns(c: char) -> usize {
-    if c == '\t' { 4 } else { unicode_width::UnicodeWidthChar::width(if c.is_control() { ' ' } else { c }).unwrap_or(0) }
+    if c == '\t' {
+        4
+    } else {
+        unicode_width::UnicodeWidthChar::width(if c.is_control() { ' ' } else { c }).unwrap_or(0)
+    }
 }
 
 /// Where `text` is cut into rows of `room` columns at most: the bytes of each row, handed to
@@ -578,7 +845,14 @@ fn shown(text: &str, cut: Cut) -> String {
     let row = text.get(cut.0 as usize..cut.1 as usize).unwrap_or_default();
     #[cfg(test)]
     SHOWN.set(SHOWN.get() + row.chars().count());
-    row.chars().flat_map(|c| std::iter::repeat_n(if c == '\t' || c.is_control() { ' ' } else { c }, if c == '\t' { 4 } else { 1 })).collect()
+    row.chars()
+        .flat_map(|c| {
+            std::iter::repeat_n(
+                if c == '\t' || c.is_control() { ' ' } else { c },
+                if c == '\t' { 4 } else { 1 },
+            )
+        })
+        .collect()
 }
 
 /// A row of the page of a comparison: the row of the comparison it shows (`FileDiff::unified`
@@ -614,18 +888,56 @@ pub struct DiffIndex {
 /// the colour of its side (`Theme::git`), in one column or, `split` and `width` allowing
 /// (`SPLIT_FROM`), what was beside what is. `state`: how the repository stands; `held`:
 /// what was read for the tab.
-pub fn diff_page(rel: &std::path::Path, rev: Option<&str>, state: &State, held: Option<&DiffOf>, split: bool, width: usize, th: crate::theme::Theme) -> crate::read::Page {
+pub fn diff_page(
+    rel: &std::path::Path,
+    rev: Option<&str>,
+    state: &State,
+    held: Option<&DiffOf>,
+    split: bool,
+    width: usize,
+    th: crate::theme::Theme,
+) -> crate::read::Page {
     let mut page = crate::read::Page::default();
-    let mut say = |text: &str, style| page.lines.extend(draw::wrap_words(text, width.max(1)).into_iter().map(|line| Line::styled(line, style)));
-    say(&notes_core::workspace::tab_title(&notes_core::workspace::Tab::Diff { rel: rel.to_path_buf(), rev: rev.map(str::to_string) }), th.title());
+    let mut say = |text: &str, style| {
+        page.lines.extend(
+            draw::wrap_words(text, width.max(1))
+                .into_iter()
+                .map(|line| Line::styled(line, style)),
+        )
+    };
+    say(
+        &notes_core::workspace::tab_title(&notes_core::workspace::Tab::Diff {
+            rel: rel.to_path_buf(),
+            rev: rev.map(str::to_string),
+        }),
+        th.title(),
+    );
     // no repository that was read: that is what there is to say
     if state.repo().is_none() {
         // (of no repository that was read: nothing of a check is said)
-        state.summary(&notes_core::git::Sync::default(), std::time::SystemTime::now()).iter().for_each(|(tone, text)| say(text, if *tone == Tone::Warn { th.git(Kind::Conflicted) } else { th.dim() }));
+        state
+            .summary(
+                &notes_core::git::Sync::default(),
+                std::time::SystemTime::now(),
+            )
+            .iter()
+            .for_each(|(tone, text)| {
+                say(
+                    text,
+                    if *tone == Tone::Warn {
+                        th.git(Kind::Conflicted)
+                    } else {
+                        th.dim()
+                    },
+                )
+            });
         return page;
     }
     say(tr(notes_core::git::diff_about(rev)), th.dim());
-    say(tr("v: side by side / one column · o: open the file"), th.dim());
+    say(
+        tr("v: side by side / one column · o: open the file"),
+        th.dim(),
+    );
     say("", th.dim());
     // why it could not be read; what is being read; and what was read, each for itself
     let problem = held.and_then(|held| held.problem.as_ref());
@@ -645,7 +957,12 @@ pub fn diff_page(rel: &std::path::Path, rev: Option<&str>, state: &State, held: 
     let split = split && width >= SPLIT_FROM;
     // (room for the largest line number there is, and a blank)
     let number = (diff.numbers().max(1).ilog10() as usize + 1).max(4) + 1;
-    let room = if split { ((width.saturating_sub(3)) / 2).saturating_sub(number) } else { width.saturating_sub(2 * number + 2) }.max(1);
+    let room = if split {
+        ((width.saturating_sub(3)) / 2).saturating_sub(number)
+    } else {
+        width.saturating_sub(2 * number + 2)
+    }
+    .max(1);
     let mut rows: Vec<At> = vec![];
     // (the rows of the two sides of a line, kept from one line to the next)
     let (mut left, mut right): (Vec<Cut>, Vec<Cut>) = (vec![], vec![]);
@@ -655,8 +972,19 @@ pub fn diff_page(rel: &std::path::Path, rev: Option<&str>, state: &State, held: 
             cuts(&diff.line(at).text, room, |cut| into.push(cut));
         }
     };
-    let both = |k: usize, left: &[Cut], right: &[Cut], rows: &mut Vec<At>| rows.extend((0..left.len().max(right.len()).max(1)).map(|n| At { row: k as u32, first: n == 0, was: left.get(n).copied(), is: right.get(n).copied() }));
-    for k in 0..if split { diff.split().len() } else { diff.unified().len() } {
+    let both = |k: usize, left: &[Cut], right: &[Cut], rows: &mut Vec<At>| {
+        rows.extend((0..left.len().max(right.len()).max(1)).map(|n| At {
+            row: k as u32,
+            first: n == 0,
+            was: left.get(n).copied(),
+            is: right.get(n).copied(),
+        }))
+    };
+    for k in 0..if split {
+        diff.split().len()
+    } else {
+        diff.unified().len()
+    } {
         let (was, is) = match (split, diff.split().get(k), diff.unified().get(k)) {
             (true, Some(DiffPair::Lines(was, is)), _) => (*was, *is),
             // (in one column a line has one text, whichever side it is of)
@@ -670,7 +998,16 @@ pub fn diff_page(rel: &std::path::Path, rev: Option<&str>, state: &State, held: 
     let head = page.lines.len();
     // (the rows of the comparison hold nothing here: they are made when they are in sight)
     page.lines.resize(head + rows.len(), Line::default());
-    page.diff = Some(DiffIndex { rel: rel.to_path_buf(), rev: rev.map(str::to_string), split, head, rows, number, room, width });
+    page.diff = Some(DiffIndex {
+        rel: rel.to_path_buf(),
+        rev: rev.map(str::to_string),
+        split,
+        head,
+        rows,
+        number,
+        room,
+        width,
+    });
     page
 }
 
@@ -685,35 +1022,78 @@ fn side_style(th: crate::theme::Theme, side: Side) -> ratatui::style::Style {
 
 /// The rows `rows` of the page a comparison is laid out on by `index`, as they are drawn:
 /// those of its head as the page has them (`page`), those of the comparison made here.
-pub fn diff_lines(app: &App, page: &[Line<'static>], index: &DiffIndex, rows: std::ops::Range<usize>) -> Vec<Line<'static>> {
+pub fn diff_lines(
+    app: &App,
+    page: &[Line<'static>],
+    index: &DiffIndex,
+    rows: std::ops::Range<usize>,
+) -> Vec<Line<'static>> {
     let th = app.theme;
-    let diff = app.core.git_diff(&index.rel, index.rev.as_deref()).and_then(|held| held.diff.as_ref());
-    let number = |n: Option<u32>| n.map_or(" ".repeat(index.number), |n| format!("{n:>w$} ", w = index.number - 1));
+    let diff = app
+        .core
+        .git_diff(&index.rel, index.rev.as_deref())
+        .and_then(|held| held.diff.as_ref());
+    let number = |n: Option<u32>| {
+        n.map_or(" ".repeat(index.number), |n| {
+            format!("{n:>w$} ", w = index.number - 1)
+        })
+    };
     let remark = || Span::styled(tr("No newline at end of file").to_string(), th.dim());
     rows.map(|k| {
         let Some(at) = k.checked_sub(index.head).and_then(|k| index.rows.get(k)) else {
             return page.get(k).cloned().unwrap_or_default();
         };
         // (none: it was read anew since the page was made, which is made again for it)
-        let Some(diff) = diff else { return Line::default() };
+        let Some(diff) = diff else {
+            return Line::default();
+        };
         if index.split {
-            let half = |line: Option<&DiffLine>, cut: Option<Cut>, removed: bool| -> Vec<Span<'static>> {
-                let (Some(line), Some(cut)) = (line, cut) else { return vec![Span::raw(" ".repeat(index.number + index.room))] };
-                // (a line that did not change is on both sides, and in no colour)
-                let style = side_style(th, if line.side == Side::Context { Side::Context } else if removed { Side::Removed } else { Side::Added });
-                let text = shown(&line.text, cut);
-                let n = if at.first { if removed { line.old } else { line.new } } else { None };
-                let pad = index.room.saturating_sub(text.width());
-                vec![Span::styled(number(n), th.dim()), Span::styled(text, style), Span::raw(" ".repeat(pad))]
-            };
+            let half =
+                |line: Option<&DiffLine>, cut: Option<Cut>, removed: bool| -> Vec<Span<'static>> {
+                    let (Some(line), Some(cut)) = (line, cut) else {
+                        return vec![Span::raw(" ".repeat(index.number + index.room))];
+                    };
+                    // (a line that did not change is on both sides, and in no colour)
+                    let style = side_style(
+                        th,
+                        if line.side == Side::Context {
+                            Side::Context
+                        } else if removed {
+                            Side::Removed
+                        } else {
+                            Side::Added
+                        },
+                    );
+                    let text = shown(&line.text, cut);
+                    let n = if at.first {
+                        if removed { line.old } else { line.new }
+                    } else {
+                        None
+                    };
+                    let pad = index.room.saturating_sub(text.width());
+                    vec![
+                        Span::styled(number(n), th.dim()),
+                        Span::styled(text, style),
+                        Span::raw(" ".repeat(pad)),
+                    ]
+                };
             let mark = |on: bool| -> Vec<Span<'static>> {
                 let text = if on { remark() } else { Span::raw("") };
                 let pad = index.room.saturating_sub(text.content.width());
-                vec![Span::raw(" ".repeat(index.number)), text, Span::raw(" ".repeat(pad))]
+                vec![
+                    Span::raw(" ".repeat(index.number)),
+                    text,
+                    Span::raw(" ".repeat(pad)),
+                ]
             };
             let (mut left, right) = match diff.split().get(at.row as usize) {
-                Some(DiffPair::Hunk(at)) => return Line::styled(draw::cut(diff.header(*at), index.width), th.dim()),
-                Some(DiffPair::Lines(was, is)) => (half(was.map(|line| diff.line(line)), at.was, true), half(is.map(|line| diff.line(line)), at.is, false)),
+                Some(DiffPair::Hunk(at)) => {
+                    return Line::styled(draw::cut(diff.header(*at), index.width), th.dim());
+                }
+                Some(DiffPair::Lines(was, is)) => (
+                    half(was.map(|line| diff.line(line)), at.was, true),
+                    half(is.map(|line| diff.line(line)), at.is, false),
+                ),
                 Some(DiffPair::NoNewline { was, is }) => (mark(*was), mark(*is)),
                 None => return Line::default(),
             };
@@ -722,8 +1102,12 @@ pub fn diff_lines(app: &App, page: &[Line<'static>], index: &DiffIndex, rows: st
             return Line::from(left);
         }
         match diff.unified().get(at.row as usize) {
-            Some(DiffRow::Hunk(at)) => Line::styled(draw::cut(diff.header(*at), index.width), th.dim()),
-            Some(DiffRow::NoNewline) => Line::from(vec![Span::raw(" ".repeat(2 * index.number + 2)), remark()]),
+            Some(DiffRow::Hunk(at)) => {
+                Line::styled(draw::cut(diff.header(*at), index.width), th.dim())
+            }
+            Some(DiffRow::NoNewline) => {
+                Line::from(vec![Span::raw(" ".repeat(2 * index.number + 2)), remark()])
+            }
             Some(DiffRow::Line(of)) => {
                 let line = diff.line(*of);
                 let sign = match line.side {
@@ -732,9 +1116,21 @@ pub fn diff_lines(app: &App, page: &[Line<'static>], index: &DiffIndex, rows: st
                     Side::Context => "  ",
                 };
                 // (the numbers and the sign stand with the first row of a line)
-                let gutter = if at.first { format!("{}{}", number(line.old), number(line.new)) } else { " ".repeat(2 * index.number) };
+                let gutter = if at.first {
+                    format!("{}{}", number(line.old), number(line.new))
+                } else {
+                    " ".repeat(2 * index.number)
+                };
                 let style = side_style(th, line.side);
-                Line::from(vec![Span::styled(gutter, th.dim()), Span::styled(if at.first { sign } else { "  " }, style), Span::styled(at.was.map_or_else(String::new, |cut| shown(&line.text, cut)), style)])
+                Line::from(vec![
+                    Span::styled(gutter, th.dim()),
+                    Span::styled(if at.first { sign } else { "  " }, style),
+                    Span::styled(
+                        at.was
+                            .map_or_else(String::new, |cut| shown(&line.text, cut)),
+                        style,
+                    ),
+                ])
             }
             None => Line::default(),
         }

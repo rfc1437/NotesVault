@@ -46,7 +46,9 @@ impl eframe::App for App {
         #[cfg(not(test))]
         let now = Instant::now();
         #[cfg(test)]
-        let now = crate::extras::review_tests::AUTOSAVE_NOW.get().unwrap_or_else(Instant::now);
+        let now = crate::extras::review_tests::AUTOSAVE_NOW
+            .get()
+            .unwrap_or_else(Instant::now);
         self.core_call(|c, d| ((), c.tick(now, d)), Some(&ctx));
         self.release_diffs(&ctx);
 
@@ -59,7 +61,10 @@ impl eframe::App for App {
         // No try waits for another program that is writing the settings just now: the window
         // stays for that too, drawn and answering as ever, and closes once they are written
         // (`quit_ui`).
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway && !self.try_quit().is_empty() {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quit_anyway
+            && !self.try_quit().is_empty()
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
@@ -102,7 +107,11 @@ impl eframe::App for App {
         md::set_web_links(self.web_links);
         menu::sync(&self.menu_states());
         complete::set_substitutions(self.smart_quotes, self.smart_dashes, self.text_replace);
-        if self.speech.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some()) {
+        if self
+            .speech
+            .as_mut()
+            .is_some_and(|c| c.try_wait().ok().flatten().is_some())
+        {
             self.speech = None;
         }
 
@@ -144,14 +153,24 @@ impl eframe::App for App {
         }
 
         // Ctrl+Tab / Ctrl+Shift+Tab: next and previous tab
-        for (m, id) in [(Modifiers::CTRL | Modifiers::SHIFT, "prev_tab"), (Modifiers::CTRL, "next_tab")] {
+        for (m, id) in [
+            (Modifiers::CTRL | Modifiers::SHIFT, "prev_tab"),
+            (Modifiers::CTRL, "next_tab"),
+        ] {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, Key::Tab))) {
                 self.menu_command(id, &ctx, &mut acts);
             }
         }
 
         // files dropped onto the window become attachments
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
         for src in dropped {
             if let Some(rel) = self.import_file(&src) {
                 self.rescan();
@@ -165,7 +184,18 @@ impl eframe::App for App {
         }
 
         // pictures pasted from the clipboard become attachments, too
-        let pasted: Vec<Arc<egui::ColorImage>> = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::PasteImage(img) = e { Some(img.clone()) } else { None }).collect());
+        let pasted: Vec<Arc<egui::ColorImage>> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| {
+                    if let egui::Event::PasteImage(img) = e {
+                        Some(img.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        });
         for img in pasted {
             if let Some(rel) = self.save_pasted(&img) {
                 self.rescan();
@@ -185,7 +215,10 @@ impl eframe::App for App {
         // a wider one with it open: at the start, and whenever a resize crosses that width
         // (not in a screenshot run, whose pictures are not to depend on the screen)
         if self.shot.is_none()
-            && let narrow = narrow_window(ctx.content_rect().width(), ctx.input(|i| i.viewport().monitor_size))
+            && let narrow = narrow_window(
+                ctx.content_rect().width(),
+                ctx.input(|i| i.viewport().monitor_size),
+            )
             && self.narrow.replace(narrow) != Some(narrow)
         {
             self.left = !narrow;
@@ -193,194 +226,335 @@ impl eframe::App for App {
 
         // ---- title bar with sidebar buttons and tabs ----
         let lead = if mac { 78.0 } else { 8.0 };
-        let split = if self.left { 37.0 + self.left_w } else { lead + 100.0 };
-        egui::Panel::top("titlebar").exact_size(38.0).show_separator_line(false).frame(egui::Frame::new().fill(p.side)).show(ui, |ui| {
-            let full = ui.max_rect();
-            ui.painter().hline((full.left() + split)..=full.right(), full.bottom() - 0.5, Stroke::new(1.0, p.border));
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add_space(lead);
-                if !mac {
-                    let states = self.menu_states();
-                    let checks = move |id: &str| states.iter().any(|(k, on, _)| *k == id && *on);
-                    menu::egui_menu(ui, &self.menu_q, &checks);
-                }
-                if icon_btn(ui, "files", crate::i18n::tr("Files"), self.left && self.left_view == LeftView::Files, &p) {
-                    self.left = true;
-                    self.left_view = LeftView::Files;
-                }
-                if icon_btn(ui, "search", crate::i18n::tr("Search"), self.left && self.left_view == LeftView::Search, &p) {
-                    acts.push(Act::Search(String::new()));
-                }
-                if icon_btn(ui, "bookmark", crate::i18n::tr("Bookmarks"), self.left && self.left_view == LeftView::Bookmarks, &p) {
-                    self.left = true;
-                    self.left_view = LeftView::Bookmarks;
-                }
-                let x = ui.cursor().left() - full.left();
-                ui.add_space((split - 36.0 - x).max(0.0));
-                if icon_btn(ui, "sidebar-l", crate::i18n::tr("Toggle left sidebar"), false, &p) {
-                    acts.push(Act::ToggleLeft);
-                }
-                ui.add_space(8.0);
-                // tabs (with split panes every pane shows its own)
-                if self.panes.len() == 1 {
-                    let avail = full.right() - ui.cursor().left() - 80.0;
-                    self.tab_strip(ui, &p, &mut acts, avail, 38.0, 0);
-                }
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(6.0);
-                    if icon_btn(ui, "sidebar-r", crate::i18n::tr("Toggle right sidebar"), self.right, &p) {
-                        acts.push(Act::ToggleRight);
+        let split = if self.left {
+            37.0 + self.left_w
+        } else {
+            lead + 100.0
+        };
+        egui::Panel::top("titlebar")
+            .exact_size(38.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(p.side))
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                ui.painter().hline(
+                    (full.left() + split)..=full.right(),
+                    full.bottom() - 0.5,
+                    Stroke::new(1.0, p.border),
+                );
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.add_space(lead);
+                    if !mac {
+                        let states = self.menu_states();
+                        let checks =
+                            move |id: &str| states.iter().any(|(k, on, _)| *k == id && *on);
+                        menu::egui_menu(ui, &self.menu_q, &checks);
                     }
+                    if icon_btn(
+                        ui,
+                        "files",
+                        crate::i18n::tr("Files"),
+                        self.left && self.left_view == LeftView::Files,
+                        &p,
+                    ) {
+                        self.left = true;
+                        self.left_view = LeftView::Files;
+                    }
+                    if icon_btn(
+                        ui,
+                        "search",
+                        crate::i18n::tr("Search"),
+                        self.left && self.left_view == LeftView::Search,
+                        &p,
+                    ) {
+                        acts.push(Act::Search(String::new()));
+                    }
+                    if icon_btn(
+                        ui,
+                        "bookmark",
+                        crate::i18n::tr("Bookmarks"),
+                        self.left && self.left_view == LeftView::Bookmarks,
+                        &p,
+                    ) {
+                        self.left = true;
+                        self.left_view = LeftView::Bookmarks;
+                    }
+                    let x = ui.cursor().left() - full.left();
+                    ui.add_space((split - 36.0 - x).max(0.0));
+                    if icon_btn(
+                        ui,
+                        "sidebar-l",
+                        crate::i18n::tr("Toggle left sidebar"),
+                        false,
+                        &p,
+                    ) {
+                        acts.push(Act::ToggleLeft);
+                    }
+                    ui.add_space(8.0);
+                    // tabs (with split panes every pane shows its own)
+                    if self.panes.len() == 1 {
+                        let avail = full.right() - ui.cursor().left() - 80.0;
+                        self.tab_strip(ui, &p, &mut acts, avail, 38.0, 0);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        if icon_btn(
+                            ui,
+                            "sidebar-r",
+                            crate::i18n::tr("Toggle right sidebar"),
+                            self.right,
+                            &p,
+                        ) {
+                            acts.push(Act::ToggleRight);
+                        }
+                    });
                 });
             });
-        });
 
         // ---- ribbon ----
         let mut on_ribbon = None;
         if self.ribbon {
-        let ribbon = egui::Panel::left("ribbon").exact_size(37.0).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin { left: 4, right: 4, top: 10, bottom: 10 })).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            for (icon, tip, a) in [
-                ("switcher", "Open quick switcher", Act::Palette(PKind::Switcher)),
-                ("graph", "Open graph view", Act::Graph),
-                ("canvas", "Create new canvas", Act::NewCanvas),
-                ("calendar", "Open today's daily note", Act::Daily),
-                ("template", "Insert template", Act::Palette(PKind::Templates)),
-                ("terminal", "Open command palette", Act::Palette(PKind::Commands)),
-                ("base", "Create new base", Act::NewBase(PathBuf::from("\u{1}here"))),
-            ] {
-                if icon_btn(ui, icon, crate::i18n::tr(tip), false, &p) {
-                    acts.push(a);
-                }
-            }
-        }).response.rect;
-        on_ribbon = Some(ribbon).filter(|r| ui.rect_contains_pointer(*r));
+            let ribbon = egui::Panel::left("ribbon")
+                .exact_size(37.0)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin {
+                    left: 4,
+                    right: 4,
+                    top: 10,
+                    bottom: 10,
+                }))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for (icon, tip, a) in [
+                        (
+                            "switcher",
+                            "Open quick switcher",
+                            Act::Palette(PKind::Switcher),
+                        ),
+                        ("graph", "Open graph view", Act::Graph),
+                        ("canvas", "Create new canvas", Act::NewCanvas),
+                        ("calendar", "Open today's daily note", Act::Daily),
+                        (
+                            "template",
+                            "Insert template",
+                            Act::Palette(PKind::Templates),
+                        ),
+                        (
+                            "terminal",
+                            "Open command palette",
+                            Act::Palette(PKind::Commands),
+                        ),
+                        (
+                            "base",
+                            "Create new base",
+                            Act::NewBase(PathBuf::from("\u{1}here")),
+                        ),
+                    ] {
+                        if icon_btn(ui, icon, crate::i18n::tr(tip), false, &p) {
+                            acts.push(a);
+                        }
+                    }
+                })
+                .response
+                .rect;
+            on_ribbon = Some(ribbon).filter(|r| ui.rect_contains_pointer(*r));
         }
         self.peek_ui(&ctx, on_ribbon, &p, &mut acts);
 
         // ---- left sidebar ----
         if self.left {
-            let r = egui::Panel::left("left").default_size(290.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side)).show(ui, |ui| {
-                self.left_ui(ui, &p, &mut acts);
-            });
+            let r = egui::Panel::left("left")
+                .default_size(290.0)
+                .size_range(180.0..=520.0)
+                .frame(egui::Frame::new().fill(p.side))
+                .show(ui, |ui| {
+                    self.left_ui(ui, &p, &mut acts);
+                });
             self.left_w = r.response.rect.width();
         }
 
         // ---- right sidebar ----
         if self.right {
-            egui::Panel::right("right").default_size(280.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side).inner_margin(10.0)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    // (the Git icon carries a dot where commits wait to be pulled, in the chip's colour)
-                    let waits = match self.chip() {
-                        Some(git::Chip::Behind(_, clash)) => Some(git::behind_colour(clash, &p)),
+            egui::Panel::right("right")
+                .default_size(280.0)
+                .size_range(180.0..=520.0)
+                .frame(egui::Frame::new().fill(p.side).inner_margin(10.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        // (the Git icon carries a dot where commits wait to be pulled, in the chip's colour)
+                        let waits = match self.chip() {
+                            Some(git::Chip::Behind(_, clash)) => {
+                                Some(git::behind_colour(clash, &p))
+                            }
+                            _ => None,
+                        };
+                        for (v, icon, tip) in [
+                            (RightView::Backlinks, "backlinks", "Backlinks"),
+                            (RightView::Outgoing, "outgoing", "Outgoing links"),
+                            (RightView::Tags, "tags", "Tags"),
+                            (RightView::Outline, "outline", "Outline"),
+                            (RightView::Agent, "agent", "Agent"),
+                            (RightView::Git, "git", "Git"),
+                            (RightView::History, "history", "History"),
+                        ] {
+                            let r =
+                                icon_resp(ui, icon, crate::i18n::tr(tip), self.right_view == v, &p);
+                            if let Some(colour) = waits.filter(|_| v == RightView::Git) {
+                                ui.painter().circle_filled(
+                                    r.rect.right_top() + Vec2::new(-6.0, 6.0),
+                                    3.5,
+                                    colour,
+                                );
+                            }
+                            if r.clicked() {
+                                self.right_view = v;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    // (the agent lays out its own: a session that scrolls over a field that stays)
+                    if self.right_view == RightView::Agent {
+                        let vault = self
+                            .core
+                            .vault
+                            .folder()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_default();
+                        return self.agent_view(ui, &vault, &p, &mut acts, false);
+                    }
+                    // (so does the list of changed files, of which only the rows in sight are made)
+                    if self.right_view == RightView::Git {
+                        return self.git_view(ui, &p, &mut acts);
+                    }
+                    if self.right_view == RightView::History {
+                        return self.history_view(ui, &p, &mut acts);
+                    }
+                    // (after the views that are about no note: the note is copied, and theirs are drawn every frame)
+                    let cur = match self.tab() {
+                        Tab::Note(c) => self.core.vault.note(&c).cloned(),
                         _ => None,
                     };
-                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline"), (RightView::Agent, "agent", "Agent"), (RightView::Git, "git", "Git"), (RightView::History, "history", "History")] {
-                        let r = icon_resp(ui, icon, crate::i18n::tr(tip), self.right_view == v, &p);
-                        if let Some(colour) = waits.filter(|_| v == RightView::Git) {
-                            ui.painter().circle_filled(r.rect.right_top() + Vec2::new(-6.0, 6.0), 3.5, colour);
-                        }
-                        if r.clicked() {
-                            self.right_view = v;
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-                // (the agent lays out its own: a session that scrolls over a field that stays)
-                if self.right_view == RightView::Agent {
-                    let vault = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
-                    return self.agent_view(ui, &vault, &p, &mut acts, false);
-                }
-                // (so does the list of changed files, of which only the rows in sight are made)
-                if self.right_view == RightView::Git {
-                    return self.git_view(ui, &p, &mut acts);
-                }
-                if self.right_view == RightView::History {
-                    return self.history_view(ui, &p, &mut acts);
-                }
-                // (after the views that are about no note: the note is copied, and theirs are drawn every frame)
-                let cur = match self.tab() {
-                    Tab::Note(c) => self.core.vault.note(&c).cloned(),
-                    _ => None,
-                };
-                egui::ScrollArea::vertical().id_salt("right").auto_shrink(false).show(ui, |ui| match self.right_view {
-                    RightView::Agent | RightView::Git | RightView::History => {}
-                    RightView::Backlinks => {
-                        let Some(cur) = cur else { return };
-                        let back = self.core.vault.backlinks(&cur.rel);
-                        ui.label(bold(RichText::new(format!("Linked mentions  {}", back.len()))));
-                        ui.add_space(4.0);
-                        for n in &back {
-                            if link_label(ui, RichText::new(&n.name).color(p.accent)).clicked() {
-                                acts.push(Act::Open(n.rel.clone(), false));
-                            }
-                            for l in self.core.vault.link_lines(n, &cur.rel).into_iter().take(2) {
-                                ui.label(RichText::new(l.trim().chars().take(140).collect::<String>()).size(12.5).color(p.muted));
-                            }
-                            ui.add_space(6.0);
-                        }
-                        ui.add_space(10.0);
-                        let unl = self.core.vault.unlinked_mentions(&cur.rel, &cur.name);
-                        ui.label(bold(RichText::new(format!("Unlinked mentions  {}", unl.len()))));
-                        for n in unl.iter().map(|i| &self.core.vault.notes()[*i]) {
-                            if link_label(ui, RichText::new(&n.name)).clicked() {
-                                acts.push(Act::Open(n.rel.clone(), false));
-                            }
-                        }
-                    }
-                    RightView::Outgoing => {
-                        let Some(cur) = cur else { return };
-                        ui.label(bold(RichText::new(crate::i18n::tr("Outgoing links"))));
-                        ui.add_space(4.0);
-                        for (l, to) in self.core.vault.outgoing(&cur.rel) {
-                            let tr = crate::i18n::tr;
-                            let txt = match &to {
-                                LinkTo::File(_) => RichText::new(&l).color(p.accent),
-                                LinkTo::Folder(_) => RichText::new(format!("{l}  ({})", tr("is a folder"))).color(p.muted),
-                                LinkTo::Missing => RichText::new(format!("{l}  ({})", tr("not created yet"))).color(p.muted),
-                            };
-                            if link_label(ui, txt).clicked() {
-                                // (the file it means, as its note reads it; one that means none is
-                                // made, but for a folder: that is shown in the file list)
-                                acts.push(match to {
-                                    LinkTo::File(rel) => Act::Open(rel, false),
-                                    LinkTo::Folder(rel) => Act::Reveal(rel),
-                                    LinkTo::Missing => Act::OpenLink(l.clone()),
-                                });
-                            }
-                        }
-                    }
-                    RightView::Outline => {
-                        let Some(cur) = cur else { return };
-                        if cur.headings.is_empty() {
-                            ui.label(RichText::new(crate::i18n::tr("No headings in this note.")).color(p.muted));
-                        }
-                        for (lvl, h, line) in &cur.headings {
-                            ui.horizontal(|ui| {
-                                ui.add_space((*lvl as f32 - 1.0) * 14.0);
-                                if link_label(ui, RichText::new(h)).clicked() {
-                                    acts.push(Act::ScrollTo(*line));
+                    egui::ScrollArea::vertical()
+                        .id_salt("right")
+                        .auto_shrink(false)
+                        .show(ui, |ui| match self.right_view {
+                            RightView::Agent | RightView::Git | RightView::History => {}
+                            RightView::Backlinks => {
+                                let Some(cur) = cur else { return };
+                                let back = self.core.vault.backlinks(&cur.rel);
+                                ui.label(bold(RichText::new(format!(
+                                    "Linked mentions  {}",
+                                    back.len()
+                                ))));
+                                ui.add_space(4.0);
+                                for n in &back {
+                                    if link_label(ui, RichText::new(&n.name).color(p.accent))
+                                        .clicked()
+                                    {
+                                        acts.push(Act::Open(n.rel.clone(), false));
+                                    }
+                                    for l in
+                                        self.core.vault.link_lines(n, &cur.rel).into_iter().take(2)
+                                    {
+                                        ui.label(
+                                            RichText::new(
+                                                l.trim().chars().take(140).collect::<String>(),
+                                            )
+                                            .size(12.5)
+                                            .color(p.muted),
+                                        );
+                                    }
+                                    ui.add_space(6.0);
                                 }
-                            });
-                        }
-                    }
-                    RightView::Tags => {
-                        let counts = self.core.vault.tags();
-                        if counts.is_empty() {
-                            ui.label(RichText::new(crate::i18n::tr("No tags yet. Write #tag in a note.")).color(p.muted));
-                        }
-                        for (t, c) in counts {
-                            ui.horizontal(|ui| {
-                                if link_label(ui, RichText::new(&t).color(p.accent)).clicked() {
-                                    acts.push(Act::Search(t.clone()));
+                                ui.add_space(10.0);
+                                let unl = self.core.vault.unlinked_mentions(&cur.rel, &cur.name);
+                                ui.label(bold(RichText::new(format!(
+                                    "Unlinked mentions  {}",
+                                    unl.len()
+                                ))));
+                                for n in unl.iter().map(|i| &self.core.vault.notes()[*i]) {
+                                    if link_label(ui, RichText::new(&n.name)).clicked() {
+                                        acts.push(Act::Open(n.rel.clone(), false));
+                                    }
                                 }
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(c.to_string()).color(p.muted)));
-                            });
-                        }
-                    }
+                            }
+                            RightView::Outgoing => {
+                                let Some(cur) = cur else { return };
+                                ui.label(bold(RichText::new(crate::i18n::tr("Outgoing links"))));
+                                ui.add_space(4.0);
+                                for (l, to) in self.core.vault.outgoing(&cur.rel) {
+                                    let tr = crate::i18n::tr;
+                                    let txt = match &to {
+                                        LinkTo::File(_) => RichText::new(&l).color(p.accent),
+                                        LinkTo::Folder(_) => {
+                                            RichText::new(format!("{l}  ({})", tr("is a folder")))
+                                                .color(p.muted)
+                                        }
+                                        LinkTo::Missing => RichText::new(format!(
+                                            "{l}  ({})",
+                                            tr("not created yet")
+                                        ))
+                                        .color(p.muted),
+                                    };
+                                    if link_label(ui, txt).clicked() {
+                                        // (the file it means, as its note reads it; one that means none is
+                                        // made, but for a folder: that is shown in the file list)
+                                        acts.push(match to {
+                                            LinkTo::File(rel) => Act::Open(rel, false),
+                                            LinkTo::Folder(rel) => Act::Reveal(rel),
+                                            LinkTo::Missing => Act::OpenLink(l.clone()),
+                                        });
+                                    }
+                                }
+                            }
+                            RightView::Outline => {
+                                let Some(cur) = cur else { return };
+                                if cur.headings.is_empty() {
+                                    ui.label(
+                                        RichText::new(crate::i18n::tr("No headings in this note."))
+                                            .color(p.muted),
+                                    );
+                                }
+                                for (lvl, h, line) in &cur.headings {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space((*lvl as f32 - 1.0) * 14.0);
+                                        if link_label(ui, RichText::new(h)).clicked() {
+                                            acts.push(Act::ScrollTo(*line));
+                                        }
+                                    });
+                                }
+                            }
+                            RightView::Tags => {
+                                let counts = self.core.vault.tags();
+                                if counts.is_empty() {
+                                    ui.label(
+                                        RichText::new(crate::i18n::tr(
+                                            "No tags yet. Write #tag in a note.",
+                                        ))
+                                        .color(p.muted),
+                                    );
+                                }
+                                for (t, c) in counts {
+                                    ui.horizontal(|ui| {
+                                        if link_label(ui, RichText::new(&t).color(p.accent))
+                                            .clicked()
+                                        {
+                                            acts.push(Act::Search(t.clone()));
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(c.to_string()).color(p.muted),
+                                                )
+                                            },
+                                        );
+                                    });
+                                }
+                            }
+                        });
                 });
-            });
         }
 
         // ---- main area ----
@@ -401,79 +575,151 @@ impl eframe::App for App {
         // take the clicks meant for it. Not while the settings are shown, for the same reason.
         if let Tab::Note(rel) = &tab
             && !self.settings
-            && let Some(n) = self.core.vault.note(rel) {
-                let (words, chars) = notes_core::md::counts(&n.text);
-                let back = self.core.vault.backlinks(rel).len();
-                egui::Area::new(Id::unique("status")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(main.right_bottom()).order(egui::Order::Foreground).show(&ctx, |ui| {
-                    egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
-                            // what waits to be pulled, first: a click shows the Git panel
-                            if let Some(git::Chip::Behind(n, clash)) = self.chip() {
-                                if link_label(ui, RichText::new(format!("↓{n}")).size(12.5).color(git::behind_colour(clash, &p))).on_hover_text(crate::i18n::tr("Show changes")).clicked() {
-                                    acts.push(Act::RightView(RightView::Git));
+            && let Some(n) = self.core.vault.note(rel)
+        {
+            let (words, chars) = notes_core::md::counts(&n.text);
+            let back = self.core.vault.backlinks(rel).len();
+            egui::Area::new(Id::unique("status"))
+                .pivot(Align2::RIGHT_BOTTOM)
+                .fixed_pos(main.right_bottom())
+                .order(egui::Order::Foreground)
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(p.side)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius {
+                            nw: 8,
+                            ne: 0,
+                            sw: 0,
+                            se: 0,
+                        })
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
+                                // what waits to be pulled, first: a click shows the Git panel
+                                if let Some(git::Chip::Behind(n, clash)) = self.chip() {
+                                    if link_label(
+                                        ui,
+                                        RichText::new(format!("↓{n}"))
+                                            .size(12.5)
+                                            .color(git::behind_colour(clash, &p)),
+                                    )
+                                    .on_hover_text(crate::i18n::tr("Show changes"))
+                                    .clicked()
+                                    {
+                                        acts.push(Act::RightView(RightView::Git));
+                                    }
+                                    ui.add_space(8.0);
+                                }
+                                if link_label(ui, s(format!("{back} backlinks"))).clicked() {
+                                    acts.push(Act::ToggleRight);
                                 }
                                 ui.add_space(8.0);
-                            }
-                            if link_label(ui, s(format!("{back} backlinks"))).clicked() {
-                                acts.push(Act::ToggleRight);
-                            }
-                            ui.add_space(8.0);
-                            let icon = match mode {
-                                Mode::Live => "pencil",
-                                Mode::Source => "terminal",
-                                Mode::Reading => "book",
-                            };
-                            let tip = "Switch view: Live Preview → Source mode → Reading view";
-                            if icon_btn(ui, icon, crate::i18n::tr(tip), false, &p) {
-                                acts.push(Act::SetMode(match mode {
-                                    Mode::Live => Mode::Source,
-                                    Mode::Source => Mode::Reading,
-                                    Mode::Reading => Mode::Live,
-                                }));
-                            }
-                            ui.add_space(8.0);
-                            ui.label(s(format!("{} words", thousands(words))));
-                            ui.add_space(6.0);
-                            ui.label(s(format!("{} characters", thousands(chars))));
+                                let icon = match mode {
+                                    Mode::Live => "pencil",
+                                    Mode::Source => "terminal",
+                                    Mode::Reading => "book",
+                                };
+                                let tip = "Switch view: Live Preview → Source mode → Reading view";
+                                if icon_btn(ui, icon, crate::i18n::tr(tip), false, &p) {
+                                    acts.push(Act::SetMode(match mode {
+                                        Mode::Live => Mode::Source,
+                                        Mode::Source => Mode::Reading,
+                                        Mode::Reading => Mode::Live,
+                                    }));
+                                }
+                                ui.add_space(8.0);
+                                ui.label(s(format!("{} words", thousands(words))));
+                                ui.add_space(6.0);
+                                ui.label(s(format!("{} characters", thousands(chars))));
+                            });
                         });
-                    });
                 });
-            }
+        }
 
         // ---- the scripts that run, wherever the user is: seen, shown and stopped from here ----
         // (not the one whose output tab is shown: it says so itself)
-        let busy: Vec<(PathBuf, bool)> = notes_script::running(&self.core).into_iter().filter(|(rel, _)| tab != Tab::Output(rel.clone())).collect();
+        let busy: Vec<(PathBuf, bool)> = notes_script::running(&self.core)
+            .into_iter()
+            .filter(|(rel, _)| tab != Tab::Output(rel.clone()))
+            .collect();
         if !busy.is_empty() && !self.settings {
             // above the status bar of a note
-            let up = if matches!(&tab, Tab::Note(rel) if self.core.vault.note(rel).is_some()) { 30.0 } else { 0.0 };
-            egui::Area::new(Id::unique("scripts running")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(main.right_bottom() - Vec2::new(0.0, up)).order(egui::Order::Foreground).show(&ctx, |ui| {
-                egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
-                    for (rel, waits) in busy {
-                        ui.horizontal(|ui| {
-                            if !waits {
-                                ui.add(egui::Spinner::new().size(12.0));
-                            }
-                            let text = RichText::new(notes_script::running_text(&rel, waits)).size(12.5).color(if waits { p.accent } else { p.muted });
-                            if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text(crate::i18n::tr("Show the output")).clicked() {
-                                acts.push(Act::Cmd(Command::Show { tab: Tab::Output(rel.clone()), new_tab: true }));
-                            }
-                            if icon_btn(ui, "pause", crate::i18n::tr("Stop the script"), false, &p) {
-                                acts.push(Act::Cmd(Command::StopScript(Some(rel))));
+            let up = if matches!(&tab, Tab::Note(rel) if self.core.vault.note(rel).is_some()) {
+                30.0
+            } else {
+                0.0
+            };
+            egui::Area::new(Id::unique("scripts running"))
+                .pivot(Align2::RIGHT_BOTTOM)
+                .fixed_pos(main.right_bottom() - Vec2::new(0.0, up))
+                .order(egui::Order::Foreground)
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(p.side)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius {
+                            nw: 8,
+                            ne: 0,
+                            sw: 0,
+                            se: 0,
+                        })
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            for (rel, waits) in busy {
+                                ui.horizontal(|ui| {
+                                    if !waits {
+                                        ui.add(egui::Spinner::new().size(12.0));
+                                    }
+                                    let text =
+                                        RichText::new(notes_script::running_text(&rel, waits))
+                                            .size(12.5)
+                                            .color(if waits { p.accent } else { p.muted });
+                                    if ui
+                                        .add(egui::Label::new(text).sense(Sense::click()))
+                                        .on_hover_text(crate::i18n::tr("Show the output"))
+                                        .clicked()
+                                    {
+                                        acts.push(Act::Cmd(Command::Show {
+                                            tab: Tab::Output(rel.clone()),
+                                            new_tab: true,
+                                        }));
+                                    }
+                                    if icon_btn(
+                                        ui,
+                                        "pause",
+                                        crate::i18n::tr("Stop the script"),
+                                        false,
+                                        &p,
+                                    ) {
+                                        acts.push(Act::Cmd(Command::StopScript(Some(rel))));
+                                    }
+                                });
                             }
                         });
-                    }
                 });
-            });
         }
 
         // the file being dragged in the tree follows the pointer
-        if let (Some(src), Some(pos)) = (egui::DragAndDrop::payload::<PathBuf>(&ctx), ctx.pointer_hover_pos()) {
-            egui::Area::new(Id::unique("dragging")).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(&ctx, |ui| {
-                egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                    ui.label(src.file_name().unwrap_or_default().to_string_lossy());
+        if let (Some(src), Some(pos)) = (
+            egui::DragAndDrop::payload::<PathBuf>(&ctx),
+            ctx.pointer_hover_pos(),
+        ) {
+            egui::Area::new(Id::unique("dragging"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(pos + Vec2::new(12.0, 6.0))
+                .interactable(false)
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(p.side)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(src.file_name().unwrap_or_default().to_string_lossy());
+                        });
                 });
-            });
         }
         self.palette_ui(&ctx, &p, &mut acts);
         self.slides_ui(&ctx, &p);
@@ -483,12 +729,22 @@ impl eframe::App for App {
             let mut go = false;
             let m = egui::Modal::new(Id::unique("delete")).show(&ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(bold(RichText::new(crate::i18n::tr("Delete file")).size(17.0)));
+                ui.label(bold(
+                    RichText::new(crate::i18n::tr("Delete file")).size(17.0),
+                ));
                 ui.add_space(8.0);
                 ui.label(format!("Move “{}” to the vault's trash?", rel_str(&rel)));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new(crate::i18n::tr("Delete")).color(Color32::WHITE)).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(crate::i18n::tr("Delete")).color(Color32::WHITE),
+                            )
+                            .fill(Color32::from_rgb(0xc0, 0x39, 0x2b)),
+                        )
+                        .clicked()
+                    {
                         go = true;
                     }
                     if ui.button(crate::i18n::tr("Cancel")).clicked() {
@@ -526,24 +782,32 @@ impl eframe::App for App {
         self.vault_prefs_ui(&ctx, &p, &mut acts);
         // an Insert from the menu with no editor open: add it at the end of the note
         if let Some(complete::EditOp::Insert(s)) = self.edit_op.take()
-            && let Tab::Note(rel) = self.tab() {
-                self.insert_text(&rel, &s.replace('\u{0}', ""));
-            }
+            && let Tab::Note(rel) = self.tab()
+        {
+            self.insert_text(&rel, &s.replace('\u{0}', ""));
+        }
         self.info_windows(&ctx, &p);
         if self.help {
             let m = egui::Modal::new(Id::unique("help")).show(&ctx, |ui| {
                 ui.set_width(460.0);
-                ui.label(bold(RichText::new(crate::i18n::tr("Keyboard shortcuts")).size(18.0)));
+                ui.label(bold(
+                    RichText::new(crate::i18n::tr("Keyboard shortcuts")).size(18.0),
+                ));
                 ui.add_space(8.0);
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                    egui::Grid::new("keys").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                        for (name, keys, _) in commands() {
-                            ui.label(crate::i18n::tr(name));
-                            ui.label(RichText::new(keys).color(p.muted));
-                            ui.end_row();
-                        }
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("keys")
+                            .num_columns(2)
+                            .spacing([24.0, 6.0])
+                            .show(ui, |ui| {
+                                for (name, keys, _) in commands() {
+                                    ui.label(crate::i18n::tr(name));
+                                    ui.label(RichText::new(keys).color(p.muted));
+                                    ui.end_row();
+                                }
+                            });
                     });
-                });
                 ui.add_space(8.0);
                 if ui.button(crate::i18n::tr("Close")).clicked() {
                     self.help = false;
@@ -622,7 +886,10 @@ impl App {
             self.stash_draft();
         } else {
             self.keep_settings();
-            self.core_call(|c, d| ((), c.end(notes_core::settings::LOCK_MOMENT, d).1), None);
+            self.core_call(
+                |c, d| ((), c.end(notes_core::settings::LOCK_MOMENT, d).1),
+                None,
+            );
         }
         self.quit_anyway = true;
     }
@@ -633,7 +900,12 @@ impl App {
         self.dark = s.dark;
         self.font_size = s.font_size;
         // (a value no slider gives, written by hand: the nearest one, or the default)
-        self.scroll_speed = if s.scroll_speed.is_finite() { s.scroll_speed.clamp(settings::SCROLL_SPEED_MIN, settings::SCROLL_SPEED_MAX) } else { settings::SCROLL_SPEED };
+        self.scroll_speed = if s.scroll_speed.is_finite() {
+            s.scroll_speed
+                .clamp(settings::SCROLL_SPEED_MIN, settings::SCROLL_SPEED_MAX)
+        } else {
+            settings::SCROLL_SPEED
+        };
         self.readable = s.readable;
         self.hotkeys = extras::hotkeys_from_text(&s.hotkeys);
         self.web_links = s.web_links;
@@ -643,7 +915,9 @@ impl App {
         self.text_replace = s.text_replace;
         self.ribbon = s.ribbon;
         self.theme = s.theme.min(md::THEMES.len() - 1);
-        self.accent = s.accent.map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a));
+        self.accent = s
+            .accent
+            .map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a));
         md::set_theme(self.theme, self.accent);
         self.core_call(|c, d| ((), c.restore(s, d)), None);
     }
@@ -673,16 +947,31 @@ impl App {
         s.smart_dashes = self.smart_dashes;
         s.text_replace = self.text_replace;
         s.ribbon = self.ribbon;
-        if self.accent != s.accent.map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)) {
+        if self.accent
+            != s.accent
+                .map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a))
+        {
             s.accent = self.accent.map(|c| c.to_srgba_unmultiplied());
         }
     }
 
-    pub(crate) fn note_view(&mut self, ui: &mut egui::Ui, rel: &Path, mode: Mode, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
+    pub(crate) fn note_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        rel: &Path,
+        mode: Mode,
+        vault: &Path,
+        p: &Pal,
+        acts: &mut Vec<Act>,
+    ) {
         let rel = rel.to_path_buf();
         let size = self.font_size;
         let avail = ui.available_width();
-        let width = if self.readable { 700.0f32.min(avail - 48.0) } else { avail - 80.0 };
+        let width = if self.readable {
+            700.0f32.min(avail - 48.0)
+        } else {
+            avail - 80.0
+        };
         let side = ((avail - width) / 2.0).max(16.0);
         if self.find.is_some() {
             ui.horizontal(|ui| {
@@ -694,104 +983,159 @@ impl App {
             });
         }
         let scroll_to = self.scroll_to.take();
-        egui::ScrollArea::vertical().id_salt(("doc", &rel)).auto_shrink(false).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.add_space(side);
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    ui.add_space(26.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    // inline title; renames the file
-                    let tsize = size * 1.75;
-                    let tcolor = p.text;
-                    let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
-                        let mut f = TextFormat::simple(FontId::proportional(tsize), tcolor);
-                        f.coords.push("wght", 700.0);
-                        let mut job = LayoutJob::single_section(b.as_str().to_string(), f);
-                        job.wrap.max_width = wrap;
-                        ui.fonts_mut(|fo| fo.layout_job(job))
-                    };
-                    // Every title field has its own text while it is typed in: other notes drawn
-                    // in the same frame (split, stacked, another window) neither see nor reset it.
-                    let key = (ui.ctx().viewport_id(), ui.make_persistent_id(("title", &rel)));
-                    let mut title = self.titles.remove(&key).unwrap_or_else(|| rel.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-                    let tr = ui.add(egui::TextEdit::singleline(&mut title).id(key.1).frame(egui::Frame::NONE).margin(Vec2::ZERO).desired_width(f32::INFINITY).layouter(&mut lay));
-                    if self.keys_here && self.focus_title.as_ref() == Some(&rel) {
-                        tr.request_focus();
-                        self.focus_title = None;
-                    }
-                    if tr.lost_focus() {
-                        acts.push(Act::Rename(rel.clone(), title));
-                    } else if tr.has_focus() {
-                        self.titles.insert(key, title);
-                    }
-                    ui.add_space(12.0);
-                    let mut clicks = vec![];
-                    match mode {
-                        Mode::Reading => {
-                            self.properties_ui(ui, &rel, true, p, acts);
-                            let embed = self.embed_base_fn(&rel, vault, p);
-                            let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
-                            let lines: Vec<&str> = text.split('\n').collect();
-                            let resolve = |t: &str| self.core.vault.resolve(t);
-                            let folded = self.folds.get(&rel).cloned().unwrap_or_default();
-                            let local = |from: &Path, place: &str| self.core.vault.url_link(from, place);
-                            let rx = Rx { base: Some(&embed), lines: &lines, folded: &folded, scroll_line: scroll_to, local: Some((&rel, &local)), ..Rx::new(p, size, vault, &resolve) };
-                            let body = props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
-                            md::render(ui, &lines[body..], body, &rx, &mut clicks);
-                            ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
-                        }
-                        Mode::Live => {
-                            let ix = self.core.vault.link_index(); // not a copy of every note on each frame
-                            let resolve = |t: &str| ix.resolve(t);
-                            let embed = self.embed_base_fn(&rel, vault, p);
-                            let local = |from: &Path, place: &str| ix.url_link(from, place);
-                            let rx = Rx { base: Some(&embed), local: Some((&rel, &local)), ..Rx::new(p, size, vault, &resolve) };
-                            self.properties_ui(ui, &rel, true, p, acts);
-                            self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
-                        }
-                        Mode::Source => {
-                            let names = self.core.vault.link_names();
-                            let mut text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
-                            let mut ac = std::mem::take(&mut self.ac);
-                            let mut op = self.edit_op.take();
-                            let id = self.editor_id(ui.ctx(), "src", &rel);
-                            let (r, ch) = complete::editor(ui, id, &mut text, 30, size, p, &names, &mut ac, false, None, &mut op);
-                            if let Some(l) = scroll_to {
-                                // ponytail: ignores wrapped lines; good enough to bring a match into view
-                                let y = r.rect.top() + l as f32 * size * 1.5;
-                                ui.scroll_to_rect(Rect::from_min_size(Pos2::new(r.rect.left(), y), Vec2::new(1.0, size * 1.5)), Some(Align::Center));
-                            }
-                            self.edit_op = op;
-                            self.ac = ac;
-                            if ch {
-                                self.set_text(&rel, text);
-                            }
-                            ui.add_space(200.0);
-                        }
-                    }
-                    if self.doc_backlinks && mode != Mode::Source {
-                        self.doc_backlinks_ui(ui, &rel, p, acts);
-                    }
-                    for c in clicks {
-                        if let Click::ExportCsv(csv) = c {
-                            // saved as from a base of its own; the file is named after the note
-                            self.base_outs(vec![bases::ui::Out::ExportCsv(csv)], Some(&rel), acts);
-                            continue;
-                        }
-                        acts.push(match c {
-                            Click::Link(t) => Act::OpenLink(t),
-                            Click::Open(p) => Act::Open(p, false),
-                            Click::Tag(t) => Act::Search(t),
-                            Click::Task(l) => Act::ToggleTask(rel.clone(), l),
-                            Click::Fold(l) => Act::Fold(l),
-                            Click::Url(u) => Act::OpenWeb(u),
-                            Click::ExportCsv(_) => continue,
+        egui::ScrollArea::vertical()
+            .id_salt(("doc", &rel))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(side);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.add_space(26.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        // inline title; renames the file
+                        let tsize = size * 1.75;
+                        let tcolor = p.text;
+                        let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
+                            let mut f = TextFormat::simple(FontId::proportional(tsize), tcolor);
+                            f.coords.push("wght", 700.0);
+                            let mut job = LayoutJob::single_section(b.as_str().to_string(), f);
+                            job.wrap.max_width = wrap;
+                            ui.fonts_mut(|fo| fo.layout_job(job))
+                        };
+                        // Every title field has its own text while it is typed in: other notes drawn
+                        // in the same frame (split, stacked, another window) neither see nor reset it.
+                        let key = (
+                            ui.ctx().viewport_id(),
+                            ui.make_persistent_id(("title", &rel)),
+                        );
+                        let mut title = self.titles.remove(&key).unwrap_or_else(|| {
+                            rel.file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
                         });
-                    }
+                        let tr = ui.add(
+                            egui::TextEdit::singleline(&mut title)
+                                .id(key.1)
+                                .frame(egui::Frame::NONE)
+                                .margin(Vec2::ZERO)
+                                .desired_width(f32::INFINITY)
+                                .layouter(&mut lay),
+                        );
+                        if self.keys_here && self.focus_title.as_ref() == Some(&rel) {
+                            tr.request_focus();
+                            self.focus_title = None;
+                        }
+                        if tr.lost_focus() {
+                            acts.push(Act::Rename(rel.clone(), title));
+                        } else if tr.has_focus() {
+                            self.titles.insert(key, title);
+                        }
+                        ui.add_space(12.0);
+                        let mut clicks = vec![];
+                        match mode {
+                            Mode::Reading => {
+                                self.properties_ui(ui, &rel, true, p, acts);
+                                let embed = self.embed_base_fn(&rel, vault, p);
+                                let text = self
+                                    .core
+                                    .vault
+                                    .note(&rel)
+                                    .map(|n| n.text.clone())
+                                    .unwrap_or_default();
+                                let lines: Vec<&str> = text.split('\n').collect();
+                                let resolve = |t: &str| self.core.vault.resolve(t);
+                                let folded = self.folds.get(&rel).cloned().unwrap_or_default();
+                                let local = |from: &Path, place: &str| {
+                                    self.core.vault.url_link(from, place)
+                                };
+                                let rx = Rx {
+                                    base: Some(&embed),
+                                    lines: &lines,
+                                    folded: &folded,
+                                    scroll_line: scroll_to,
+                                    local: Some((&rel, &local)),
+                                    ..Rx::new(p, size, vault, &resolve)
+                                };
+                                let body =
+                                    props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
+                                md::render(ui, &lines[body..], body, &rx, &mut clicks);
+                                ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
+                            }
+                            Mode::Live => {
+                                let ix = self.core.vault.link_index(); // not a copy of every note on each frame
+                                let resolve = |t: &str| ix.resolve(t);
+                                let embed = self.embed_base_fn(&rel, vault, p);
+                                let local = |from: &Path, place: &str| ix.url_link(from, place);
+                                let rx = Rx {
+                                    base: Some(&embed),
+                                    local: Some((&rel, &local)),
+                                    ..Rx::new(p, size, vault, &resolve)
+                                };
+                                self.properties_ui(ui, &rel, true, p, acts);
+                                self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
+                            }
+                            Mode::Source => {
+                                let names = self.core.vault.link_names();
+                                let mut text = self
+                                    .core
+                                    .vault
+                                    .note(&rel)
+                                    .map(|n| n.text.clone())
+                                    .unwrap_or_default();
+                                let mut ac = std::mem::take(&mut self.ac);
+                                let mut op = self.edit_op.take();
+                                let id = self.editor_id(ui.ctx(), "src", &rel);
+                                let (r, ch) = complete::editor(
+                                    ui, id, &mut text, 30, size, p, &names, &mut ac, false, None,
+                                    &mut op,
+                                );
+                                if let Some(l) = scroll_to {
+                                    // ponytail: ignores wrapped lines; good enough to bring a match into view
+                                    let y = r.rect.top() + l as f32 * size * 1.5;
+                                    ui.scroll_to_rect(
+                                        Rect::from_min_size(
+                                            Pos2::new(r.rect.left(), y),
+                                            Vec2::new(1.0, size * 1.5),
+                                        ),
+                                        Some(Align::Center),
+                                    );
+                                }
+                                self.edit_op = op;
+                                self.ac = ac;
+                                if ch {
+                                    self.set_text(&rel, text);
+                                }
+                                ui.add_space(200.0);
+                            }
+                        }
+                        if self.doc_backlinks && mode != Mode::Source {
+                            self.doc_backlinks_ui(ui, &rel, p, acts);
+                        }
+                        for c in clicks {
+                            if let Click::ExportCsv(csv) = c {
+                                // saved as from a base of its own; the file is named after the note
+                                self.base_outs(
+                                    vec![bases::ui::Out::ExportCsv(csv)],
+                                    Some(&rel),
+                                    acts,
+                                );
+                                continue;
+                            }
+                            acts.push(match c {
+                                Click::Link(t) => Act::OpenLink(t),
+                                Click::Open(p) => Act::Open(p, false),
+                                Click::Tag(t) => Act::Search(t),
+                                Click::Task(l) => Act::ToggleTask(rel.clone(), l),
+                                Click::Fold(l) => Act::Fold(l),
+                                Click::Url(u) => Act::OpenWeb(u),
+                                Click::ExportCsv(_) => continue,
+                            });
+                        }
+                    });
                 });
             });
-        });
     }
 
     /// "Backlinks in document": the notes linking here, with the lines that link, below the note.
@@ -800,20 +1144,41 @@ impl App {
         ui.add_space(24.0);
         ui.separator();
         ui.add_space(8.0);
-        ui.label(bold(RichText::new(format!("{}  {}", crate::i18n::tr("Linked mentions"), back.len())).size(15.0)));
+        ui.label(bold(
+            RichText::new(format!(
+                "{}  {}",
+                crate::i18n::tr("Linked mentions"),
+                back.len()
+            ))
+            .size(15.0),
+        ));
         ui.add_space(6.0);
         if back.is_empty() {
             ui.label(RichText::new(crate::i18n::tr("No backlinks found.")).color(p.muted));
         }
         for n in back {
-            if ui.add(egui::Label::new(RichText::new(&n.name).size(15.0).color(p.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if ui
+                .add(
+                    egui::Label::new(RichText::new(&n.name).size(15.0).color(p.accent))
+                        .sense(Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
                 acts.push(Act::Open(n.rel.clone(), false));
             }
             for l in self.core.vault.link_lines(n, rel).into_iter().take(3) {
-                egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(l.trim()).size(13.5).color(p.muted)).wrap());
-                });
+                egui::Frame::new()
+                    .fill(p.code_bg)
+                    .corner_radius(4.0)
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(RichText::new(l.trim()).size(13.5).color(p.muted))
+                                .wrap(),
+                        );
+                    });
             }
             ui.add_space(8.0);
         }
@@ -822,7 +1187,9 @@ impl App {
 
     /// Quick switcher, command palette and the template / canvas pickers.
     fn palette_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
-        let Some((kind, mut q, mut sel)) = self.palette.take() else { return };
+        let Some((kind, mut q, mut sel)) = self.palette.take() else {
+            return;
+        };
         let mut keep = true;
         let items: Vec<(String, String, Act)> = match kind {
             PKind::SaveWorkspace | PKind::Workspaces => {
@@ -832,24 +1199,61 @@ impl App {
                     .keys()
                     .filter(|n| md::fuzzy(&q, n).is_some())
                     .map(|n| {
-                        let act = if kind == PKind::Workspaces { Act::LoadWorkspace(n.clone()) } else { Act::SaveWorkspace(n.clone()) };
-                        (n.clone(), if *n == self.core.workspace { "current".into() } else { String::new() }, act)
+                        let act = if kind == PKind::Workspaces {
+                            Act::LoadWorkspace(n.clone())
+                        } else {
+                            Act::SaveWorkspace(n.clone())
+                        };
+                        (
+                            n.clone(),
+                            if *n == self.core.workspace {
+                                "current".into()
+                            } else {
+                                String::new()
+                            },
+                            act,
+                        )
                     })
                     .collect();
-                if kind == PKind::SaveWorkspace && !q.trim().is_empty() && !self.core.workspaces.contains_key(q.trim()) {
-                    v.insert(0, (format!("Save as “{}”", q.trim()), "Enter".into(), Act::SaveWorkspace(q.trim().to_string())));
+                if kind == PKind::SaveWorkspace
+                    && !q.trim().is_empty()
+                    && !self.core.workspaces.contains_key(q.trim())
+                {
+                    v.insert(
+                        0,
+                        (
+                            format!("Save as “{}”", q.trim()),
+                            "Enter".into(),
+                            Act::SaveWorkspace(q.trim().to_string()),
+                        ),
+                    );
                 }
                 if v.is_empty() {
-                    v.push(("No saved layouts yet — use “Workspaces: Save layout…”".into(), String::new(), Act::Palette(PKind::SaveWorkspace)));
+                    v.push((
+                        "No saved layouts yet — use “Workspaces: Save layout…”".into(),
+                        String::new(),
+                        Act::Palette(PKind::SaveWorkspace),
+                    ));
                 }
                 v
             }
             PKind::MoveTo => {
                 let cur = self.current().unwrap_or_default();
-                notes_core::command::move_targets(&self.core.vault, &cur, &q).into_iter().map(|(shown, f)| (shown, String::new(), Act::Move(cur.clone(), f))).collect()
+                notes_core::command::move_targets(&self.core.vault, &cur, &q)
+                    .into_iter()
+                    .map(|(shown, f)| (shown, String::new(), Act::Move(cur.clone(), f)))
+                    .collect()
             }
             // (each script of the vault is a command of its own)
-            PKind::Commands => notes_core::command::rank(commands(), notes_core::command::scripts(&self.core.vault).into_iter().chain(notes_core::command::git(&self.core)).map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), &q),
+            PKind::Commands => notes_core::command::rank(
+                commands(),
+                notes_core::command::scripts(&self.core.vault)
+                    .into_iter()
+                    .chain(notes_core::command::git(&self.core))
+                    .map(|(n, c)| (n, String::new(), Act::Cmd(c)))
+                    .collect(),
+                &q,
+            ),
             _ => {
                 use notes_core::command::Pool;
                 let pool = match kind {
@@ -873,11 +1277,25 @@ impl App {
                         (n, folder, act)
                     })
                     .collect();
-                if kind == PKind::Switcher && !q.trim().is_empty() && self.core.vault.resolve(&q).is_none() {
-                    items.push((format!("Create “{}”", q.trim()), "Enter".into(), Act::OpenLink(q.trim().to_string())));
+                if kind == PKind::Switcher
+                    && !q.trim().is_empty()
+                    && self.core.vault.resolve(&q).is_none()
+                {
+                    items.push((
+                        format!("Create “{}”", q.trim()),
+                        "Enter".into(),
+                        Act::OpenLink(q.trim().to_string()),
+                    ));
                 }
                 if kind == PKind::Templates && items.is_empty() && q.is_empty() {
-                    items.push((format!("No templates in folder “{}” — add notes there.", self.core.vault.config.template_folder), String::new(), Act::Settings));
+                    items.push((
+                        format!(
+                            "No templates in folder “{}” — add notes there.",
+                            self.core.vault.config.template_folder
+                        ),
+                        String::new(),
+                        Act::Settings,
+                    ));
                 }
                 items
             }
@@ -914,77 +1332,185 @@ impl App {
         let screen = ctx.content_rect();
         let w = (screen.width() * 0.62).clamp(420.0, 720.0);
         let list_h = (screen.height() - 90.0 - 120.0).max(200.0);
-        let frame = egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0, p.border)).corner_radius(12.0).shadow(egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(110) });
-        let resp = egui::Window::new("palette").title_bar(false).resizable(false).frame(frame).fixed_size([w, 0.0]).anchor(Align2::CENTER_TOP, [0.0, 90.0]).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let before = q.clone();
-            egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 14, top: 14, bottom: 14 }).show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut q).hint_text(crate::i18n::tr(hint)).desired_width(ui.available_width() - 34.0).font(FontId::proportional(18.0)).frame(egui::Frame::NONE).margin(Vec2::new(0.0, 4.0)));
-                    r.request_focus();
-                    // clear button: empties the field, or closes when it is already empty
-                    let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-                    let c = xr.center();
-                    ui.painter().circle_filled(c, 11.0, if xresp.hovered() { p.text } else { p.muted });
-                    icons::draw(ui.painter(), Rect::from_center_size(c, Vec2::splat(12.0)), "close", p.bg);
-                    if xresp.on_hover_text(crate::i18n::tr("Clear")).clicked() {
-                        if q.is_empty() {
-                            keep = false;
-                        }
-                        q.clear();
-                    }
-                });
+        let frame = egui::Frame::new()
+            .fill(p.bg)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(12.0)
+            .shadow(egui::Shadow {
+                offset: [0, 8],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_black_alpha(110),
             });
-            ui.painter().hline(ui.min_rect().x_range(), ui.min_rect().bottom(), Stroke::new(1.0, p.border));
-            if q != before {
-                sel = 0;
-                moved = true;
-            }
-            egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 6, top: 8, bottom: 8 }).show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(list_h).min_scrolled_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-                    ui.set_width(w - 16.0);
-                    if items.is_empty() {
-                        ui.add_space(10.0);
-                        ui.label(RichText::new(crate::i18n::tr("No matches.")).size(15.0).color(p.muted));
-                        ui.add_space(10.0);
-                    }
-                    for (i, (name, extra, act)) in items.iter().enumerate() {
-                        let (rr, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, 34.0), Sense::click());
-                        if i == sel || resp.hovered() {
-                            ui.painter().rect_filled(rr, 6.0, p.hover);
-                        }
-                        let mut job = LayoutJob::simple_singleline(name.clone(), FontId::proportional(16.0), p.text);
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(rr.width() - 140.0);
-                        let g = ui.painter().layout_job(job);
-                        ui.painter().galley(Pos2::new(rr.left() + 14.0, rr.center().y - g.size().y / 2.0), g, p.text);
-                        if !extra.is_empty() {
-                            if kind == PKind::Commands {
-                                // shortcut as a small key pill: "⌘ N"
-                                let keys: String = extra.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
-                                let keys = if keys.contains('+') { extra.clone() } else { keys };
-                                let kg = ui.painter().layout_no_wrap(keys, FontId::proportional(13.0), p.muted);
-                                let pill = Rect::from_center_size(Pos2::new(rr.right() - 14.0 - kg.size().x / 2.0 - 8.0, rr.center().y), kg.size() + Vec2::new(16.0, 8.0));
-                                ui.painter().rect_filled(pill, 8.0, if i == sel { p.border } else { p.hover });
-                                ui.painter().galley(pill.center() - kg.size() / 2.0, kg, p.muted);
-                            } else {
-                                ui.painter().text(rr.right_center() - Vec2::new(14.0, 0.0), Align2::RIGHT_CENTER, extra, FontId::proportional(13.0), p.faint);
+        let resp = egui::Window::new("palette")
+            .title_bar(false)
+            .resizable(false)
+            .frame(frame)
+            .fixed_size([w, 0.0])
+            .anchor(Align2::CENTER_TOP, [0.0, 90.0])
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let before = q.clone();
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 20,
+                        right: 14,
+                        top: 14,
+                        bottom: 14,
+                    })
+                    .show(ui, |ui| {
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut q)
+                                    .hint_text(crate::i18n::tr(hint))
+                                    .desired_width(ui.available_width() - 34.0)
+                                    .font(FontId::proportional(18.0))
+                                    .frame(egui::Frame::NONE)
+                                    .margin(Vec2::new(0.0, 4.0)),
+                            );
+                            r.request_focus();
+                            // clear button: empties the field, or closes when it is already empty
+                            let (xr, xresp) =
+                                ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                            let c = xr.center();
+                            ui.painter().circle_filled(
+                                c,
+                                11.0,
+                                if xresp.hovered() { p.text } else { p.muted },
+                            );
+                            icons::draw(
+                                ui.painter(),
+                                Rect::from_center_size(c, Vec2::splat(12.0)),
+                                "close",
+                                p.bg,
+                            );
+                            if xresp.on_hover_text(crate::i18n::tr("Clear")).clicked() {
+                                if q.is_empty() {
+                                    keep = false;
+                                }
+                                q.clear();
                             }
-                        }
-                        if i == sel && moved {
-                            resp.scroll_to_me(None);
-                        }
-                        if resp.clicked() || (enter && i == sel) {
-                            acts.push(act.clone());
-                            keep = false;
-                        }
-                    }
-                });
+                        });
+                    });
+                ui.painter().hline(
+                    ui.min_rect().x_range(),
+                    ui.min_rect().bottom(),
+                    Stroke::new(1.0, p.border),
+                );
+                if q != before {
+                    sel = 0;
+                    moved = true;
+                }
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 10,
+                        right: 6,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(list_h)
+                            .min_scrolled_height(list_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.set_width(w - 16.0);
+                                if items.is_empty() {
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new(crate::i18n::tr("No matches."))
+                                            .size(15.0)
+                                            .color(p.muted),
+                                    );
+                                    ui.add_space(10.0);
+                                }
+                                for (i, (name, extra, act)) in items.iter().enumerate() {
+                                    let (rr, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width() - 8.0, 34.0),
+                                        Sense::click(),
+                                    );
+                                    if i == sel || resp.hovered() {
+                                        ui.painter().rect_filled(rr, 6.0, p.hover);
+                                    }
+                                    let mut job = LayoutJob::simple_singleline(
+                                        name.clone(),
+                                        FontId::proportional(16.0),
+                                        p.text,
+                                    );
+                                    job.wrap = egui::text::TextWrapping::truncate_at_width(
+                                        rr.width() - 140.0,
+                                    );
+                                    let g = ui.painter().layout_job(job);
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            rr.left() + 14.0,
+                                            rr.center().y - g.size().y / 2.0,
+                                        ),
+                                        g,
+                                        p.text,
+                                    );
+                                    if !extra.is_empty() {
+                                        if kind == PKind::Commands {
+                                            // shortcut as a small key pill: "⌘ N"
+                                            let keys: String = extra
+                                                .chars()
+                                                .map(|c| c.to_string())
+                                                .collect::<Vec<_>>()
+                                                .join(" ");
+                                            let keys = if keys.contains('+') {
+                                                extra.clone()
+                                            } else {
+                                                keys
+                                            };
+                                            let kg = ui.painter().layout_no_wrap(
+                                                keys,
+                                                FontId::proportional(13.0),
+                                                p.muted,
+                                            );
+                                            let pill = Rect::from_center_size(
+                                                Pos2::new(
+                                                    rr.right() - 14.0 - kg.size().x / 2.0 - 8.0,
+                                                    rr.center().y,
+                                                ),
+                                                kg.size() + Vec2::new(16.0, 8.0),
+                                            );
+                                            ui.painter().rect_filled(
+                                                pill,
+                                                8.0,
+                                                if i == sel { p.border } else { p.hover },
+                                            );
+                                            ui.painter().galley(
+                                                pill.center() - kg.size() / 2.0,
+                                                kg,
+                                                p.muted,
+                                            );
+                                        } else {
+                                            ui.painter().text(
+                                                rr.right_center() - Vec2::new(14.0, 0.0),
+                                                Align2::RIGHT_CENTER,
+                                                extra,
+                                                FontId::proportional(13.0),
+                                                p.faint,
+                                            );
+                                        }
+                                    }
+                                    if i == sel && moved {
+                                        resp.scroll_to_me(None);
+                                    }
+                                    if resp.clicked() || (enter && i == sel) {
+                                        acts.push(act.clone());
+                                        keep = false;
+                                    }
+                                }
+                            });
+                    });
             });
-        });
         if let Some(r) = resp
-            && ctx.input(|i| i.pointer.any_click()) && !r.response.contains_pointer() {
-                keep = false;
-            }
+            && ctx.input(|i| i.pointer.any_click())
+            && !r.response.contains_pointer()
+        {
+            keep = false;
+        }
         if keep {
             self.palette = Some((kind, q, sel));
         }
@@ -992,7 +1518,12 @@ impl App {
 }
 
 impl App {
-    fn apply_vault_actions(&mut self, vault: Option<&Path>, actions: Vec<Act>, ctx: &egui::Context) {
+    fn apply_vault_actions(
+        &mut self,
+        vault: Option<&Path>,
+        actions: Vec<Act>,
+        ctx: &egui::Context,
+    ) {
         for action in actions {
             if self.core.vault.root.as_deref() != vault {
                 break; // the remaining actions came from the view of the previous vault
@@ -1007,126 +1538,206 @@ impl App {
     /// with the vault button. Drawn in the sidebar, and in the one shown over the notes
     /// while the pointer is on the ribbon (`peek`).
     fn left_ui(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
-        egui::Panel::bottom("vaultbar").exact_size(44.0).show_separator_line(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                // the running version, so a user can tell at a glance what they have
-                let version = format!("v{}", env!("CARGO_PKG_VERSION"));
-                let version_w = ui.painter().layout_no_wrap(version.clone(), FontId::proportional(12.0), p.faint).size().x;
-                // the switcher leaves room for the gear, the version, the sync chip and the gaps between
-                let chip_w = self.chip_width(ui);
-                self.vault_switcher(ui, p, acts, 28.0 + version_w + 24.0 + if chip_w > 0.0 { chip_w + 6.0 } else { 0.0 });
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if icon_btn(ui, "gear", crate::i18n::tr("Settings"), false, p) {
-                        acts.push(Act::Settings);
-                    }
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(version).size(12.0).color(p.faint)).on_hover_text(format!("{APP_TITLE} {}", env!("CARGO_PKG_VERSION")));
-                    // what waits on the remote, left of the version (`App::sync_chip`)
-                    ui.add_space(2.0);
-                    self.sync_chip(ui, p, acts);
+        egui::Panel::bottom("vaultbar")
+            .exact_size(44.0)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.side)
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    // the running version, so a user can tell at a glance what they have
+                    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+                    let version_w = ui
+                        .painter()
+                        .layout_no_wrap(version.clone(), FontId::proportional(12.0), p.faint)
+                        .size()
+                        .x;
+                    // the switcher leaves room for the gear, the version, the sync chip and the gaps between
+                    let chip_w = self.chip_width(ui);
+                    self.vault_switcher(
+                        ui,
+                        p,
+                        acts,
+                        28.0 + version_w + 24.0 + if chip_w > 0.0 { chip_w + 6.0 } else { 0.0 },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if icon_btn(ui, "gear", crate::i18n::tr("Settings"), false, p) {
+                            acts.push(Act::Settings);
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(version).size(12.0).color(p.faint))
+                            .on_hover_text(format!("{APP_TITLE} {}", env!("CARGO_PKG_VERSION")));
+                        // what waits on the remote, left of the version (`App::sync_chip`)
+                        ui.add_space(2.0);
+                        self.sync_chip(ui, p, acts);
+                    });
                 });
             });
-        });
-        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 0 })).show(ui, |ui| match self.left_view {
-            LeftView::Files => {
-                ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - 4.0 * 32.0) / 2.0).max(0.0));
-                    if icon_btn(ui, "new-note", crate::i18n::tr("New note"), false, p) {
-                        acts.push(Act::NewNote(PathBuf::new()));
-                    }
-                    if icon_btn(ui, "folder-plus", crate::i18n::tr("New folder"), false, p) {
-                        acts.push(Act::NewFolder(PathBuf::new()));
-                    }
-                    if icon_btn(ui, "canvas", crate::i18n::tr("New canvas"), false, p) {
-                        acts.push(Act::NewCanvas);
-                    }
-                    if icon_btn(ui, "collapse", crate::i18n::tr("Collapse/expand all"), false, p) {
-                        acts.push(Act::CollapseAll);
-                    }
-                });
-                ui.add_space(10.0);
-                egui::ScrollArea::vertical().id_salt("tree").auto_shrink(false).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    self.file_tree(ui, Path::new(""), 0, acts, p);
-                    self.reveal = None;
-                    let rest = ui.allocate_response(Vec2::new(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
-                    if let Some(src) = rest.dnd_release_payload::<PathBuf>() {
-                        acts.push(Act::Move((*src).clone(), PathBuf::new()));
-                    }
-                    rest.context_menu(|ui| {
-                        if ui.button(crate::i18n::tr("New note")).clicked() {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 10,
+                right: 10,
+                top: 8,
+                bottom: 0,
+            }))
+            .show(ui, |ui| match self.left_view {
+                LeftView::Files => {
+                    ui.horizontal(|ui| {
+                        ui.add_space(((ui.available_width() - 4.0 * 32.0) / 2.0).max(0.0));
+                        if icon_btn(ui, "new-note", crate::i18n::tr("New note"), false, p) {
                             acts.push(Act::NewNote(PathBuf::new()));
-                            ui.close();
                         }
-                        if ui.button(crate::i18n::tr("New folder")).clicked() {
+                        if icon_btn(ui, "folder-plus", crate::i18n::tr("New folder"), false, p) {
                             acts.push(Act::NewFolder(PathBuf::new()));
-                            ui.close();
+                        }
+                        if icon_btn(ui, "canvas", crate::i18n::tr("New canvas"), false, p) {
+                            acts.push(Act::NewCanvas);
+                        }
+                        if icon_btn(
+                            ui,
+                            "collapse",
+                            crate::i18n::tr("Collapse/expand all"),
+                            false,
+                            p,
+                        ) {
+                            acts.push(Act::CollapseAll);
                         }
                     });
-                });
-            }
-            LeftView::Bookmarks => {
-                let cur = self.current();
-                let marks: Vec<PathBuf> = self.core.marks();
-                if marks.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));
-                }
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for rel in marks {
-                    let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let git = self.core.git_mark(&rel).map(|mark| p.mark(mark));
-                    let r = tree_row(ui, &TreeRow { depth: 0, label: &name, badge: "", folder: None, selected: cur.as_ref() == Some(&rel), git }, p);
-                    if r.clicked() {
-                        acts.push(Act::Open(rel.clone(), ui.input(|i| i.modifiers.command)));
-                    }
-                    r.context_menu(|ui| {
-                        if ui.button(crate::i18n::tr("Open in new tab")).clicked() {
-                            acts.push(Act::Open(rel.clone(), true));
-                            ui.close();
-                        }
-                        if ui.button(crate::i18n::tr("Remove bookmark")).clicked() {
-                            acts.push(Act::ToggleBookmark(rel.clone()));
-                            ui.close();
-                        }
-                    });
-                }
-            }
-            LeftView::Search => {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(crate::i18n::tr("Search…")).desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
-                if self.focus_search {
-                    r.request_focus();
-                    self.focus_search = false;
-                }
-                ui.add_space(8.0);
-                let q = self.search.to_lowercase();
-                if q.is_empty() {
-                    ui.label(RichText::new(crate::i18n::tr("Tip: #tag finds notes with that tag.")).color(p.faint));
-                    return;
-                }
-                egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
-                    let found = self.core.vault.search_hits(&q);
-                    for (i, hits) in found.iter() {
-                        let n = &self.core.vault.notes()[*i];
-                        if link_label(ui, bold(RichText::new(&n.name).size(14.0))).clicked() {
-                            acts.push(Act::Open(n.rel.clone(), false));
-                        }
-                        for h in hits {
-                            egui::Frame::new().fill(p.bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                if link_label(ui, RichText::new(h).size(12.5).color(p.muted)).clicked() {
-                                    acts.push(Act::Open(n.rel.clone(), false));
+                    ui.add_space(10.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("tree")
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            self.file_tree(ui, Path::new(""), 0, acts, p);
+                            self.reveal = None;
+                            let rest = ui.allocate_response(
+                                Vec2::new(ui.available_width(), ui.available_height().max(40.0)),
+                                Sense::click(),
+                            );
+                            if let Some(src) = rest.dnd_release_payload::<PathBuf>() {
+                                acts.push(Act::Move((*src).clone(), PathBuf::new()));
+                            }
+                            rest.context_menu(|ui| {
+                                if ui.button(crate::i18n::tr("New note")).clicked() {
+                                    acts.push(Act::NewNote(PathBuf::new()));
+                                    ui.close();
+                                }
+                                if ui.button(crate::i18n::tr("New folder")).clicked() {
+                                    acts.push(Act::NewFolder(PathBuf::new()));
+                                    ui.close();
                                 }
                             });
+                        });
+                }
+                LeftView::Bookmarks => {
+                    let cur = self.current();
+                    let marks: Vec<PathBuf> = self.core.marks();
+                    if marks.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(crate::i18n::tr(
+                                "No bookmarks yet. Use ⋯ at the top right of a note to add one.",
+                            ))
+                            .color(p.faint),
+                        );
+                    }
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for rel in marks {
+                        let name = rel
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        let git = self.core.git_mark(&rel).map(|mark| p.mark(mark));
+                        let r = tree_row(
+                            ui,
+                            &TreeRow {
+                                depth: 0,
+                                label: &name,
+                                badge: "",
+                                folder: None,
+                                selected: cur.as_ref() == Some(&rel),
+                                git,
+                            },
+                            p,
+                        );
+                        if r.clicked() {
+                            acts.push(Act::Open(rel.clone(), ui.input(|i| i.modifiers.command)));
                         }
-                        ui.add_space(8.0);
+                        r.context_menu(|ui| {
+                            if ui.button(crate::i18n::tr("Open in new tab")).clicked() {
+                                acts.push(Act::Open(rel.clone(), true));
+                                ui.close();
+                            }
+                            if ui.button(crate::i18n::tr("Remove bookmark")).clicked() {
+                                acts.push(Act::ToggleBookmark(rel.clone()));
+                                ui.close();
+                            }
+                        });
                     }
-                    if found.is_empty() {
-                        ui.label(RichText::new(crate::i18n::tr("No matches.")).color(p.muted));
+                }
+                LeftView::Search => {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text(crate::i18n::tr("Search…"))
+                            .desired_width(f32::INFINITY)
+                            .margin(Vec2::new(8.0, 6.0)),
+                    );
+                    if self.focus_search {
+                        r.request_focus();
+                        self.focus_search = false;
                     }
-                });
-            }
-        });
+                    ui.add_space(8.0);
+                    let q = self.search.to_lowercase();
+                    if q.is_empty() {
+                        ui.label(
+                            RichText::new(crate::i18n::tr("Tip: #tag finds notes with that tag."))
+                                .color(p.faint),
+                        );
+                        return;
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("search")
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            let found = self.core.vault.search_hits(&q);
+                            for (i, hits) in found.iter() {
+                                let n = &self.core.vault.notes()[*i];
+                                if link_label(ui, bold(RichText::new(&n.name).size(14.0))).clicked()
+                                {
+                                    acts.push(Act::Open(n.rel.clone(), false));
+                                }
+                                for h in hits {
+                                    egui::Frame::new()
+                                        .fill(p.bg)
+                                        .corner_radius(4.0)
+                                        .inner_margin(6.0)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            if link_label(
+                                                ui,
+                                                RichText::new(h).size(12.5).color(p.muted),
+                                            )
+                                            .clicked()
+                                            {
+                                                acts.push(Act::Open(n.rel.clone(), false));
+                                            }
+                                        });
+                                }
+                                ui.add_space(8.0);
+                            }
+                            if found.is_empty() {
+                                ui.label(
+                                    RichText::new(crate::i18n::tr("No matches.")).color(p.muted),
+                                );
+                            }
+                        });
+                }
+            });
     }
 
     /// The left sidebar over the notes, for as long as the pointer is on the ribbon
@@ -1134,7 +1745,13 @@ impl App {
     /// what a closed sidebar holds is a move of the pointer away, and takes no room of a
     /// small window. It stays while a button is held (a file is dragged) and while a menu
     /// of it is open, and is not shown over a dialog.
-    fn peek_ui(&mut self, ctx: &egui::Context, on_ribbon: Option<Rect>, p: &Pal, acts: &mut Vec<Act>) {
+    fn peek_ui(
+        &mut self,
+        ctx: &egui::Context,
+        on_ribbon: Option<Rect>,
+        p: &Pal,
+        acts: &mut Vec<Act>,
+    ) {
         if self.left || self.modal_open() {
             (self.peek, self.peek_since) = (None, None);
             return;
@@ -1149,21 +1766,37 @@ impl App {
                 if rested >= PEEK_DELAY {
                     self.peek = Some(ribbon);
                 } else {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(PEEK_DELAY - rested));
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                        PEEK_DELAY - rested,
+                    ));
                 }
             }
             None => self.peek_since = None,
         }
         let Some(ribbon) = self.peek else { return };
-        let width = self.left_w.min(ctx.content_rect().right() - ribbon.right() - 40.0).max(120.0);
+        let width = self
+            .left_w
+            .min(ctx.content_rect().right() - ribbon.right() - 40.0)
+            .max(120.0);
         let rect = Rect::from_min_size(ribbon.right_top(), Vec2::new(width, ribbon.height()));
-        let on_side = egui::Area::new(Id::unique("left-peek")).order(egui::Order::Middle).fixed_pos(rect.min).show(ctx, |ui| {
-            ui.allocate_rect(rect, Sense::hover());
-            ui.painter().rect_filled(rect, 0.0, p.side);
-            self.left_ui(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), p, acts);
-            ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, p.border));
-            ui.rect_contains_pointer(rect)
-        });
+        let on_side = egui::Area::new(Id::unique("left-peek"))
+            .order(egui::Order::Middle)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                ui.allocate_rect(rect, Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, p.side);
+                self.left_ui(
+                    &mut ui.new_child(egui::UiBuilder::new().max_rect(rect)),
+                    p,
+                    acts,
+                );
+                ui.painter().vline(
+                    rect.right() - 0.5,
+                    rect.y_range(),
+                    Stroke::new(1.0, p.border),
+                );
+                ui.rect_contains_pointer(rect)
+            });
         if !(held || on_ribbon.is_some() || on_side.inner) {
             self.peek = None;
         }
@@ -1188,9 +1821,14 @@ mod vault_action_tests {
 
     #[test]
     fn switch_drops_a_rename_already_queued_by_the_old_editor() {
-        let (one, mut app) = extras::review_tests::Vault::open("frame-rename-one", &[("Plan.md", b"one")]);
-        let (two, _) = extras::review_tests::Vault::open("frame-rename-two", &[("Plan.md", b"two")]);
-        let actions = vec![Act::SwitchVault(two.0.clone()), Act::Rename("Plan.md".into(), "Other".into())];
+        let (one, mut app) =
+            extras::review_tests::Vault::open("frame-rename-one", &[("Plan.md", b"one")]);
+        let (two, _) =
+            extras::review_tests::Vault::open("frame-rename-two", &[("Plan.md", b"two")]);
+        let actions = vec![
+            Act::SwitchVault(two.0.clone()),
+            Act::Rename("Plan.md".into(), "Other".into()),
+        ];
         app.apply_vault_actions(Some(&one.0), actions, &egui::Context::default());
         assert_eq!(app.core.vault.root, Some(two.0.clone()));
         assert_eq!(fs::read(two.0.join("Plan.md")).unwrap(), b"two");

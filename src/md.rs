@@ -1,5 +1,7 @@
 //! Markdown parsing, highlighting (source editor) and rendering (preview / reading view).
-use eframe::egui::{self, Align, Color32, FontId, RichText, Sense, Stroke, TextFormat, Vec2, text::LayoutJob};
+use eframe::egui::{
+    self, Align, Color32, FontId, RichText, Sense, Stroke, TextFormat, Vec2, text::LayoutJob,
+};
 use std::path::{Path, PathBuf};
 
 pub struct Pal {
@@ -28,8 +30,14 @@ impl Pal {
     /// (`deleted`): the page with a little of that colour in it, on which the colour itself
     /// is still read as text (`tests::the_git_colours_are_readable`).
     pub fn tint(&self, colour: Color32) -> Color32 {
-        let mix = |page: u8, colour: u8| (f32::from(page) + (f32::from(colour) - f32::from(page)) * 0.12).round() as u8;
-        Color32::from_rgb(mix(self.bg.r(), colour.r()), mix(self.bg.g(), colour.g()), mix(self.bg.b(), colour.b()))
+        let mix = |page: u8, colour: u8| {
+            (f32::from(page) + (f32::from(colour) - f32::from(page)) * 0.12).round() as u8
+        };
+        Color32::from_rgb(
+            mix(self.bg.r(), colour.r()),
+            mix(self.bg.g(), colour.g()),
+            mix(self.bg.b(), colour.b()),
+        )
     }
 
     /// The colour of a change of this kind, wherever git's changes are shown (the file
@@ -76,21 +84,70 @@ pub fn pal(dark: bool) -> Pal {
     let c = |h: u32| Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8);
     // bg, side, border, hover, text, muted, faint, accent, code_bg
     let v: [u32; 9] = match (theme, dark) {
-        (1, true) => [0x2e3440, 0x3b4252, 0x434c5e, 0x434c5e, 0xeceff4, 0xd8dee9, 0x7b88a1, 0x88c0d0, 0x3b4252],
-        (1, false) => [0xeceff4, 0xe5e9f0, 0xd8dee9, 0xd8dee9, 0x2e3440, 0x4c566a, 0x9aa5b8, 0x5e81ac, 0xe5e9f0],
-        (2, true) => [0x002b36, 0x073642, 0x0f4a57, 0x0f4a57, 0xeee8d5, 0x93a1a1, 0x586e75, 0x268bd2, 0x073642],
-        (2, false) => [0xfdf6e3, 0xeee8d5, 0xddd6c1, 0xe4ddc8, 0x073642, 0x586e75, 0x93a1a1, 0x268bd2, 0xeee8d5],
-        (3, true) => [0x2b2520, 0x332c26, 0x453c33, 0x453c33, 0xe8dccb, 0xb8a893, 0x7a6c5c, 0xd08c4a, 0x3a322b],
-        (3, false) => [0xf8f1e3, 0xefe6d4, 0xded2bb, 0xe6dcc6, 0x3b3024, 0x6b5c49, 0xa8987f, 0xb0662a, 0xefe6d4],
-        (4, true) => [0x000000, 0x111111, 0x5a5a5a, 0x2a2a2a, 0xffffff, 0xdddddd, 0xaaaaaa, 0xb9a6ff, 0x1a1a1a],
-        (4, false) => [0xffffff, 0xf2f2f2, 0x8a8a8a, 0xdedede, 0x000000, 0x222222, 0x555555, 0x4b2fc2, 0xeeeeee],
-        (_, true) => [0x1e1e1e, 0x262626, 0x363636, 0x363636, 0xdadada, 0xa3a3a3, 0x666666, 0x9b87f5, 0x2a2a2a],
-        (_, false) => [0xffffff, 0xf6f6f6, 0xe0e0e0, 0xe9e9e9, 0x222222, 0x5c5c5c, 0xababab, 0x705dcf, 0xf3f3f3],
+        (1, true) => [
+            0x2e3440, 0x3b4252, 0x434c5e, 0x434c5e, 0xeceff4, 0xd8dee9, 0x7b88a1, 0x88c0d0,
+            0x3b4252,
+        ],
+        (1, false) => [
+            0xeceff4, 0xe5e9f0, 0xd8dee9, 0xd8dee9, 0x2e3440, 0x4c566a, 0x9aa5b8, 0x5e81ac,
+            0xe5e9f0,
+        ],
+        (2, true) => [
+            0x002b36, 0x073642, 0x0f4a57, 0x0f4a57, 0xeee8d5, 0x93a1a1, 0x586e75, 0x268bd2,
+            0x073642,
+        ],
+        (2, false) => [
+            0xfdf6e3, 0xeee8d5, 0xddd6c1, 0xe4ddc8, 0x073642, 0x586e75, 0x93a1a1, 0x268bd2,
+            0xeee8d5,
+        ],
+        (3, true) => [
+            0x2b2520, 0x332c26, 0x453c33, 0x453c33, 0xe8dccb, 0xb8a893, 0x7a6c5c, 0xd08c4a,
+            0x3a322b,
+        ],
+        (3, false) => [
+            0xf8f1e3, 0xefe6d4, 0xded2bb, 0xe6dcc6, 0x3b3024, 0x6b5c49, 0xa8987f, 0xb0662a,
+            0xefe6d4,
+        ],
+        (4, true) => [
+            0x000000, 0x111111, 0x5a5a5a, 0x2a2a2a, 0xffffff, 0xdddddd, 0xaaaaaa, 0xb9a6ff,
+            0x1a1a1a,
+        ],
+        (4, false) => [
+            0xffffff, 0xf2f2f2, 0x8a8a8a, 0xdedede, 0x000000, 0x222222, 0x555555, 0x4b2fc2,
+            0xeeeeee,
+        ],
+        (_, true) => [
+            0x1e1e1e, 0x262626, 0x363636, 0x363636, 0xdadada, 0xa3a3a3, 0x666666, 0x9b87f5,
+            0x2a2a2a,
+        ],
+        (_, false) => [
+            0xffffff, 0xf6f6f6, 0xe0e0e0, 0xe9e9e9, 0x222222, 0x5c5c5c, 0xababab, 0x705dcf,
+            0xf3f3f3,
+        ],
     };
     // added, modified, deleted, conflict, incoming: one set for the dark themes and one for the light
     // ones, each readable on all of their backgrounds (`tests::the_git_colours_are_readable`)
-    let g: [u32; 5] = if dark { [0x7ee0a1, 0xf0c674, 0xff9a90, 0xf49ac1, 0x6cb6ff] } else { [0x116329, 0x7d4e00, 0xb3261e, 0x99286e, 0x0a5fb4] };
-    Pal { bg: c(v[0]), side: c(v[1]), border: c(v[2]), hover: c(v[3]), text: c(v[4]), muted: c(v[5]), faint: c(v[6]), accent: accent.unwrap_or(c(v[7])), code_bg: c(v[8]), added: c(g[0]), modified: c(g[1]), deleted: c(g[2]), conflict: c(g[3]), incoming: c(g[4]) }
+    let g: [u32; 5] = if dark {
+        [0x7ee0a1, 0xf0c674, 0xff9a90, 0xf49ac1, 0x6cb6ff]
+    } else {
+        [0x116329, 0x7d4e00, 0xb3261e, 0x99286e, 0x0a5fb4]
+    };
+    Pal {
+        bg: c(v[0]),
+        side: c(v[1]),
+        border: c(v[2]),
+        hover: c(v[3]),
+        text: c(v[4]),
+        muted: c(v[5]),
+        faint: c(v[6]),
+        accent: accent.unwrap_or(c(v[7])),
+        code_bg: c(v[8]),
+        added: c(g[0]),
+        modified: c(g[1]),
+        deleted: c(g[2]),
+        conflict: c(g[3]),
+        incoming: c(g[4]),
+    }
 }
 
 pub fn bold(r: RichText) -> RichText {
@@ -100,10 +157,13 @@ pub fn bold(r: RichText) -> RichText {
 // ---------- parsing ----------
 
 pub use notes_core::md::live;
-pub use notes_core::md::{blocks, find_ranges, find_replace, find_step, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, section, unfold_over};
 #[cfg(test)]
 pub use notes_core::md::toggle_task;
 use notes_core::md::{Span, footnote_def, footnote_num, inline_note_index, spans, strip_block_id};
+pub use notes_core::md::{
+    blocks, find_ranges, find_replace, find_step, fold_end, fold_step, foldable, fuzzy, heading,
+    is_image, is_media, is_tag_char, section, unfold_over,
+};
 #[cfg(test)]
 pub use notes_core::md::{embeds, wikilinks};
 
@@ -112,7 +172,11 @@ pub use notes_core::md::{embeds, wikilinks};
 pub fn highlight(text: &str, size: f32, p: &Pal) -> LayoutJob {
     let mut job = LayoutJob::default();
     let base = |color: Color32, s: f32, mono: bool| TextFormat {
-        font_id: if mono { FontId::monospace(s * 0.88) } else { FontId::proportional(s) },
+        font_id: if mono {
+            FontId::monospace(s * 0.88)
+        } else {
+            FontId::proportional(s)
+        },
         color,
         line_height: Some(s * 1.5),
         ..Default::default()
@@ -167,11 +231,16 @@ pub fn highlight(text: &str, size: f32, p: &Pal) -> LayoutJob {
                     hit = Some((e + 2, f));
                 }
             } else if b[i] == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) {
-                let len: usize = r[1..].chars().take_while(|c| is_tag_char(*c)).map(char::len_utf8).sum();
+                let len: usize = r[1..]
+                    .chars()
+                    .take_while(|c| is_tag_char(*c))
+                    .map(char::len_utf8)
+                    .sum();
                 if len > 0 {
                     hit = Some((len + 1, base(p.accent, size, false)));
                 }
-            } else if i == 0 && (t.starts_with("- ") || t.starts_with("* ") || t.starts_with("> ")) {
+            } else if i == 0 && (t.starts_with("- ") || t.starts_with("* ") || t.starts_with("> "))
+            {
                 let n = line.len() - t.len() + 2;
                 hit = Some((n, base(p.faint, size, false)));
             }
@@ -264,8 +333,25 @@ pub struct Rx<'a> {
 pub type LocalLink<'a> = &'a dyn Fn(&Path, &str) -> Option<String>;
 
 impl<'a> Rx<'a> {
-    pub fn new(p: &'a Pal, size: f32, vault: &'a Path, resolve: &'a dyn Fn(&str) -> Option<PathBuf>) -> Self {
-        Rx { p, size, vault, resolve, depth: 0, base: None, lines: &[], folded: &[], scroll_line: None, pictures: None, local: None }
+    pub fn new(
+        p: &'a Pal,
+        size: f32,
+        vault: &'a Path,
+        resolve: &'a dyn Fn(&str) -> Option<PathBuf>,
+    ) -> Self {
+        Rx {
+            p,
+            size,
+            vault,
+            resolve,
+            depth: 0,
+            base: None,
+            lines: &[],
+            folded: &[],
+            scroll_line: None,
+            pictures: None,
+            local: None,
+        }
     }
 }
 
@@ -315,7 +401,11 @@ fn mark_find(job: &mut LayoutJob) {
                 f.background = FIND_BG;
             }
             let leading_space = if w[0] == s0 { s.leading_space } else { 0.0 };
-            out.push(egui::text::LayoutSection { leading_space, byte_range: egui::text::ByteIndex(w[0])..egui::text::ByteIndex(w[1]), format: f });
+            out.push(egui::text::LayoutSection {
+                leading_space,
+                byte_range: egui::text::ByteIndex(w[0])..egui::text::ByteIndex(w[1]),
+                format: f,
+            });
         }
     }
     job.sections = out;
@@ -334,14 +424,32 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
     }
     let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
     let ls: Vec<&str> = text.split('\n').collect();
-    let body = crate::props::parse(&text).map_or(0, |(_, s)| s).min(ls.len());
-    let (s, e) = if frag.is_empty() { None } else { section(&ls, frag) }.unwrap_or((body, ls.len()));
+    let body = crate::props::parse(&text)
+        .map_or(0, |(_, s)| s)
+        .min(ls.len());
+    let (s, e) = if frag.is_empty() {
+        None
+    } else {
+        section(&ls, frag)
+    }
+    .unwrap_or((body, ls.len()));
     ui.set_max_width(420.0);
-    ui.label(bold(RichText::new(rel.file_stem().unwrap_or_default().to_string_lossy()).size(15.0)));
-    let sub = Rx { depth: 2, size: 13.5, lines: &ls, folded: &[], scroll_line: None, ..*rx };
-    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-        render(ui, &ls[s..e.min(s + 40)], s, &sub, &mut vec![]);
-    });
+    ui.label(bold(
+        RichText::new(rel.file_stem().unwrap_or_default().to_string_lossy()).size(15.0),
+    ));
+    let sub = Rx {
+        depth: 2,
+        size: 13.5,
+        lines: &ls,
+        folded: &[],
+        scroll_line: None,
+        ..*rx
+    };
+    egui::ScrollArea::vertical()
+        .max_height(320.0)
+        .show(ui, |ui| {
+            render(ui, &ls[s..e.min(s + 40)], s, &sub, &mut vec![]);
+        });
 }
 
 // ---------- where a click on drawn text is in its Markdown ----------
@@ -369,7 +477,13 @@ fn hit_count() -> usize {
 /// The pieces noted since there were `from` of them were drawn from `copy`, a copy of the
 /// Markdown at `src`: they show that Markdown.
 fn rebase_hits(from: usize, copy: &str, src: &str) {
-    HITS.with(|h| h.borrow_mut().iter_mut().flatten().skip(from).for_each(|hit| hit.piece.rebase(copy, src)));
+    HITS.with(|h| {
+        h.borrow_mut()
+            .iter_mut()
+            .flatten()
+            .skip(from)
+            .for_each(|hit| hit.piece.rebase(copy, src))
+    });
 }
 
 /// The character of `block` (a piece of the note's text) that the drawn text nearest to
@@ -380,12 +494,26 @@ pub fn hit_at(hits: &[Hit], at: egui::Pos2, block: &str) -> Option<usize> {
         let rows = h.galley.rows.iter().map(|r| {
             let r = r.rect_without_leading_space().translate(h.pos.to_vec2());
             let dy = (at.y - at.y.clamp(r.top(), r.bottom())).abs();
-            (if dy < 4.0 { 0.0 } else { dy }, (at.x - at.x.clamp(r.left(), r.right())).abs())
+            (
+                if dy < 4.0 { 0.0 } else { dy },
+                (at.x - at.x.clamp(r.left(), r.right())).abs(),
+            )
         });
-        rows.fold((f32::INFINITY, f32::INFINITY), |a, b| if b < a { b } else { a })
+        rows.fold(
+            (f32::INFINITY, f32::INFINITY),
+            |a, b| if b < a { b } else { a },
+        )
     };
-    let h = hits.iter().filter(|h| h.piece.offset(block).is_some()).min_by(|a, b| dist(a).partial_cmp(&dist(b)).unwrap_or(std::cmp::Ordering::Equal))?;
-    h.piece.cursor(block, h.galley.cursor_from_pos(at - h.pos).index.0)
+    let h = hits
+        .iter()
+        .filter(|h| h.piece.offset(block).is_some())
+        .min_by(|a, b| {
+            dist(a)
+                .partial_cmp(&dist(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+    h.piece
+        .cursor(block, h.galley.cursor_from_pos(at - h.pos).index.0)
 }
 
 /// A label that shows the Markdown `src`, noted as such while hits are recorded.
@@ -401,7 +529,11 @@ fn lbl_at(ui: &mut egui::Ui, label: egui::Label, piece: live::Piece) -> egui::Re
     let (pos, galley, r) = label.layout_in_ui(ui);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text()));
     if ui.is_rect_visible(r.rect) {
-        ui.painter().add(egui::epaint::TextShape::new(pos, galley.clone(), ui.visuals().text_color()));
+        ui.painter().add(egui::epaint::TextShape::new(
+            pos,
+            galley.clone(),
+            ui.visuals().text_color(),
+        ));
     }
     HITS.with(|h| {
         if let Some(h) = h.borrow_mut().as_mut() {
@@ -417,7 +549,15 @@ pub fn inline(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, rx: &Rx, out:
 
 /// Inline Markdown that wraps at the available width; `done` draws it struck through and
 /// muted (checked tasks).
-pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: bool, rx: &Rx, out: &mut Vec<Click>) {
+pub fn inline_styled(
+    ui: &mut egui::Ui,
+    s: &str,
+    size: f32,
+    strong: bool,
+    done: bool,
+    rx: &Rx,
+    out: &mut Vec<Click>,
+) {
     let p = rx.p;
     let s = strip_block_id(s);
     let q = find_q();
@@ -428,7 +568,15 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
         let mut at = 0;
         for sp in spans(s) {
             let own = match &sp {
-                Span::Text(t) | Span::Bold(t) | Span::Italic(t) | Span::Code(t) | Span::Strike(t) | Span::Mark(t) | Span::Tag(t) | Span::Math(t) | Span::Url(t, _) => Some(*t),
+                Span::Text(t)
+                | Span::Bold(t)
+                | Span::Italic(t)
+                | Span::Code(t)
+                | Span::Strike(t)
+                | Span::Mark(t)
+                | Span::Tag(t)
+                | Span::Math(t)
+                | Span::Url(t, _) => Some(*t),
                 _ => None,
             };
             let before = at;
@@ -437,7 +585,11 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
             }
             let rt = |t: &str| {
                 let r = RichText::new(t).size(size).line_height(Some(size * 1.5));
-                let r = if done { r.strikethrough().color(p.muted) } else { r };
+                let r = if done {
+                    r.strikethrough().color(p.muted)
+                } else {
+                    r
+                };
                 if strong { bold(r) } else { r }
             };
             match sp {
@@ -445,7 +597,11 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                     let mut at = 0;
                     for (a, b) in find_ranges(t, &q) {
                         lbl(ui, egui::Label::new(rt(&t[at..a])), &t[at..a]);
-                        lbl(ui, egui::Label::new(rt(&t[a..b]).background_color(FIND_BG)), &t[a..b]);
+                        lbl(
+                            ui,
+                            egui::Label::new(rt(&t[a..b]).background_color(FIND_BG)),
+                            &t[a..b],
+                        );
                         at = b;
                     }
                     lbl(ui, egui::Label::new(rt(&t[at..])), &t[at..]);
@@ -457,24 +613,71 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                     lbl(ui, egui::Label::new(rt(t).italics()), t);
                 }
                 Span::Strike(t) => {
-                    lbl(ui, egui::Label::new(rt(t).strikethrough().color(p.muted)), t);
+                    lbl(
+                        ui,
+                        egui::Label::new(rt(t).strikethrough().color(p.muted)),
+                        t,
+                    );
                 }
                 Span::Mark(t) => {
-                    lbl(ui, egui::Label::new(rt(t).background_color(Color32::from_rgba_unmultiplied(255, 208, 0, 70))), t);
+                    lbl(
+                        ui,
+                        egui::Label::new(
+                            rt(t)
+                                .background_color(Color32::from_rgba_unmultiplied(255, 208, 0, 70)),
+                        ),
+                        t,
+                    );
                 }
                 Span::Code(t) => {
-                    lbl(ui, egui::Label::new(RichText::new(t).monospace().size(size * 0.88).background_color(p.code_bg)), t);
+                    lbl(
+                        ui,
+                        egui::Label::new(
+                            RichText::new(t)
+                                .monospace()
+                                .size(size * 0.88)
+                                .background_color(p.code_bg),
+                        ),
+                        t,
+                    );
                 }
                 Span::Math(t) => {
-                    lbl(ui, egui::Label::new(rt(&crate::mathtext::to_text(t)).italics()), t);
+                    lbl(
+                        ui,
+                        egui::Label::new(rt(&crate::mathtext::to_text(t)).italics()),
+                        t,
+                    );
                 }
                 Span::Foot(id) => {
                     let (n, body) = match id.strip_prefix('\u{1}') {
-                        Some(txt) => (footnote_num(rx.lines, &format!("^{}", inline_note_index(rx.lines, txt))), Some(txt.to_string())),
-                        None => (footnote_num(rx.lines, &id), footnote_def(rx.lines, &id).map(String::from)),
+                        Some(txt) => (
+                            footnote_num(
+                                rx.lines,
+                                &format!("^{}", inline_note_index(rx.lines, txt)),
+                            ),
+                            Some(txt.to_string()),
+                        ),
+                        None => (
+                            footnote_num(rx.lines, &id),
+                            footnote_def(rx.lines, &id).map(String::from),
+                        ),
                     };
-                    let label = if n > 0 { n.to_string() } else { id.trim_start_matches('\u{1}').chars().take(3).collect() };
-                    let r = lbl(ui, egui::Label::new(RichText::new(format!("[{label}]")).size(size * 0.7).raised().color(p.accent)).sense(Sense::hover()), &s[before..before]);
+                    let label = if n > 0 {
+                        n.to_string()
+                    } else {
+                        id.trim_start_matches('\u{1}').chars().take(3).collect()
+                    };
+                    let r = lbl(
+                        ui,
+                        egui::Label::new(
+                            RichText::new(format!("[{label}]"))
+                                .size(size * 0.7)
+                                .raised()
+                                .color(p.accent),
+                        )
+                        .sense(Sense::hover()),
+                        &s[before..before],
+                    );
                     if let Some(b) = body {
                         r.on_hover_ui(|ui| {
                             ui.set_max_width(360.0);
@@ -485,14 +688,30 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                 Span::Wiki(t, l) => {
                     let file = t.split('#').next().unwrap_or("");
                     let exists = file.is_empty() || (rx.resolve)(file).is_some();
-                    let color = if exists { p.accent } else { p.accent.gamma_multiply(0.55) };
+                    let color = if exists {
+                        p.accent
+                    } else {
+                        p.accent.gamma_multiply(0.55)
+                    };
                     // (the label is written in the link, but for one like `Note > Heading`)
-                    let src = s[before..].find(l.as_str()).map_or(&s[before..before], |i| &s[before + i..before + i + l.len()]);
-                    at = before + (src.as_ptr() as usize - s[before..].as_ptr() as usize) + src.len();
-                    let r = lbl(ui, egui::Label::new(rt(&l).color(color)).sense(Sense::click()), src);
+                    let src = s[before..]
+                        .find(l.as_str())
+                        .map_or(&s[before..before], |i| &s[before + i..before + i + l.len()]);
+                    at = before
+                        + (src.as_ptr() as usize - s[before..].as_ptr() as usize)
+                        + src.len();
+                    let r = lbl(
+                        ui,
+                        egui::Label::new(rt(&l).color(color)).sense(Sense::click()),
+                        src,
+                    );
                     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.hovered() {
-                        ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 2.0, Stroke::new(1.0, color));
+                        ui.painter().hline(
+                            r.rect.x_range(),
+                            r.rect.bottom() - 2.0,
+                            Stroke::new(1.0, color),
+                        );
                     }
                     if r.clicked() {
                         out.push(Click::Link(t.clone()));
@@ -504,14 +723,25 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                 }
                 // a file of the vault: followed as a wiki link is
                 Span::Url(l, u) if rx.local.is_some_and(|(from, link)| link(from, u).is_some()) => {
-                    let r = lbl(ui, egui::Label::new(rt(l).color(p.accent)).sense(Sense::click()), l).on_hover_text(u);
+                    let r = lbl(
+                        ui,
+                        egui::Label::new(rt(l).color(p.accent)).sense(Sense::click()),
+                        l,
+                    )
+                    .on_hover_text(u);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-                        && let Some(t) = rx.local.and_then(|(from, link)| link(from, u)) {
-                            out.push(Click::Link(t));
-                        }
+                        && let Some(t) = rx.local.and_then(|(from, link)| link(from, u))
+                    {
+                        out.push(Click::Link(t));
+                    }
                 }
                 Span::Url(l, u) if WEB_LINKS.with(|w| w.get()) && u.starts_with("http") => {
-                    let r = lbl(ui, egui::Label::new(rt(l).color(p.accent).underline()).sense(Sense::click()), l).on_hover_text(u);
+                    let r = lbl(
+                        ui,
+                        egui::Label::new(rt(l).color(p.accent).underline()).sense(Sense::click()),
+                        l,
+                    )
+                    .on_hover_text(u);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         out.push(Click::Url(u.to_string()));
                     }
@@ -520,7 +750,16 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                     ui.hyperlink_to(rt(l).color(p.accent), u);
                 }
                 Span::Tag(t) => {
-                    let r = lbl(ui, egui::Label::new(rt(t).color(p.accent).background_color(p.accent.gamma_multiply(0.15))).sense(Sense::click()), t);
+                    let r = lbl(
+                        ui,
+                        egui::Label::new(
+                            rt(t)
+                                .color(p.accent)
+                                .background_color(p.accent.gamma_multiply(0.15)),
+                        )
+                        .sense(Sense::click()),
+                        t,
+                    );
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         out.push(Click::Tag(t.to_string()));
                     }
@@ -531,13 +770,40 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
 }
 
 /// Fold arrow left of a heading or list item; shown on hover or while folded.
-fn fold_arrow(ui: &mut egui::Ui, row: egui::Rect, line: usize, folded: bool, rx: &Rx, out: &mut Vec<Click>) {
-    let first_line_h = if heading(rx.lines.get(line).unwrap_or(&"")).is_some() { row.height().min(rx.size * 2.6) } else { rx.size * 1.5 };
-    let r = egui::Rect::from_center_size(egui::pos2(row.left() - 14.0, row.top() + first_line_h / 2.0), Vec2::splat(16.0));
-    let resp = ui.interact(r, ui.scope_id().with(("fold", line, rx.depth)), Sense::click());
+fn fold_arrow(
+    ui: &mut egui::Ui,
+    row: egui::Rect,
+    line: usize,
+    folded: bool,
+    rx: &Rx,
+    out: &mut Vec<Click>,
+) {
+    let first_line_h = if heading(rx.lines.get(line).unwrap_or(&"")).is_some() {
+        row.height().min(rx.size * 2.6)
+    } else {
+        rx.size * 1.5
+    };
+    let r = egui::Rect::from_center_size(
+        egui::pos2(row.left() - 14.0, row.top() + first_line_h / 2.0),
+        Vec2::splat(16.0),
+    );
+    let resp = ui.interact(
+        r,
+        ui.scope_id().with(("fold", line, rx.depth)),
+        Sense::click(),
+    );
     let zone = egui::Rect::from_min_max(egui::pos2(row.left() - 26.0, row.top()), row.max);
     if folded || resp.hovered() || ui.rect_contains_pointer(zone) {
-        crate::icons::draw(ui.painter(), r, if folded { "chev-right" } else { "chev-down" }, if resp.hovered() { rx.p.text } else { rx.p.faint });
+        crate::icons::draw(
+            ui.painter(),
+            r,
+            if folded { "chev-right" } else { "chev-down" },
+            if resp.hovered() {
+                rx.p.text
+            } else {
+                rx.p.faint
+            },
+        );
     }
     if resp.clicked() {
         out.push(Click::Fold(line));
@@ -553,7 +819,11 @@ fn indent_guides(ui: &egui::Ui, row: egui::Rect, level: usize, p: &Pal) {
     let gap = ui.spacing().item_spacing.y;
     for k in 0..level {
         let x = (row.left() + k as f32 * LIST_STEP + 11.0).round() + 0.5;
-        ui.painter().vline(x, (row.top() - gap)..=row.bottom(), Stroke::new(1.0, p.border));
+        ui.painter().vline(
+            x,
+            (row.top() - gap)..=row.bottom(),
+            Stroke::new(1.0, p.border),
+        );
     }
 }
 
@@ -566,24 +836,32 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
     let mut prev: Option<(usize, f32)> = None;
     let scroll = |ui: &mut egui::Ui, prev: Option<(usize, f32)>, end: usize| {
         if let (Some((s, top)), Some(t)) = (prev, rx.scroll_line)
-            && (s..end.max(s + 1)).contains(&t) {
-                let r = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top().max(top + 1.0));
-                ui.scroll_to_rect(r, Some(Align::TOP));
-            }
+            && (s..end.max(s + 1)).contains(&t)
+        {
+            let r = egui::Rect::from_x_y_ranges(
+                ui.max_rect().x_range(),
+                top..=ui.cursor().top().max(top + 1.0),
+            );
+            ui.scroll_to_rect(r, Some(Align::TOP));
+        }
     };
     // code in its box; `src`: where it is written in the note (none: not as it is shown)
     let code_box = |ui: &mut egui::Ui, lang: &str, code: String, src: Option<live::Piece>| {
-        egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if !lang.is_empty() {
-                ui.label(RichText::new(lang).size(size * 0.7).color(p.faint));
-            }
-            let label = egui::Label::new(RichText::new(code).monospace().size(size * 0.88));
-            match src {
-                Some(piece) => drop(lbl_at(ui, label, piece)),
-                None => drop(ui.add(label)),
-            }
-        });
+        egui::Frame::new()
+            .fill(p.code_bg)
+            .corner_radius(4.0)
+            .inner_margin(12.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if !lang.is_empty() {
+                    ui.label(RichText::new(lang).size(size * 0.7).color(p.faint));
+                }
+                let label = egui::Label::new(RichText::new(code).monospace().size(size * 0.88));
+                match src {
+                    Some(piece) => drop(lbl_at(ui, label, piece)),
+                    None => drop(ui.add(label)),
+                }
+            });
         ui.add_space(4.0);
     };
     let blocks = notes_core::md::doc::parse(lines, first);
@@ -610,45 +888,81 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
         match b.kind.clone() {
             Kind::FrontMatter(rows) => {
                 // front matter shown as properties
-                egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(crate::i18n::tr("Properties")).size(size * 0.8).color(p.muted));
-                    for (k, v) in rows {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([140.0, 20.0], egui::Label::new(RichText::new(k).size(size * 0.85).color(p.muted)));
-                            ui.add(egui::Label::new(RichText::new(v).size(size * 0.85)).wrap());
-                        });
-                    }
-                });
+                egui::Frame::new()
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(6.0)
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(crate::i18n::tr("Properties"))
+                                .size(size * 0.8)
+                                .color(p.muted),
+                        );
+                        for (k, v) in rows {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [140.0, 20.0],
+                                    egui::Label::new(
+                                        RichText::new(k).size(size * 0.85).color(p.muted),
+                                    ),
+                                );
+                                ui.add(egui::Label::new(RichText::new(v).size(size * 0.85)).wrap());
+                            });
+                        }
+                    });
                 ui.add_space(8.0);
             }
             Kind::Base(yaml) => match rx.base {
                 Some(base) => {
-                    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        base(ui, &yaml, None, out);
-                    });
+                    egui::Frame::new()
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(8.0)
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            base(ui, &yaml, None, out);
+                        });
                     ui.add_space(4.0);
                 }
                 None => code_box(ui, "base", yaml, None),
             },
             Kind::Mermaid(src) => {
-                egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| crate::mermaid::draw(ui, &src, p));
+                egui::Frame::new()
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(6.0)
+                    .inner_margin(10.0)
+                    .show(ui, |ui| crate::mermaid::draw(ui, &src, p));
                 ui.add_space(4.0);
             }
             Kind::Code { lang, lines: code } => {
                 // (the lines of a note follow each other in its text, a line break between them)
-                let src = live::Piece { src: code.first().map_or(0, |l| l.as_ptr() as usize), len: code.iter().map(|l| l.len() + 1).sum::<usize>().saturating_sub(1) };
+                let src = live::Piece {
+                    src: code.first().map_or(0, |l| l.as_ptr() as usize),
+                    len: code
+                        .iter()
+                        .map(|l| l.len() + 1)
+                        .sum::<usize>()
+                        .saturating_sub(1),
+                };
                 code_box(ui, lang, code.join("\n"), Some(src));
             }
             Kind::Math(src) => {
                 ui.add_space(4.0);
-                ui.vertical_centered(|ui| ui.label(RichText::new(crate::mathtext::to_text(&src)).size(size * 1.15).italics()));
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(crate::mathtext::to_text(&src))
+                            .size(size * 1.15)
+                            .italics(),
+                    )
+                });
                 ui.add_space(4.0);
             }
             Kind::Heading { level, text } => {
                 ui.add_space(size * 0.5);
-                let r = ui.scope(|ui| inline(ui, text, size * HSCALE[level], true, rx, out)).response;
+                let r = ui
+                    .scope(|ui| inline(ui, text, size * HSCALE[level], true, rx, out))
+                    .response;
                 fold(ui, r.rect, out);
             }
             Kind::Rule => {
@@ -659,24 +973,45 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             Kind::Footnote { id, text } => {
                 let n = footnote_num(rx.lines, id);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{}.", if n > 0 { n.to_string() } else { id.to_string() })).size(size * 0.85).color(p.muted));
+                    ui.label(
+                        RichText::new(format!(
+                            "{}.",
+                            if n > 0 { n.to_string() } else { id.to_string() }
+                        ))
+                        .size(size * 0.85)
+                        .color(p.muted),
+                    );
                     inline(ui, text, size * 0.85, false, rx, out);
                 });
             }
-            Kind::Embed { target, file, frag, width: w } => {
+            Kind::Embed {
+                target,
+                file,
+                frag,
+                width: w,
+            } => {
                 // ![[File.base]] or ![[File.base#View]], ![[Note#Heading]], ![[Note#^block]]
                 let file_part = file;
                 if file_part.to_lowercase().ends_with(".base") {
                     match ((rx.resolve)(&file_part), rx.base) {
                         (Some(rel), Some(b)) => {
                             let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
-                            egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                b(ui, &text, frag.as_deref(), out);
-                            });
+                            egui::Frame::new()
+                                .stroke(Stroke::new(1.0, p.border))
+                                .corner_radius(8.0)
+                                .inner_margin(10.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    b(ui, &text, frag.as_deref(), out);
+                                });
                         }
                         _ => {
-                            ui.label(RichText::new(format!("“{file_part}” could not be found.")).size(size * 0.9).color(p.muted).italics());
+                            ui.label(
+                                RichText::new(format!("“{file_part}” could not be found."))
+                                    .size(size * 0.9)
+                                    .color(p.muted)
+                                    .italics(),
+                            );
                         }
                     }
                     continue;
@@ -687,12 +1022,22 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 }
                 match (rx.resolve)(&file_part) {
                     Some(rel) if is_image(&rel.to_string_lossy()) => {
-                        ui.add(picture(ui, file_uri(&rx.vault.join(&rel)), w.unwrap_or(f32::INFINITY)).corner_radius(4.0));
+                        ui.add(
+                            picture(
+                                ui,
+                                file_uri(&rx.vault.join(&rel)),
+                                w.unwrap_or(f32::INFINITY),
+                            )
+                            .corner_radius(4.0),
+                        );
                     }
                     Some(rel) if is_media(&rel.to_string_lossy()) => {
                         crate::media::embed(ui, &rx.vault.join(&rel), p);
                     }
-                    Some(rel) if notes_core::content::kind_of(&rel) == notes_core::content::Kind::Sheets => {
+                    Some(rel)
+                        if notes_core::content::kind_of(&rel)
+                            == notes_core::content::Kind::Sheets =>
+                    {
                         crate::files::book_embed(ui, &rx.vault.join(&rel), size, p);
                     }
                     Some(rel) if notes_core::content::is_document(&rel) => {
@@ -705,34 +1050,74 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     }
                     Some(rel) if rel.extension().is_some_and(|e| e == "md") && rx.depth < 1 => {
                         let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
-                        let r = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
-                            let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                            let title = match &frag {
-                                Some(f) => format!("{name} > {}", f.trim_start_matches('^')),
-                                None => name,
-                            };
-                            if ui.add(egui::Label::new(bold(RichText::new(title).size(size * 1.1).color(p.accent))).sense(Sense::click())).clicked() {
-                                out.push(Click::Link(target.clone()));
-                            }
-                            let ls: Vec<&str> = text.split('\n').collect();
-                            // a heading or block embeds just that part
-                            let body = crate::props::parse(&text).map_or(0, |(_, s)| s).min(ls.len());
-                            let (s, e) = frag.as_deref().and_then(|f| section(&ls, f)).unwrap_or((body, ls.len()));
-                            let sub = Rx { depth: rx.depth + 1, lines: &ls, folded: &[], scroll_line: None, local: rx.local.map(|(_, link)| (rel.as_path(), link)), ..*rx };
-                            render(ui, &ls[s..e], s, &sub, &mut vec![]);
-                        });
+                        let r = egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 16,
+                                right: 0,
+                                top: 4,
+                                bottom: 4,
+                            })
+                            .show(ui, |ui| {
+                                let name = rel
+                                    .file_stem()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                let title = match &frag {
+                                    Some(f) => format!("{name} > {}", f.trim_start_matches('^')),
+                                    None => name,
+                                };
+                                if ui
+                                    .add(
+                                        egui::Label::new(bold(
+                                            RichText::new(title).size(size * 1.1).color(p.accent),
+                                        ))
+                                        .sense(Sense::click()),
+                                    )
+                                    .clicked()
+                                {
+                                    out.push(Click::Link(target.clone()));
+                                }
+                                let ls: Vec<&str> = text.split('\n').collect();
+                                // a heading or block embeds just that part
+                                let body = crate::props::parse(&text)
+                                    .map_or(0, |(_, s)| s)
+                                    .min(ls.len());
+                                let (s, e) = frag
+                                    .as_deref()
+                                    .and_then(|f| section(&ls, f))
+                                    .unwrap_or((body, ls.len()));
+                                let sub = Rx {
+                                    depth: rx.depth + 1,
+                                    lines: &ls,
+                                    folded: &[],
+                                    scroll_line: None,
+                                    local: rx.local.map(|(_, link)| (rel.as_path(), link)),
+                                    ..*rx
+                                };
+                                render(ui, &ls[s..e], s, &sub, &mut vec![]);
+                            });
                         let r = r.response.rect;
-                        ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
+                        ui.painter()
+                            .vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
                     }
                     _ => {
-                        ui.label(RichText::new(format!("“{target}” could not be found.")).size(size * 0.9).color(p.muted).italics());
+                        ui.label(
+                            RichText::new(format!("“{target}” could not be found."))
+                                .size(size * 0.9)
+                                .color(p.muted)
+                                .italics(),
+                        );
                     }
                 }
             }
             Kind::Table(rows) => {
                 // where each cell is written: looked for in the order the cells come in
                 // ponytail: a cell with `\|` is not found as written; a click on it goes by its place on the screen
-                let table = &lines[li - first..blocks.get(n + 1).map_or(lines.len(), |next| next.line - first)];
+                let table = &lines[li - first
+                    ..blocks
+                        .get(n + 1)
+                        .map_or(lines.len(), |next| next.line - first)];
                 let mut next = (0, 0);
                 let mut written = |c: &str| {
                     let (mut k, mut off) = next;
@@ -746,54 +1131,94 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     }
                     None
                 };
-                egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
-                    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
-                    let colw = ((ui.available_width() - 18.0 * cols) / cols).clamp(60.0, 240.0);
-                    egui::Grid::new(("table", li)).spacing([18.0, 8.0]).min_col_width(colw).show(ui, |ui| {
-                        for (r, row) in rows.iter().enumerate() {
-                            for c in row {
-                                let drawn = hit_count();
-                                ui.scope(|ui| inline(ui, c, size * 0.95, r == 0, rx, out));
-                                if let Some(w) = written(c) {
-                                    rebase_hits(drawn, c, w);
+                egui::Frame::new()
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(4.0)
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
+                        let colw = ((ui.available_width() - 18.0 * cols) / cols).clamp(60.0, 240.0);
+                        egui::Grid::new(("table", li))
+                            .spacing([18.0, 8.0])
+                            .min_col_width(colw)
+                            .show(ui, |ui| {
+                                for (r, row) in rows.iter().enumerate() {
+                                    for c in row {
+                                        let drawn = hit_count();
+                                        ui.scope(|ui| inline(ui, c, size * 0.95, r == 0, rx, out));
+                                        if let Some(w) = written(c) {
+                                            rebase_hits(drawn, c, w);
+                                        }
+                                    }
+                                    ui.end_row();
                                 }
-                            }
-                            ui.end_row();
-                        }
+                            });
                     });
-                });
                 ui.add_space(4.0);
             }
-            Kind::Callout { title, folded: start_folded, body, .. } => {
+            Kind::Callout {
+                title,
+                folded: start_folded,
+                body,
+                ..
+            } => {
                 // "[!note]-" starts it folded, "+" open; its line in the folds turns it the other way
                 let closed = start_folded != folded;
-                egui::Frame::new().fill(p.accent.gamma_multiply(0.12)).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let r = ui.label(bold(RichText::new(title).size(size).color(p.accent)));
-                    if !body.is_empty() && rx.depth == 0 {
-                        let ar = egui::Rect::from_min_size(egui::pos2(r.rect.right() + 6.0, r.rect.center().y - 8.0), Vec2::splat(16.0));
-                        let resp = ui.interact(ar, ui.scope_id().with(("callout", li)), Sense::click());
-                        crate::icons::draw(ui.painter(), ar, if closed { "chev-right" } else { "chev-down" }, p.accent);
-                        if resp.clicked() {
-                            out.push(Click::Fold(li));
+                egui::Frame::new()
+                    .fill(p.accent.gamma_multiply(0.12))
+                    .corner_radius(4.0)
+                    .inner_margin(12.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let r = ui.label(bold(RichText::new(title).size(size).color(p.accent)));
+                        if !body.is_empty() && rx.depth == 0 {
+                            let ar = egui::Rect::from_min_size(
+                                egui::pos2(r.rect.right() + 6.0, r.rect.center().y - 8.0),
+                                Vec2::splat(16.0),
+                            );
+                            let resp = ui.interact(
+                                ar,
+                                ui.scope_id().with(("callout", li)),
+                                Sense::click(),
+                            );
+                            crate::icons::draw(
+                                ui.painter(),
+                                ar,
+                                if closed { "chev-right" } else { "chev-down" },
+                                p.accent,
+                            );
+                            if resp.clicked() {
+                                out.push(Click::Fold(li));
+                            }
                         }
-                    }
-                    if !closed {
-                        for b in body {
-                            inline(ui, b, size, false, rx, out);
+                        if !closed {
+                            for b in body {
+                                inline(ui, b, size, false, rx, out);
+                            }
                         }
-                    }
-                });
+                    });
                 ui.add_space(4.0);
             }
             Kind::Quote(q) => {
-                let r = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 4, top: 2, bottom: 2 }).show(ui, |ui| {
-                    inline(ui, q, size, false, rx, out);
-                });
+                let r = egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 4,
+                        top: 2,
+                        bottom: 2,
+                    })
+                    .show(ui, |ui| {
+                        inline(ui, q, size, false, rx, out);
+                    });
                 let r = r.response.rect;
-                ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
+                ui.painter()
+                    .vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
             }
-            Kind::Item { level, marker, text } => {
+            Kind::Item {
+                level,
+                marker,
+                text,
+            } => {
                 let indent = level as f32 * LIST_STEP;
                 // (how far in the item's own mark begins)
                 let lead = match marker {
@@ -816,18 +1241,32 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                             }
                         }
                         Marker::Bullet => {
-                            let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, size * 1.5), Sense::hover());
-                            ui.painter().circle_filled(r.left_center() + Vec2::new(3.0, 0.0), 2.5, if folded { p.accent } else { p.faint });
+                            let (r, _) =
+                                ui.allocate_exact_size(Vec2::new(14.0, size * 1.5), Sense::hover());
+                            ui.painter().circle_filled(
+                                r.left_center() + Vec2::new(3.0, 0.0),
+                                2.5,
+                                if folded { p.accent } else { p.faint },
+                            );
                             inline(ui, text, size, false, rx, out);
                         }
                         Marker::Ordered(number) => {
-                            ui.add_sized([20.0, size * 1.5], egui::Label::new(RichText::new(number).size(size).color(p.muted)));
+                            ui.add_sized(
+                                [20.0, size * 1.5],
+                                egui::Label::new(RichText::new(number).size(size).color(p.muted)),
+                            );
                             inline(ui, text, size, false, rx, out);
                         }
                     }
                 });
                 indent_guides(ui, r.response.rect, level, p);
-                fold(ui, r.response.rect.with_min_x(r.response.rect.left() + indent + lead), out);
+                fold(
+                    ui,
+                    r.response
+                        .rect
+                        .with_min_x(r.response.rect.left() + indent + lead),
+                    out,
+                );
             }
             Kind::Blank => ui.add_space(size * 0.6),
             Kind::Text(line) => inline(ui, line, size, false, rx, out),
@@ -847,16 +1286,29 @@ mod tests {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         let uri = "bytes://far.svg";
-        ctx.include_bytes(uri, &br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"/>"#[..]);
+        ctx.include_bytes(
+            uri,
+            &br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"/>"#[..],
+        );
         let mut seen = None;
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(400.0, 300.0),
+            )),
+            ..Default::default()
+        };
         ctx.run_ui(input, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(1000.0);
                 let left = ui.available_size();
                 let image = picture(ui, uri.to_string(), f32::INFINITY);
                 let size = image.load_and_calc_size(ui, left);
-                seen = Some((left.y <= 0.0,size.map(|s| s.x / s.y), size.is_some_and(|s| (s.x - left.x).abs() < 0.5)));
+                seen = Some((
+                    left.y <= 0.0,
+                    size.map(|s| s.x / s.y),
+                    size.is_some_and(|s| (s.x - left.x).abs() < 0.5),
+                ));
                 ui.add(image);
             });
         })
@@ -874,19 +1326,41 @@ mod tests {
         let light = |c: Color32| {
             let part = |v: u8| {
                 let v = f64::from(v) / 255.0;
-                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
             };
             0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
         };
-        let contrast = |a: Color32, b: Color32| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+        let contrast = |a: Color32, b: Color32| {
+            (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05)
+        };
         for (theme, title) in THEMES.iter().enumerate() {
             set_theme(theme, None);
             for dark in [true, false] {
                 let p = pal(dark);
-                for (name, colour) in [("added", p.added), ("modified", p.modified), ("deleted", p.deleted), ("conflict", p.conflict), ("incoming", p.incoming)] {
+                for (name, colour) in [
+                    ("added", p.added),
+                    ("modified", p.modified),
+                    ("deleted", p.deleted),
+                    ("conflict", p.conflict),
+                    ("incoming", p.incoming),
+                ] {
                     // (and on the tint behind a line of a comparison that is of its side)
-                    for (on, least) in [(p.bg, 4.5), (p.side, 4.5), (p.hover, 3.0), (p.tint(colour), 4.5)] {
-                        assert!(contrast(colour, on) >= least, "{name} in {title} ({}): {:.1}", if dark { "dark" } else { "light" }, contrast(colour, on));
+                    for (on, least) in [
+                        (p.bg, 4.5),
+                        (p.side, 4.5),
+                        (p.hover, 3.0),
+                        (p.tint(colour), 4.5),
+                    ] {
+                        assert!(
+                            contrast(colour, on) >= least,
+                            "{name} in {title} ({}): {:.1}",
+                            if dark { "dark" } else { "light" },
+                            contrast(colour, on)
+                        );
                     }
                 }
             }
@@ -904,7 +1378,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut hits = vec![];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let rx = Rx { lines: &lines, ..Rx::new(&p, 16.0, &vault, &resolve) };
+            let rx = Rx {
+                lines: &lines,
+                ..Rx::new(&p, 16.0, &vault, &resolve)
+            };
             record_hits(true);
             render(ui, &lines, 0, &rx, &mut vec![]);
             hits = record_hits(false);
@@ -912,8 +1389,13 @@ mod tests {
         out.textures_delta.clear();
         // the left edge of the piece that shows `word`, a little inside it
         let click = |word: &str| {
-            let h = hits.iter().find(|h| h.galley.text() == word).unwrap_or_else(|| panic!("{word} is not drawn"));
-            let r = h.galley.rows[0].rect_without_leading_space().translate(h.pos.to_vec2());
+            let h = hits
+                .iter()
+                .find(|h| h.galley.text() == word)
+                .unwrap_or_else(|| panic!("{word} is not drawn"));
+            let r = h.galley.rows[0]
+                .rect_without_leading_space()
+                .translate(h.pos.to_vec2());
             let at = hit_at(&hits, r.left_center() + Vec2::new(1.0, 0.0), text).expect("a hit");
             text.chars().skip(at).collect::<String>()
         };
@@ -957,14 +1439,21 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.allocate_ui(Vec2::new(300.0, 10_000.0), |ui| {
                     ui.set_width(300.0);
-                    let rx = Rx { lines: &lines, ..Rx::new(&p, 16.0, &vault, &resolve) };
+                    let rx = Rx {
+                        lines: &lines,
+                        ..Rx::new(&p, 16.0, &vault, &resolve)
+                    };
                     let start = ui.min_rect().left();
                     render(ui, &lines, 0, &rx, &mut vec![]);
                     width = ui.min_rect().right() - start;
                 });
             });
             out.textures_delta.clear();
-            assert!(width <= 301.0, "{width} wide: {}", &sample[..30.min(sample.len())]);
+            assert!(
+                width <= 301.0,
+                "{width} wide: {}",
+                &sample[..30.min(sample.len())]
+            );
         }
     }
 }

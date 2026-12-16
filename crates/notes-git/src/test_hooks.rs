@@ -31,7 +31,8 @@ macro_rules! wakes {
 }
 
 /// A plain function for every slot, which wakes that slot's app and no other.
-const WAKES: [[fn(); ROW]; ROW] = wakes!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31);
+const WAKES: [[fn(); ROW]; ROW] =
+    wakes!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31);
 /// The next of `WAKES` that no test has yet.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -48,7 +49,10 @@ pub struct Woken(usize);
 /// with for the worker to have told the end of a job.
 pub fn waker() -> (fn(), Woken) {
     let slot = NEXT.fetch_add(1, Ordering::Relaxed);
-    assert!(slot < SLOTS, "more apps of tests than `SLOTS`: raise `ROW`, and give `wakes!` as many numbers");
+    assert!(
+        slot < SLOTS,
+        "more apps of tests than `SLOTS`: raise `ROW`, and give `wakes!` as many numbers"
+    );
     (WAKES[slot / ROW][slot % ROW], Woken(slot))
 }
 
@@ -58,7 +62,13 @@ impl Woken {
     /// end the worker did not tell fails the test here.
     pub fn wait(&self) {
         let (woken, told) = &WOKEN[self.0];
-        let (mut woken, late) = told.wait_timeout_while(woken.lock().unwrap_or_else(PoisonError::into_inner), PATIENCE, |n| *n == 0).unwrap_or_else(PoisonError::into_inner);
+        let (mut woken, late) = told
+            .wait_timeout_while(
+                woken.lock().unwrap_or_else(PoisonError::into_inner),
+                PATIENCE,
+                |n| *n == 0,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
         assert!(!late.timed_out(), "the worker did not wake the app");
         *woken -= 1;
     }
@@ -80,9 +90,15 @@ thread_local! {
 pub fn own_settings() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let none = notes_core::test_hooks::temp_dir().join(format!("nv-git-settings-{}", std::process::id()));
+        let none = notes_core::test_hooks::temp_dir()
+            .join(format!("nv-git-settings-{}", std::process::id()));
         std::fs::create_dir_all(&none).unwrap();
-        for level in [git2::ConfigLevel::ProgramData, git2::ConfigLevel::System, git2::ConfigLevel::XDG, git2::ConfigLevel::Global] {
+        for level in [
+            git2::ConfigLevel::ProgramData,
+            git2::ConfigLevel::System,
+            git2::ConfigLevel::XDG,
+            git2::ConfigLevel::Global,
+        ] {
             // SAFETY: libgit2 asks that no other thread uses it meanwhile. Whatever uses
             // it in a test begins here (`crate::install`, and the helpers of this module),
             // and waits here until this is done.
@@ -135,24 +151,42 @@ pub(crate) fn commit_in(repo: &Repository) -> git2::Oid {
 
 pub(crate) fn commit_with(repo: &Repository, message: &str, time: i64) -> git2::Oid {
     let mut index = repo.index().unwrap();
-    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+    index
+        .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+        .unwrap();
     index.update_all(["*"], None).unwrap();
     index.write().unwrap();
     let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
     let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-    repo.commit(Some("HEAD"), &at(time), &at(time), message, &tree, &parent.iter().collect::<Vec<_>>()).unwrap()
+    repo.commit(
+        Some("HEAD"),
+        &at(time),
+        &at(time),
+        message,
+        &tree,
+        &parent.iter().collect::<Vec<_>>(),
+    )
+    .unwrap()
 }
 
 /// The branch `trunk` of `repo` follows `origin/trunk` from now on, of which the commit
 /// `at` was fetched (written down as a fetch does it: no remote is asked).
 pub(crate) fn fetched(repo: &Repository, at: git2::Oid) {
     if repo.find_remote("origin").is_err() {
-        repo.remote("origin", "https://example.invalid/notes.git").unwrap();
+        repo.remote("origin", "https://example.invalid/notes.git")
+            .unwrap();
     }
-    repo.reference("refs/remotes/origin/trunk", at, true, "fetched").unwrap();
-    let mut config = repo.config().unwrap().open_level(git2::ConfigLevel::Local).unwrap();
+    repo.reference("refs/remotes/origin/trunk", at, true, "fetched")
+        .unwrap();
+    let mut config = repo
+        .config()
+        .unwrap()
+        .open_level(git2::ConfigLevel::Local)
+        .unwrap();
     config.set_str("branch.trunk.remote", "origin").unwrap();
-    config.set_str("branch.trunk.merge", "refs/heads/trunk").unwrap();
+    config
+        .set_str("branch.trunk.merge", "refs/heads/trunk")
+        .unwrap();
 }
 
 /// The branch `trunk` of the repository in `dir` has an upstream from now on, of which a
@@ -171,20 +205,37 @@ pub fn upstream_of(dir: &Path, files: &[(&str, Option<&str>)]) {
     let mut tree = git2::build::TreeUpdateBuilder::new();
     for (rel, text) in files {
         match text {
-            Some(text) => tree.upsert(*rel, repo.blob(text.as_bytes()).unwrap(), git2::FileMode::Blob),
+            Some(text) => tree.upsert(
+                *rel,
+                repo.blob(text.as_bytes()).unwrap(),
+                git2::FileMode::Blob,
+            ),
             None => tree.remove(*rel),
         };
     }
-    let tree = repo.find_tree(tree.create_updated(&repo, &parent.tree().unwrap()).unwrap()).unwrap();
-    fetched(&repo, repo.commit(None, &at(0), &at(0), "theirs", &tree, &[&parent]).unwrap());
+    let tree = repo
+        .find_tree(tree.create_updated(&repo, &parent.tree().unwrap()).unwrap())
+        .unwrap();
+    fetched(
+        &repo,
+        repo.commit(None, &at(0), &at(0), "theirs", &tree, &[&parent])
+            .unwrap(),
+    );
 }
 
 /// Who makes the commits is written down for the repository in `dir`.
 pub fn known(dir: &Path) {
     own_settings();
-    let mut config = Repository::open(dir).unwrap().config().unwrap().open_level(git2::ConfigLevel::Local).unwrap();
+    let mut config = Repository::open(dir)
+        .unwrap()
+        .config()
+        .unwrap()
+        .open_level(git2::ConfigLevel::Local)
+        .unwrap();
     config.set_str("user.name", "Test").unwrap();
-    config.set_str("user.email", "test@example.invalid").unwrap();
+    config
+        .set_str("user.email", "test@example.invalid")
+        .unwrap();
 }
 
 /// A remote of a test's own for the repository in `dir`: a repository without files in the
@@ -192,21 +243,30 @@ pub fn known(dir: &Path) {
 pub fn remote_at(dir: &Path, at: &Path) {
     own_settings();
     Repository::init_bare(at).unwrap();
-    Repository::open(dir).unwrap().remote("origin", &local_address(at)).unwrap();
+    Repository::open(dir)
+        .unwrap()
+        .remote("origin", &local_address(at))
+        .unwrap();
 }
 
 /// The readings of the repository the git of `core` asked for, and which of them was taken
 /// in last, by their numbers (`Git::statuses`, `Git::read_serial`): all that were asked for
 /// are in where the two are the same. (0, 0) where `core` has no git of this crate.
 pub fn readings(core: &notes_core::app::Core) -> (u64, u64) {
-    core.git.as_deref().and_then(|host| (host as &dyn std::any::Any).downcast_ref::<crate::Git>()).map_or((0, 0), |git| (git.statuses, git.read_serial))
+    core.git
+        .as_deref()
+        .and_then(|host| (host as &dyn std::any::Any).downcast_ref::<crate::Git>())
+        .map_or((0, 0), |git| (git.statuses, git.read_serial))
 }
 
 /// Whether nothing the git of `core` asked for is on its way (`Git::settled`): a test that
 /// takes frames, each when the app was woken, until this is so has all of it taken in —
 /// whichever frame took what in. True where `core` has no git of this crate.
 pub fn settled(core: &notes_core::app::Core) -> bool {
-    core.git.as_deref().and_then(|host| (host as &dyn std::any::Any).downcast_ref::<crate::Git>()).is_none_or(crate::Git::settled)
+    core.git
+        .as_deref()
+        .and_then(|host| (host as &dyn std::any::Any).downcast_ref::<crate::Git>())
+        .is_none_or(crate::Git::settled)
 }
 
 /// From now on, for the whole run, a program of the test's stands in the place of `ssh`:
@@ -237,7 +297,11 @@ pub fn ssh_stand_in() {}
 /// Whether git's own programs for the other end of a line are on this machine.
 #[cfg(unix)]
 pub fn has_git() -> bool {
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("git-upload-pack").is_file() && dir.join("git-receive-pack").is_file()))
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            dir.join("git-upload-pack").is_file() && dir.join("git-receive-pack").is_file()
+        })
+    })
 }
 
 /// The folder `at` as the address of a remote, written with `/` on every system — as git
@@ -253,11 +317,27 @@ pub fn local_address(at: &Path) -> String {
 pub fn pushed_by_another(at: &Path, rel: &str, text: &str) {
     own_settings();
     let bare = Repository::open_bare(at).unwrap();
-    let parent = bare.find_commit(bare.refname_to_id("refs/heads/trunk").unwrap()).unwrap();
+    let parent = bare
+        .find_commit(bare.refname_to_id("refs/heads/trunk").unwrap())
+        .unwrap();
     let mut tree = git2::build::TreeUpdateBuilder::new();
-    tree.upsert(rel, bare.blob(text.as_bytes()).unwrap(), git2::FileMode::Blob);
-    let tree = bare.find_tree(tree.create_updated(&bare, &parent.tree().unwrap()).unwrap()).unwrap();
-    bare.commit(Some("refs/heads/trunk"), &self::at(0), &self::at(0), "theirs", &tree, &[&parent]).unwrap();
+    tree.upsert(
+        rel,
+        bare.blob(text.as_bytes()).unwrap(),
+        git2::FileMode::Blob,
+    );
+    let tree = bare
+        .find_tree(tree.create_updated(&bare, &parent.tree().unwrap()).unwrap())
+        .unwrap();
+    bare.commit(
+        Some("refs/heads/trunk"),
+        &self::at(0),
+        &self::at(0),
+        "theirs",
+        &tree,
+        &[&parent],
+    )
+    .unwrap();
 }
 
 /// A step of what git does in the vault's folder `folder` that waits for the test, once
@@ -291,7 +371,9 @@ impl Reached {
     /// Waits until the step is reached; Err where it is not, as long as a test waits for
     /// a wake (`PATIENCE`): no test hangs on a step that never comes.
     pub fn recv(&self) -> Result<(), String> {
-        self.0.recv_timeout(PATIENCE).map_err(|e| format!("the step held for the test was not reached: {e}"))
+        self.0
+            .recv_timeout(PATIENCE)
+            .map_err(|e| format!("the step held for the test was not reached: {e}"))
     }
 
     /// Whether the step was reached by now, without waiting.
@@ -313,7 +395,13 @@ pub fn remote_url(dir: &Path, url: &str) {
 /// The commit that is checked out in the repository in `dir`, by its name.
 pub fn tip(dir: &Path) -> String {
     own_settings();
-    Repository::open(dir).unwrap().head().unwrap().target().unwrap().to_string()
+    Repository::open(dir)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap()
+        .to_string()
 }
 
 /// A remote of a test's own that asks who is there: a server on this machine that speaks
@@ -358,9 +446,14 @@ pub fn basic(user: &str, secret: &str) -> String {
     let plain = format!("{user}:{secret}").into_bytes();
     let mut coded = String::from("Basic ");
     for three in plain.chunks(3) {
-        let n = three.iter().fold(0u32, |n, byte| n << 8 | u32::from(*byte)) << (8 * (3 - three.len()));
+        let n =
+            three.iter().fold(0u32, |n, byte| n << 8 | u32::from(*byte)) << (8 * (3 - three.len()));
         for k in 0..4 {
-            coded.push(if k <= three.len() { LETTERS[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+            coded.push(if k <= three.len() {
+                LETTERS[(n >> (18 - 6 * k) & 63) as usize] as char
+            } else {
+                '='
+            });
         }
     }
     coded
@@ -376,7 +469,12 @@ pub fn server(signs: Option<(&str, &str)>, tip: Option<&str>, sent_on: Option<St
 
 /// `server`, listening at the address `at` of this machine; none: the machine has no such
 /// address (`[::1]` where it speaks no IPv6).
-pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_on: Option<String>) -> Option<Server> {
+pub fn server_at(
+    at: &str,
+    signs: Option<(&str, &str)>,
+    tip: Option<&str>,
+    sent_on: Option<String>,
+) -> Option<Server> {
     use std::io::{Read, Write};
     crate::repo::PLAIN_HTTP.store(true, Ordering::Relaxed);
     let listener = std::net::TcpListener::bind(format!("{at}:0")).ok()?;
@@ -384,7 +482,11 @@ pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_
     let seen = std::sync::Arc::new(Mutex::new(vec![]));
     let refuses = std::sync::Arc::new(Mutex::new(None::<String>));
     let turned_down = refuses.clone();
-    let (told, wanted, tip) = (seen.clone(), signs.map(|(user, secret)| basic(user, secret)), tip.map(str::to_string));
+    let (told, wanted, tip) = (
+        seen.clone(),
+        signs.map(|(user, secret)| basic(user, secret)),
+        tip.map(str::to_string),
+    );
     let packet = |line: &str| format!("{:04x}{line}", line.len() + 4);
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
@@ -394,9 +496,20 @@ pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_
                 head.push(byte[0]);
             }
             let head = String::from_utf8_lossy(&head).into_owned();
-            let header = |name: &str| head.lines().find_map(|line| line.split_once(':').filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_string()));
+            let header = |name: &str| {
+                head.lines().find_map(|line| {
+                    line.split_once(':')
+                        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                        .map(|(_, value)| value.trim().to_string())
+                })
+            };
             let asked = head.lines().next().unwrap_or_default().to_string();
-            let mut body = vec![0; header("Content-Length").and_then(|n| n.parse().ok()).unwrap_or(0)];
+            let mut body = vec![
+                0;
+                header("Content-Length")
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0)
+            ];
             let _ = stream.read_exact(&mut body);
             if header("Transfer-Encoding").is_some_and(|how| how.eq_ignore_ascii_case("chunked")) {
                 loop {
@@ -404,7 +517,8 @@ pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_
                     while !size.ends_with(b"\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
                         size.push(byte[0]);
                     }
-                    let size = usize::from_str_radix(String::from_utf8_lossy(&size).trim(), 16).unwrap_or(0);
+                    let size = usize::from_str_radix(String::from_utf8_lossy(&size).trim(), 16)
+                        .unwrap_or(0);
                     let mut chunk = vec![0; size + 2];
                     let _ = stream.read_exact(&mut chunk);
                     body.extend(&chunk[..size]);
@@ -413,34 +527,96 @@ pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_
                     }
                 }
             }
-            told.lock().unwrap_or_else(PoisonError::into_inner).push((asked.clone(), header("Authorization")));
+            told.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((asked.clone(), header("Authorization")));
             let path = asked.split(' ').nth(1).unwrap_or_default();
-            let answer = |status: &str, more: &str, body: &[u8]| [format!("HTTP/1.1 {status}\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(), body].concat();
+            let answer = |status: &str, more: &str, body: &[u8]| {
+                [format!("HTTP/1.1 {status}\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(), body].concat()
+            };
             let reply = if let Some(on) = &sent_on {
-                answer("301 Moved Permanently", &format!("Location: {on}{}\r\n", path.split_once('/').map_or("", |(_, rest)| rest).split_once('/').map_or("", |(_, rest)| rest)), b"")
+                answer(
+                    "301 Moved Permanently",
+                    &format!(
+                        "Location: {on}{}\r\n",
+                        path.split_once('/')
+                            .map_or("", |(_, rest)| rest)
+                            .split_once('/')
+                            .map_or("", |(_, rest)| rest)
+                    ),
+                    b"",
+                )
             } else if header("Authorization") != wanted {
-                answer("401 Unauthorized", "WWW-Authenticate: Basic realm=\"notes\"\r\n", b"")
-            } else if let Some(service) = path.split_once("/info/refs?service=").map(|(_, service)| service) {
+                answer(
+                    "401 Unauthorized",
+                    "WWW-Authenticate: Basic realm=\"notes\"\r\n",
+                    b"",
+                )
+            } else if let Some(service) = path
+                .split_once("/info/refs?service=")
+                .map(|(_, service)| service)
+            {
                 // what the repository has: its one branch, or none
                 let can = "report-status delete-refs ofs-delta agent=notes-test";
                 let has = match &tip {
                     Some(tip) => packet(&format!("{tip} refs/heads/trunk\0{can}\n")),
                     None => packet(&format!("{} capabilities^{{}}\0{can}\n", "0".repeat(40))),
                 };
-                answer("200 OK", &format!("Content-Type: application/x-{service}-advertisement\r\nCache-Control: no-cache\r\n"), format!("{}0000{has}0000", packet(&format!("# service={service}\n"))).as_bytes())
+                answer(
+                    "200 OK",
+                    &format!(
+                        "Content-Type: application/x-{service}-advertisement\r\nCache-Control: no-cache\r\n"
+                    ),
+                    format!("{}0000{has}0000", packet(&format!("# service={service}\n")))
+                        .as_bytes(),
+                )
             } else if path.ends_with("/git-receive-pack") {
                 // (taken, whatever it is: each branch that was sent is told as that)
                 let sent = String::from_utf8_lossy(&body).into_owned();
-                let named: Vec<String> = sent.split("refs/heads/").skip(1).map(|rest| rest.split(['\0', '\n', ' ']).next().unwrap_or_default().to_string()).collect();
-                let refused = turned_down.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let taken: String = named.iter().take(1).map(|name| packet(&refused.as_ref().map_or_else(|| format!("ok refs/heads/{name}\n"), |why| format!("ng refs/heads/{name} {why}\n")))).collect();
-                answer("200 OK", "Content-Type: application/x-git-receive-pack-result\r\n", format!("{}{taken}0000", packet("unpack ok\n")).as_bytes())
+                let named: Vec<String> = sent
+                    .split("refs/heads/")
+                    .skip(1)
+                    .map(|rest| {
+                        rest.split(['\0', '\n', ' '])
+                            .next()
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .collect();
+                let refused = turned_down
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let taken: String = named
+                    .iter()
+                    .take(1)
+                    .map(|name| {
+                        packet(&refused.as_ref().map_or_else(
+                            || format!("ok refs/heads/{name}\n"),
+                            |why| format!("ng refs/heads/{name} {why}\n"),
+                        ))
+                    })
+                    .collect();
+                answer(
+                    "200 OK",
+                    "Content-Type: application/x-git-receive-pack-result\r\n",
+                    format!("{}{taken}0000", packet("unpack ok\n")).as_bytes(),
+                )
             } else {
                 // (nothing new is asked of it in these tests: nothing is sent)
-                answer("200 OK", "Content-Type: application/x-git-upload-pack-result\r\n", packet("NAK\n").as_bytes())
+                answer(
+                    "200 OK",
+                    "Content-Type: application/x-git-upload-pack-result\r\n",
+                    packet("NAK\n").as_bytes(),
+                )
             };
             let _ = stream.write_all(&reply);
         }
     });
-    Some(Server { at: at.to_string(), port, seen, refuses })
+    Some(Server {
+        at: at.to_string(),
+        port,
+        seen,
+        refuses,
+    })
 }

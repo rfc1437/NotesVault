@@ -16,7 +16,11 @@ pub fn mentions(core: &Core, text: &str) -> Vec<PathBuf> {
     while let Some(at) = rest.find("@[[") {
         rest = &rest[at + 3..];
         let Some(end) = rest.find("]]") else { break };
-        let target = rest[..end].split(['|', '#']).next().unwrap_or_default().trim();
+        let target = rest[..end]
+            .split(['|', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim();
         if let Some(rel) = core.vault.resolve(target)
             && !found.contains(&rel)
         {
@@ -29,7 +33,11 @@ pub fn mentions(core: &Core, text: &str) -> Vec<PathBuf> {
 
 /// `text` as a block of its own in a message: fenced, by a fence the text does not hold.
 fn fenced(text: &str) -> String {
-    let fence = if text.contains("````") { "~~~~~~" } else { "````" };
+    let fence = if text.contains("````") {
+        "~~~~~~"
+    } else {
+        "````"
+    };
     format!("{fence}\n{}\n{fence}\n", text.trim_end())
 }
 
@@ -40,21 +48,47 @@ const LINE: usize = 160;
 /// is looking at (the note `note`, the line `line` of it their cursor is in, from 0, and
 /// what is selected in it, where the frontend says so); and under that each file the text
 /// mentions, as it is in the vault now.
-pub fn compose(core: &Core, text: &str, note: Option<&Path>, line: Option<usize>, selection: &str) -> String {
+pub fn compose(
+    core: &Core,
+    text: &str,
+    note: Option<&Path>,
+    line: Option<usize>,
+    selection: &str,
+) -> String {
     let mut message = text.trim().to_string();
     if let Some(note) = note {
-        message.push_str(&format!("\n\n[The user has the note `{}` open.]\n", rel_str(note)));
+        message.push_str(&format!(
+            "\n\n[The user has the note `{}` open.]\n",
+            rel_str(note)
+        ));
         // where they are in it: what "here" means, and where text for "this place" goes
-        if let Some((line, held)) = line.and_then(|l| Some((l, core.vault.note(note)?.text.lines().nth(l)?.to_string()))) {
+        if let Some((line, held)) =
+            line.and_then(|l| Some((l, core.vault.note(note)?.text.lines().nth(l)?.to_string())))
+        {
             let shown: String = held.chars().take(LINE).collect();
-            message.push_str(&format!("[Their cursor is in line {} of it: `{}`]\n", line + 1, shown.replace('`', "'")));
+            message.push_str(&format!(
+                "[Their cursor is in line {} of it: `{}`]\n",
+                line + 1,
+                shown.replace('`', "'")
+            ));
         }
         if !selection.trim().is_empty() {
-            message.push_str(&format!("[They selected this in it:]\n{}", fenced(&crate::tools::bounded(selection.to_string()))));
+            message.push_str(&format!(
+                "[They selected this in it:]\n{}",
+                fenced(&crate::tools::bounded(selection.to_string()))
+            ));
         }
     }
     for rel in mentions(core, text) {
-        let held = core.vault.note(&rel).map(|n| n.text.clone()).or_else(|| core.vault.folder().and_then(|v| if notes_core::content::is_converted(&rel) { notes_core::content::read_markdown(&v.join(&rel)) } else { notes_core::fs::read_text(&v.join(&rel)).ok() }));
+        let held = core.vault.note(&rel).map(|n| n.text.clone()).or_else(|| {
+            core.vault.folder().and_then(|v| {
+                if notes_core::content::is_converted(&rel) {
+                    notes_core::content::read_markdown(&v.join(&rel))
+                } else {
+                    notes_core::fs::read_text(&v.join(&rel)).ok()
+                }
+            })
+        });
         match held {
             Some(held) => {
                 let mut held = held;
@@ -66,9 +100,16 @@ pub fn compose(core: &Core, text: &str, note: Option<&Path>, line: Option<usize>
                     held.truncate(cut);
                     held.push_str("\n[Cut here: read the rest with the `read` tool.]");
                 }
-                message.push_str(&format!("\n[The user attached `{}`:]\n{}", rel_str(&rel), fenced(&held)));
+                message.push_str(&format!(
+                    "\n[The user attached `{}`:]\n{}",
+                    rel_str(&rel),
+                    fenced(&held)
+                ));
             }
-            None => message.push_str(&format!("\n[The user mentioned `{}`, which is no text file.]\n", rel_str(&rel))),
+            None => message.push_str(&format!(
+                "\n[The user mentioned `{}`, which is no text file.]\n",
+                rel_str(&rel)
+            )),
         }
     }
     message
@@ -110,7 +151,9 @@ pub const COMMANDS: [(&str, &str); 8] = [
 /// What `input` is, as the user typed it into the field.
 pub fn slash(core: &Core, input: &str) -> Slash {
     let tr = notes_core::i18n::tr;
-    let Some(line) = input.trim().strip_prefix('/') else { return Slash::Message };
+    let Some(line) = input.trim().strip_prefix('/') else {
+        return Slash::Message;
+    };
     let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim();
     match name {
@@ -139,15 +182,30 @@ pub fn slash(core: &Core, input: &str) -> Slash {
 pub fn mention_names(core: &Core, typed: &str, most: usize) -> Vec<(String, String)> {
     let q = typed.trim_start_matches("[[").to_lowercase();
     let v = &core.vault;
-    let notes = v.notes().iter().filter(|n| n.name.to_lowercase().contains(&q)).map(|n| (format!("@[[{}]] ", v.note_link(&n.rel)), n.name.clone()));
-    let scripts = v.files.iter().filter(|f| notes_core::script::is_script(f) && rel_str(f).to_lowercase().contains(&q)).map(|f| (format!("@[[{}]] ", v.link_to(f)), rel_str(f)));
+    let notes = v
+        .notes()
+        .iter()
+        .filter(|n| n.name.to_lowercase().contains(&q))
+        .map(|n| (format!("@[[{}]] ", v.note_link(&n.rel)), n.name.clone()));
+    let scripts = v
+        .files
+        .iter()
+        .filter(|f| notes_core::script::is_script(f) && rel_str(f).to_lowercase().contains(&q))
+        .map(|f| (format!("@[[{}]] ", v.link_to(f)), rel_str(f)));
     notes.chain(scripts).take(most).collect()
 }
 
 /// The names that complete `typed` (what stands after the `/`): commands first, then skills.
 pub fn slash_names(core: &Core, typed: &str) -> Vec<(String, String)> {
     let typed = typed.to_lowercase();
-    let commands = COMMANDS.iter().map(|(name, does)| (name.to_string(), notes_core::i18n::tr(does).to_string()));
-    let skills = skills::all(core).into_iter().map(|s| (s.name, s.description));
-    commands.chain(skills).filter(|(name, _)| name.starts_with(&typed)).collect()
+    let commands = COMMANDS
+        .iter()
+        .map(|(name, does)| (name.to_string(), notes_core::i18n::tr(does).to_string()));
+    let skills = skills::all(core)
+        .into_iter()
+        .map(|s| (s.name, s.description));
+    commands
+        .chain(skills)
+        .filter(|(name, _)| name.starts_with(&typed))
+        .collect()
 }

@@ -59,7 +59,11 @@ impl FileKind {
             Tab::Script(_) => FileKind::Text,
             _ => match content::kind_of(rel) {
                 Kind::Image if content::is_svg(&rel.to_string_lossy()) => FileKind::Svg,
-                Kind::Image if DECODED.contains(&content::extension(&rel.to_string_lossy()).as_str()) => FileKind::Pixels,
+                Kind::Image
+                    if DECODED.contains(&content::extension(&rel.to_string_lossy()).as_str()) =>
+                {
+                    FileKind::Pixels
+                }
                 Kind::Image => FileKind::Picture,
                 Kind::Pdf => FileKind::Pdf,
                 Kind::Audio => FileKind::Audio,
@@ -171,9 +175,13 @@ pub struct TextDoc {
 /// What `NotesApp::text_file` answers.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum TextFile {
-    Text { doc: TextDoc },
+    Text {
+        doc: TextDoc,
+    },
     /// the file is no text, or could not be read: why, in the words of the core
-    Unreadable { why: String },
+    Unreadable {
+        why: String,
+    },
 }
 
 /// How many megabytes of a text file are read at most, whatever the preference says and
@@ -205,8 +213,15 @@ pub(crate) fn text_file(host: &Host, rel: &Path, formatted: bool, whole: bool) -
     let lang = lang_of(rel)?;
     let at = at(host, rel)?;
     let was = content::limits();
-    let megabytes = if whole || was.view_text_mb == 0 { MOST_TEXT_MB } else { was.view_text_mb.min(MOST_TEXT_MB) };
-    content::set_limits(content::Limits { view_text_mb: megabytes, ..was });
+    let megabytes = if whole || was.view_text_mb == 0 {
+        MOST_TEXT_MB
+    } else {
+        was.view_text_mb.min(MOST_TEXT_MB)
+    };
+    content::set_limits(content::Limits {
+        view_text_mb: megabytes,
+        ..was
+    });
     let read = content::read_text(&at, lang);
     content::set_limits(was);
     let doc = match read {
@@ -215,29 +230,47 @@ pub(crate) fn text_file(host: &Host, rel: &Path, formatted: bool, whole: bool) -
     };
     let table = doc.table.as_ref().filter(|_| formatted);
     let shown = doc.text(formatted);
-    let name = if notes_core::script::is_script(rel) { "PYTHON".to_string() } else { doc.lang.name().to_uppercase() };
+    let name = if notes_core::script::is_script(rel) {
+        "PYTHON".to_string()
+    } else {
+        doc.lang.name().to_uppercase()
+    };
     let what = match table {
         Some(t) => tr("{} rows").replace("{}", &t.rows.len().saturating_sub(1).to_string()),
         None => tr("{} lines").replace("{}", &content::text::lines(shown).len().to_string()),
     };
     let mut notices = vec![];
     if table.is_some_and(|t| t.cols > MAX_TABLE_COLS) {
-        notices.push(tr("Only the first {} columns are shown.").replace("{}", &MAX_TABLE_COLS.to_string()));
+        notices.push(
+            tr("Only the first {} columns are shown.").replace("{}", &MAX_TABLE_COLS.to_string()),
+        );
     }
     if doc.truncated {
-        notices.push(tr("Only the first {} MB of this file are shown.").replace("{}", &megabytes.to_string()));
+        notices.push(
+            tr("Only the first {} MB of this file are shown.")
+                .replace("{}", &megabytes.to_string()),
+        );
     }
     let (text, marks, lines) = match table {
         Some(_) => (String::new(), vec![], 0),
         None => lines_of(doc.lang, shown),
     };
     let table = table.map(table_of);
-    if let Some((shown, of)) = table.as_ref().map(|t| (t.rows.len(), doc.table.as_ref().map_or(0, |all| all.rows.len().saturating_sub(1))))
-        && shown < of
+    if let Some((shown, of)) = table.as_ref().map(|t| {
+        (
+            t.rows.len(),
+            doc.table
+                .as_ref()
+                .map_or(0, |all| all.rows.len().saturating_sub(1)),
+        )
+    }) && shown < of
     {
         // (before what says how much of the file was read at all)
         let at = notices.len() - usize::from(doc.truncated);
-        notices.insert(at, tr("Only the first {} rows are shown.").replace("{}", &shown.to_string()));
+        notices.insert(
+            at,
+            tr("Only the first {} rows are shown.").replace("{}", &shown.to_string()),
+        );
     }
     Some(TextFile::Text {
         doc: TextDoc {
@@ -272,7 +305,11 @@ fn lines_of(lang: Lang, text: &str) -> (String, Vec<TextMark>, u32) {
             out.push('\n');
         }
         // (only a long line is counted through)
-        let cut = if line.len() > MAX_COLS { line.char_indices().nth(MAX_COLS).map(|(i, _)| i) } else { None };
+        let cut = if line.len() > MAX_COLS {
+            line.char_indices().nth(MAX_COLS).map(|(i, _)| i)
+        } else {
+            None
+        };
         let (start, end) = (out.len(), cut.unwrap_or(line.len()));
         let mut done = 0;
         for &(a, b, token) in by_line.get(i).map_or(&[][..], Vec::as_slice) {
@@ -333,8 +370,17 @@ fn table_of(t: &content::csv::Table) -> TextTable {
             left = left.saturating_sub(row.len().clamp(1, cols.max(1)));
             fits
         })
-        .map(|row| row.iter().take(cols).map(|v| cell_text(v)).collect::<Vec<_>>());
-    TextTable { cols: cols as u32, head: rows.next().unwrap_or_default(), rows: rows.collect() }
+        .map(|row| {
+            row.iter()
+                .take(cols)
+                .map(|v| cell_text(v))
+                .collect::<Vec<_>>()
+        });
+    TextTable {
+        cols: cols as u32,
+        head: rows.next().unwrap_or_default(),
+        rows: rows.collect(),
+    }
 }
 
 // ---------- pictures ----------
@@ -347,7 +393,13 @@ pub enum Picture {
     /// (`CGImageAlphaInfo.premultipliedLast`), in sRGB. `natural_width` × `natural_height`
     /// is the size the picture has by itself: the pixels of its file, or the size an SVG
     /// gives itself.
-    Pixels { width: u32, height: u32, natural_width: u32, natural_height: u32, rgba: Vec<u8> },
+    Pixels {
+        width: u32,
+        height: u32,
+        natural_width: u32,
+        natural_height: u32,
+        rgba: Vec<u8>,
+    },
     /// the file holds no picture that can be read, or one too large to be shown: why, in
     /// the words of the core
     Unreadable { why: String },
@@ -388,19 +440,29 @@ pub(crate) fn picture(rel: &Path, at: &Path, max_px: u32) -> Option<Result<Pictu
     if more {
         return Some(Err(TOO_LARGE));
     }
-    Some(if svg { drawn(&bytes, max_px) } else { decoded(rel, &bytes, max_px) })
+    Some(if svg {
+        drawn(&bytes, max_px)
+    } else {
+        decoded(rel, &bytes, max_px)
+    })
 }
 
 /// Why a picture is not shown (an error of `picture`), in the language of the app: asked on
 /// the core's thread, which is where the app's language is known.
 pub(crate) fn unreadable(why: &'static str) -> Picture {
-    Picture::Unreadable { why: tr(why).to_string() }
+    Picture::Unreadable {
+        why: tr(why).to_string(),
+    }
 }
 
 /// The picture of pixels that `bytes` hold (the file named `rel`: `qoi`, or one of the `pnm`
 /// family), no larger than `max_px`. An error: why not, to be said in the app's language.
 fn decoded(rel: &Path, bytes: &[u8], max_px: u32) -> Result<Picture, &'static str> {
-    let format = if content::extension(&rel.to_string_lossy()) == "qoi" { image::ImageFormat::Qoi } else { image::ImageFormat::Pnm };
+    let format = if content::extension(&rel.to_string_lossy()) == "qoi" {
+        image::ImageFormat::Qoi
+    } else {
+        image::ImageFormat::Pnm
+    };
     let reader = || image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     // (what the file says of its size, before anything is made of it)
     let (w, h) = reader().into_dimensions().map_err(|_| NO_PICTURE)?;
@@ -422,8 +484,20 @@ fn decoded(rel: &Path, bytes: &[u8], max_px: u32) -> Result<Picture, &'static st
             }
         }
     }
-    let rgba = if w.max(h) > max_px { image::DynamicImage::ImageRgba8(rgba).thumbnail(max_px, max_px).into_rgba8() } else { rgba };
-    Ok(Picture::Pixels { width: rgba.width(), height: rgba.height(), natural_width: w, natural_height: h, rgba: rgba.into_raw() })
+    let rgba = if w.max(h) > max_px {
+        image::DynamicImage::ImageRgba8(rgba)
+            .thumbnail(max_px, max_px)
+            .into_rgba8()
+    } else {
+        rgba
+    };
+    Ok(Picture::Pixels {
+        width: rgba.width(),
+        height: rgba.height(),
+        natural_width: w,
+        natural_height: h,
+        rgba: rgba.into_raw(),
+    })
 }
 
 /// The fonts the text of an SVG is drawn with: the system's, looked for once, their files
@@ -467,7 +541,10 @@ fn drawn(bytes: &[u8], max_px: u32) -> Result<Picture, &'static str> {
         // looked for, and one it holds in itself (a `data:` address) is not unpacked. Of
         // those only another SVG would be drawn at all (no decoder of pictures is built
         // in), and that one may be compressed, with nothing to bound what comes out of it.
-        image_href_resolver: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _| None), resolve_string: Box::new(|_, _| None) },
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
         ..usvg::Options::default()
     };
     let tree = usvg::Tree::from_data(bytes, &options).map_err(|_| NO_PICTURE)?;
@@ -476,6 +553,16 @@ fn drawn(bytes: &[u8], max_px: u32) -> Result<Picture, &'static str> {
     let side = |natural: f32| ((natural * scale).round() as u32).clamp(1, max_px);
     let (width, height) = (side(w), side(h));
     let mut pixels = tiny_skia::Pixmap::new(width, height).ok_or(TOO_LARGE)?;
-    resvg::render(&tree, tiny_skia::Transform::from_scale(width as f32 / w, height as f32 / h), &mut pixels.as_mut());
-    Ok(Picture::Pixels { width, height, natural_width: w.ceil() as u32, natural_height: h.ceil() as u32, rgba: pixels.take() })
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(width as f32 / w, height as f32 / h),
+        &mut pixels.as_mut(),
+    );
+    Ok(Picture::Pixels {
+        width,
+        height,
+        natural_width: w.ceil() as u32,
+        natural_height: h.ceil() as u32,
+        rgba: pixels.take(),
+    })
 }

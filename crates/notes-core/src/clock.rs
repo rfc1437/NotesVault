@@ -16,14 +16,21 @@ pub fn now() -> jiff::Zoned {
 /// (YYYY-MM-DD, HH:MM) of one local "now".
 pub fn date_time() -> (String, String) {
     let z = now();
-    (z.strftime("%Y-%m-%d").to_string(), z.strftime("%H:%M").to_string())
+    (
+        z.strftime("%Y-%m-%d").to_string(),
+        z.strftime("%H:%M").to_string(),
+    )
 }
 
 /// The second it is now, counted from 1970 (the name of a snapshot).
 pub fn unix_now() -> i64 {
     #[cfg(any(test, feature = "test-hooks"))]
-    if let Some(second) = crate::test_hooks::SNAP_SECOND.get() { return second; }
-    std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    if let Some(second) = crate::test_hooks::SNAP_SECOND.get() {
+        return second;
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// How finely a computation read the clock: not at all, the day it is (`today()`), or the
@@ -70,7 +77,13 @@ fn stamp(reads: Reads, z: &jiff::Zoned) -> Option<jiff::civil::DateTime> {
     match reads {
         Reads::None => None,
         Reads::Day => Some(z.date().to_datetime(jiff::civil::Time::midnight())),
-        Reads::Second => Some(z.datetime().with().subsec_nanosecond(0).build().unwrap_or(z.datetime())),
+        Reads::Second => Some(
+            z.datetime()
+                .with()
+                .subsec_nanosecond(0)
+                .build()
+                .unwrap_or(z.datetime()),
+        ),
     }
 }
 
@@ -94,7 +107,14 @@ pub fn seen<T>(f: impl FnOnce() -> T) -> (T, Seen) {
         TEST_COST.get().unwrap_or_default()
     };
     let rest_until = (reads != Reads::None && cost >= CHEAP).then(|| ended + cost);
-    (out, Seen { reads, at: stamp(reads, &before), rest_until })
+    (
+        out,
+        Seen {
+            reads,
+            at: stamp(reads, &before),
+            rest_until,
+        },
+    )
 }
 
 impl Seen {
@@ -106,7 +126,10 @@ impl Seen {
     /// It is to be made again now: it is stale, and what took long to make has rested as long
     /// as it took (`CHEAP`). Until then what was made is shown.
     pub fn due(&self) -> bool {
-        self.stale() && self.rest_until.is_none_or(|t| std::time::Instant::now() >= t)
+        self.stale()
+            && self
+                .rest_until
+                .is_none_or(|t| std::time::Instant::now() >= t)
     }
 
     /// How long until it may be due: at once where it is already stale (the second or the
@@ -120,14 +143,22 @@ impl Seen {
         let to_boundary = match self.reads {
             Reads::None => return None,
             _ if self.stale() => Duration::ZERO,
-            Reads::Second => Duration::from_secs(1).saturating_sub(Duration::from_nanos(z.subsec_nanosecond().max(0) as u64)),
+            Reads::Second => Duration::from_secs(1)
+                .saturating_sub(Duration::from_nanos(z.subsec_nanosecond().max(0) as u64)),
             Reads::Day => {
                 let hour = Duration::from_secs(3600);
-                let midnight = z.date().tomorrow().ok().and_then(|d| d.to_zoned(z.time_zone().clone()).ok()).and_then(|m| Duration::try_from(m.duration_since(&z)).ok());
+                let midnight = z
+                    .date()
+                    .tomorrow()
+                    .ok()
+                    .and_then(|d| d.to_zoned(z.time_zone().clone()).ok())
+                    .and_then(|m| Duration::try_from(m.duration_since(&z)).ok());
                 midnight.map_or(hour, |m| m.min(hour))
             }
         };
-        let rest = self.rest_until.map_or(Duration::ZERO, |t| t.saturating_duration_since(std::time::Instant::now()));
+        let rest = self.rest_until.map_or(Duration::ZERO, |t| {
+            t.saturating_duration_since(std::time::Instant::now())
+        });
         Some(to_boundary.max(rest))
     }
 }

@@ -27,7 +27,11 @@ fn coded(p: &Path, plain: String) -> String {
 
 /// A path byte for byte behind `CODED`, whatever its text is (`coded`).
 fn spelled(p: &Path) -> String {
-    let hex = |out: &mut String, bytes: &[u8]| bytes.iter().for_each(|b| out.push_str(&format!("%{b:02X}")));
+    let hex = |out: &mut String, bytes: &[u8]| {
+        bytes
+            .iter()
+            .for_each(|b| out.push_str(&format!("%{b:02X}")))
+    };
     let mut out = CODED.to_string();
     for chunk in native_path_bytes(p).utf8_chunks() {
         for c in chunk.valid().chars() {
@@ -93,7 +97,9 @@ pub fn exact_link(rel: &Path) -> String {
         if link_plain(c) && !(c == ' ' && i == last) {
             out.push(c);
         } else {
-            c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| out.push_str(&format!("%{b:02X}")));
+            c.encode_utf8(&mut [0; 4])
+                .bytes()
+                .for_each(|b| out.push_str(&format!("%{b:02X}")));
         }
     }
     out
@@ -107,7 +113,9 @@ pub fn exact_target(target: &str) -> Option<PathBuf> {
 /// The path that `path_text` or `rel_text` wrote, or an earlier version wrote as plain
 /// text. `None` for what stands behind `CODED` and is not what `coded` writes.
 pub fn text_path(text: &str) -> Option<PathBuf> {
-    let Some(mut rest) = text.strip_prefix(CODED).map(str::as_bytes) else { return Some(PathBuf::from(text)) };
+    let Some(mut rest) = text.strip_prefix(CODED).map(str::as_bytes) else {
+        return Some(PathBuf::from(text));
+    };
     let mut bytes = Vec::new();
     while let Some((&b, tail)) = rest.split_first() {
         if b != b'%' {
@@ -115,7 +123,9 @@ pub fn text_path(text: &str) -> Option<PathBuf> {
             rest = tail;
             continue;
         }
-        let digits = tail.get(..2).filter(|d| d.iter().all(u8::is_ascii_hexdigit))?;
+        let digits = tail
+            .get(..2)
+            .filter(|d| d.iter().all(u8::is_ascii_hexdigit))?;
         bytes.push(u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?);
         rest = &tail[2..];
     }
@@ -124,12 +134,19 @@ pub fn text_path(text: &str) -> Option<PathBuf> {
 
 /// The bookmarks as the settings hold them: a line each, the vault, a tab, the file.
 pub fn bookmarks_text(marks: &[(PathBuf, PathBuf)]) -> String {
-    marks.iter().map(|(v, r)| format!("{}\t{}", path_text(v), rel_text(r))).collect::<Vec<_>>().join("\n")
+    marks
+        .iter()
+        .map(|(v, r)| format!("{}\t{}", path_text(v), rel_text(r)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The bookmarks that `bookmarks_text` wrote.
 pub fn bookmarks_from(text: &str) -> Vec<(PathBuf, PathBuf)> {
-    text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(v, r)| Some((text_path(v)?, text_path(r)?))).collect()
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(v, r)| Some((text_path(v)?, text_path(r)?)))
+        .collect()
 }
 
 /// 2568 -> "2,568"
@@ -177,7 +194,9 @@ pub fn bytes_path(b: &[u8]) -> Option<PathBuf> {
 /// UTF-16 units in hex, behind a byte that no UTF-8 holds. Read back by `native_bytes_path`.
 pub fn native_path_bytes(p: &Path) -> Vec<u8> {
     #[cfg(windows)]
-    if p.to_str().is_none_or(|s| s.contains(char::REPLACEMENT_CHARACTER)) {
+    if p.to_str()
+        .is_none_or(|s| s.contains(char::REPLACEMENT_CHARACTER))
+    {
         use std::os::windows::ffi::OsStrExt as _;
         // Older Windows records contain UTF-8. An invalid first byte distinguishes exact wide names.
         let mut bytes = vec![0xff];
@@ -197,7 +216,16 @@ pub fn native_bytes_path(b: &[u8]) -> Option<PathBuf> {
         if !hex.len().is_multiple_of(4) || !hex.iter().all(u8::is_ascii_hexdigit) {
             return None;
         }
-        let units = hex.as_chunks::<4>().0.iter().map(|unit| u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok().filter(|&u| u != 0)).collect::<Option<Vec<_>>>()?;
+        let units = hex
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|unit| {
+                u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16)
+                    .ok()
+                    .filter(|&u| u != 0)
+            })
+            .collect::<Option<Vec<_>>>()?;
         return Some(PathBuf::from(std::ffi::OsString::from_wide(&units)));
     }
     bytes_path(b)
@@ -205,7 +233,15 @@ pub fn native_bytes_path(b: &[u8]) -> Option<PathBuf> {
 
 /// Percent-encode a URL query value.
 pub fn pct_encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 /// Undo `pct_encode`. An escape that is not `%` and two hex digits stays as it is written.
@@ -226,12 +262,14 @@ fn pct_decoded(s: &str, plus: bool) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len()
-            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push(h << 4 | l);
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push(h << 4 | l);
+            i += 3;
+            continue;
+        }
         out.push(if plus && b[i] == b'+' { b' ' } else { b[i] });
         i += 1;
     }
@@ -242,7 +280,9 @@ fn pct_decoded(s: &str, plus: bool) -> String {
 /// it is in, with every link on the way followed, is the vault or a folder in it. Asked by
 /// a merge before it changes anything.
 pub fn within(v: &Path, rel: &Path) -> bool {
-    fs::canonicalize(v).is_ok_and(|real| fs::canonicalize(v.join(rel).parent().unwrap_or(v)).is_ok_and(|p| p.starts_with(real)))
+    fs::canonicalize(v).is_ok_and(|real| {
+        fs::canonicalize(v.join(rel).parent().unwrap_or(v)).is_ok_and(|p| p.starts_with(real))
+    })
 }
 
 /// A path that stays inside the vault as it is written: no way up, no other root. What a
@@ -250,12 +290,19 @@ pub fn within(v: &Path, rel: &Path) -> bool {
 /// it is that. A folder the user linked into the vault is a folder of the vault, as it is in
 /// the file list: where such a path really leads is not asked here.
 pub fn inside(rel: &Path) -> bool {
-    rel.components().next().is_some() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    rel.components().next().is_some()
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 /// How a path is shown where the very name matters: as the system has it.
 pub fn shown(rel: &Path) -> String {
-    if cfg!(unix) { rel.to_string_lossy().into_owned() } else { rel_str(rel) }
+    if cfg!(unix) {
+        rel.to_string_lossy().into_owned()
+    } else {
+        rel_str(rel)
+    }
 }
 
 /// The path `written` names from the folder `dir` of the vault: `.` and `..` followed, as
@@ -275,19 +322,32 @@ pub fn joined(dir: &Path, written: &str) -> Option<PathBuf> {
 /// How the file `to` of the vault is written from the folder `dir` of it: with `../` for
 /// each folder to leave, and `/` between the others.
 pub fn relative(dir: &Path, to: &Path) -> String {
-    let same = dir.iter().zip(to.iter()).take_while(|(a, b)| a == b).count();
+    let same = dir
+        .iter()
+        .zip(to.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     let up = "../".repeat(dir.iter().count() - same);
     up + &rel_str(&to.iter().skip(same).collect::<PathBuf>())
 }
 
 /// Where `p` is once the file or folder `from` is at `to`: `None` for a path outside it.
 pub fn moved(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
-    p.strip_prefix(from).ok().map(|r| if r.as_os_str().is_empty() { to.to_path_buf() } else { to.join(r) })
+    p.strip_prefix(from).ok().map(|r| {
+        if r.as_os_str().is_empty() {
+            to.to_path_buf()
+        } else {
+            to.join(r)
+        }
+    })
 }
 
 /// Move the entries of `m` to the paths `remap` gives their keys (a rename, a move); the rest stay.
 pub fn rekey<V>(m: &mut HashMap<PathBuf, V>, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
-    let moved: Vec<(PathBuf, PathBuf)> = m.keys().filter_map(|k| Some((k.clone(), remap(k)?))).collect();
+    let moved: Vec<(PathBuf, PathBuf)> = m
+        .keys()
+        .filter_map(|k| Some((k.clone(), remap(k)?)))
+        .collect();
     for (old, new) in moved {
         if let Some(x) = m.remove(&old) {
             m.insert(new, x);
@@ -297,7 +357,9 @@ pub fn rekey<V>(m: &mut HashMap<PathBuf, V>, remap: &dyn Fn(&Path) -> Option<Pat
 
 /// The name a vault is shown by: its folder's name (the whole path where it has none).
 pub fn vault_name(v: &Path) -> String {
-    v.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| v.display().to_string())
+    v.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| v.display().to_string())
 }
 
 /// A folder as the user typed it: blanks around it dropped, `~` (alone or before a `/`, also
@@ -306,7 +368,9 @@ pub fn vault_name(v: &Path) -> String {
 pub fn typed_dir(typed: &str) -> PathBuf {
     let t = typed.trim();
     let home = std::env::home_dir();
-    let rest = t.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with('/') || (cfg!(windows) && r.starts_with('\\')));
+    let rest = t
+        .strip_prefix('~')
+        .filter(|r| r.is_empty() || r.starts_with('/') || (cfg!(windows) && r.starts_with('\\')));
     let p = match (rest, home) {
         (Some(r), Some(h)) => h.join(r.trim_start_matches(['/', '\\'])),
         _ => PathBuf::from(t),
@@ -321,8 +385,14 @@ mod tests {
         let home = std::env::home_dir().unwrap();
         assert_eq!(super::typed_dir("  ~/notes/v "), home.join("notes/v"));
         assert_eq!(super::typed_dir("~"), home);
-        assert_eq!(super::typed_dir("~other/x"), std::env::current_dir().unwrap().join("~other/x"));
-        assert_eq!(super::typed_dir("rel"), std::env::current_dir().unwrap().join("rel"));
+        assert_eq!(
+            super::typed_dir("~other/x"),
+            std::env::current_dir().unwrap().join("~other/x")
+        );
+        assert_eq!(
+            super::typed_dir("rel"),
+            std::env::current_dir().unwrap().join("rel")
+        );
         let abs = std::env::temp_dir().join("v");
         assert_eq!(super::typed_dir(&abs.to_string_lossy()), abs);
     }

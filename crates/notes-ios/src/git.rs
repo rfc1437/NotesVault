@@ -76,7 +76,10 @@ pub fn git_mark(kind: GitKind) -> GitMark {
         GitKind::Renamed => Kind::Renamed,
         GitKind::Conflicted => Kind::Conflicted,
     };
-    GitMark { letter: kind.letter().to_string(), name: tr(git::GROUPS[kind.group()]).to_string() }
+    GitMark {
+        letter: kind.letter().to_string(),
+        name: tr(git::GROUPS[kind.group()]).to_string(),
+    }
 }
 
 /// What git is doing, or was (`notes_core::git::Doing`).
@@ -212,7 +215,11 @@ fn state(core: &Core) -> Option<&State> {
 }
 
 fn change(change: &git::FileChange) -> GitChange {
-    GitChange { rel: rel_str(&change.rel), kind: change.kind.into(), letter: change.kind.letter().to_string() }
+    GitChange {
+        rel: rel_str(&change.rel),
+        kind: change.kind.into(),
+        letter: change.kind.letter().to_string(),
+    }
 }
 
 pub(crate) fn view(host: &Host) -> GitView {
@@ -238,12 +245,28 @@ pub(crate) fn view(host: &Host) -> GitView {
         State::Failed(_) => GitStatus::Failed,
     };
     let Some(repo) = state.repo() else {
-        return GitView { status, summary, branch: None, upstream: None, remote: None, remote_host: None, merging: false, can_push: false, can_pull: false, hints: vec![], push_rejected: None, groups: vec![] };
+        return GitView {
+            status,
+            summary,
+            branch: None,
+            upstream: None,
+            remote: None,
+            remote_host: None,
+            merging: false,
+            can_push: false,
+            can_pull: false,
+            hints: vec![],
+            push_rejected: None,
+            groups: vec![],
+        };
     };
     let mut groups: Vec<GitGroup> = vec![];
     for row in (0..repo.changes.rows()).filter_map(|k| repo.changes.row(k)) {
         match (row, groups.last_mut()) {
-            (git::Row::Group { title, .. }, _) => groups.push(GitGroup { title: tr(title).to_string(), changes: vec![] }),
+            (git::Row::Group { title, .. }, _) => groups.push(GitGroup {
+                title: tr(title).to_string(),
+                changes: vec![],
+            }),
             (git::Row::File { change: file, .. }, Some(group)) => group.changes.push(change(file)),
             (git::Row::File { .. }, None) => {}
         }
@@ -252,14 +275,25 @@ pub(crate) fn view(host: &Host) -> GitView {
         status,
         summary,
         branch: repo.branch.clone(),
-        upstream: repo.upstream.as_ref().map(|up| GitUpstream { name: up.name.clone(), ahead: up.ahead as u32, behind: up.behind as u32 }),
+        upstream: repo.upstream.as_ref().map(|up| GitUpstream {
+            name: up.name.clone(),
+            ahead: up.ahead as u32,
+            behind: up.behind as u32,
+        }),
         remote: repo.remote.clone(),
         remote_host: repo.remote_host.clone(),
         merging: repo.merging,
         can_push: repo.to_push(),
         can_pull: repo.to_pull(),
-        hints: repo.remote_hints().into_iter().map(|hint| tr(hint).to_string()).collect(),
-        push_rejected: core.git_outcome().filter(|(_, outcome)| *outcome == Outcome::PushRejected).and_then(|(_, outcome)| outcome.told()),
+        hints: repo
+            .remote_hints()
+            .into_iter()
+            .map(|hint| tr(hint).to_string())
+            .collect(),
+        push_rejected: core
+            .git_outcome()
+            .filter(|(_, outcome)| *outcome == Outcome::PushRejected)
+            .and_then(|(_, outcome)| outcome.told()),
         groups,
     }
 }
@@ -308,13 +342,21 @@ pub struct GitStanding {
 
 impl From<git::Standing> for GitStanding {
     fn from(s: git::Standing) -> Self {
-        GitStanding { branch: s.branch, head: s.head, merge: s.merge }
+        GitStanding {
+            branch: s.branch,
+            head: s.head,
+            merge: s.merge,
+        }
     }
 }
 
 impl From<GitStanding> for git::Standing {
     fn from(s: GitStanding) -> Self {
-        git::Standing { branch: s.branch, head: s.head, merge: s.merge }
+        git::Standing {
+            branch: s.branch,
+            head: s.head,
+            merge: s.merge,
+        }
     }
 }
 
@@ -348,9 +390,24 @@ pub(crate) fn conflicts(host: &Host) -> Option<GitConflicts> {
     // (there is no agent in this app, and none to set up: the remark that says where one
     // is set up is the window's and the terminal's)
     let said = told.said(Help::None);
-    let said = said.strip_suffix(&format!(" {}", tr("(No agent is set up: its endpoint is set in the settings, AI agent.)"))).map(str::to_string).unwrap_or(said);
+    let said = said
+        .strip_suffix(&format!(
+            " {}",
+            tr("(No agent is set up: its endpoint is set in the settings, AI agent.)")
+        ))
+        .map(str::to_string)
+        .unwrap_or(said);
     let rels = |files: &[std::path::PathBuf]| files.iter().map(|rel| rel_str(rel)).collect();
-    Some(GitConflicts { merge: told.merge, standing, branch: told.branch, incoming: told.incoming, files: rels(&told.files), yours: rels(&told.yours), outside: told.outside as u32, said })
+    Some(GitConflicts {
+        merge: told.merge,
+        standing,
+        branch: told.branch,
+        incoming: told.incoming,
+        files: rels(&told.files),
+        yours: rels(&told.yours),
+        outside: told.outside as u32,
+        said,
+    })
 }
 
 /// A commit, as the history of a file lists it.
@@ -387,11 +444,25 @@ pub(crate) fn log(host: &Host, rel: &Path) -> Option<GitLog> {
     let held = host.core.git_log().filter(|log| log.rel == rel)?;
     Some(GitLog {
         rel: rel_str(&held.rel),
-        commits: held.commits.iter().map(|c| GitCommit { id: c.id.clone(), short: c.short.clone(), author: c.author.clone(), date: c.date(), summary: c.summary.clone() }).collect(),
+        commits: held
+            .commits
+            .iter()
+            .map(|c| GitCommit {
+                id: c.id.clone(),
+                short: c.short.clone(),
+                author: c.author.clone(),
+                date: c.date(),
+                summary: c.summary.clone(),
+            })
+            .collect(),
         more: held.more,
         reading: held.reading,
         problem: held.problem.as_ref().map(Problem::text),
-        uncommitted: host.core.git_changes().and_then(|changes| changes.kind(rel)).map(GitKind::from),
+        uncommitted: host
+            .core
+            .git_changes()
+            .and_then(|changes| changes.kind(rel))
+            .map(GitKind::from),
     })
 }
 
@@ -430,10 +501,18 @@ pub enum GitDiffRow {
 /// (entries of `GitDiff::lines`), one of which may be missing.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitDiffPair {
-    Hunk { header: u32 },
-    Lines { was: Option<u32>, is: Option<u32> },
+    Hunk {
+        header: u32,
+    },
+    Lines {
+        was: Option<u32>,
+        is: Option<u32>,
+    },
     /// on which side the remark stands that the file ends without a line end
-    NoNewline { was: bool, is: bool },
+    NoNewline {
+        was: bool,
+        is: bool,
+    },
 }
 
 /// What changed in a file (`NotesApp::git_diff`): its changed lines in stretches, each with
@@ -487,7 +566,9 @@ pub(crate) fn diff(host: &Host, rel: &Path, rev: Option<&str>) -> Option<GitDiff
         longest: 0,
         no_newline: tr("No newline at end of file").to_string(),
     };
-    let Some(read) = &held.diff else { return Some(shown) };
+    let Some(read) = &held.diff else {
+        return Some(shown);
+    };
     shown.note = read.note().map(|note| tr(note).to_string());
     shown.kind = read.kind.map(GitKind::from);
     (shown.numbers, shown.longest) = (read.numbers(), read.longest() as u32);
@@ -504,7 +585,12 @@ pub(crate) fn diff(host: &Host, rel: &Path, rev: Option<&str>) -> Option<GitDiff
                     git::Side::Added => GitSide::Added,
                     git::Side::Removed => GitSide::Removed,
                 };
-                shown.lines.push(GitDiffLine { side, old: line.old, new: line.new, text: line.text.clone() });
+                shown.lines.push(GitDiffLine {
+                    side,
+                    old: line.old,
+                    new: line.new,
+                    text: line.text.clone(),
+                });
                 GitDiffRow::Line { line: at as u32 }
             }
             git::DiffRow::NoNewline => GitDiffRow::NoNewline,
@@ -515,8 +601,13 @@ pub(crate) fn diff(host: &Host, rel: &Path, rev: Option<&str>) -> Option<GitDiff
         .split()
         .iter()
         .map(|pair| match *pair {
-            git::DiffPair::Hunk(header) => GitDiffPair::Hunk { header: header as u32 },
-            git::DiffPair::Lines(was, is) => GitDiffPair::Lines { was: at(was), is: at(is) },
+            git::DiffPair::Hunk(header) => GitDiffPair::Hunk {
+                header: header as u32,
+            },
+            git::DiffPair::Lines(was, is) => GitDiffPair::Lines {
+                was: at(was),
+                is: at(is),
+            },
             git::DiffPair::NoNewline { was, is } => GitDiffPair::NoNewline { was, is },
         })
         .collect();
@@ -537,10 +628,21 @@ pub struct GitSignIn {
 /// The sign-ins that are kept: those of the hosts, then those vaults have of their own.
 pub(crate) fn signins(host: &Host) -> Vec<GitSignIn> {
     let core = &host.core;
-    let hosts = core.git_signins().into_iter().map(|(host, refused)| GitSignIn { host, refused, vault: None });
+    let hosts = core
+        .git_signins()
+        .into_iter()
+        .map(|(host, refused)| GitSignIn {
+            host,
+            refused,
+            vault: None,
+        });
     let own = core.vaults.iter().filter_map(|vault| {
         let (at, refused) = core.vault_signin(vault)?;
-        Some(GitSignIn { host: at, refused, vault: Some(rel_str(vault.strip_prefix(&host.documents).ok()?)) })
+        Some(GitSignIn {
+            host: at,
+            refused,
+            vault: Some(rel_str(vault.strip_prefix(&host.documents).ok()?)),
+        })
     });
     hosts.chain(own).collect()
 }
@@ -549,10 +651,16 @@ pub(crate) fn signins(host: &Host) -> Vec<GitSignIn> {
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum GitOutcome {
     /// a commit was made: the message that was typed for it is used up
-    Committed { id: String, short: String },
+    Committed {
+        id: String,
+        short: String,
+    },
     /// the commit waits for the user's name and e-mail address (`Command::GitIdentity`),
     /// with its message kept; where git knows one of the two, that one
-    NeedsIdentity { name: String, email: String },
+    NeedsIdentity {
+        name: String,
+        email: String,
+    },
     /// the name and address were written down, and no commit waited for them
     Identified,
     Initialised,
@@ -562,8 +670,12 @@ pub enum GitOutcome {
     FastForwarded,
     Merged,
     /// the merge stopped at this many files both sides changed (`NotesApp::git_conflicts`)
-    Conflicts { files: u32 },
-    Resolved { rel: String },
+    Conflicts {
+        files: u32,
+    },
+    Resolved {
+        rel: String,
+    },
     Aborted,
     Fetched,
     Pushed,
@@ -572,51 +684,84 @@ pub enum GitOutcome {
     PushRejected,
     /// the repository was cloned into this folder of Documents, which is a known vault
     /// now; `opened`: and the open one (`Effect::Opened` told so)
-    Cloned { dir: String, opened: bool },
+    Cloned {
+        dir: String,
+        opened: bool,
+    },
     Cancelled,
     /// the sign-in is kept in the Keychain; what failed for the want of it is done again
-    SignedIn { host: String },
-    SignedOut { host: String },
+    SignedIn {
+        host: String,
+    },
+    SignedOut {
+        host: String,
+    },
     /// the remote at `host` asks who is there (`Command::GitSignIn` with this host):
     /// what was asked of it is done again once the user signed in. `rejected`: a sign-in
     /// that is kept was offered and not taken. `hint`: what to sign in with there.
-    NeedsSignIn { doing: GitDoing, host: String, rejected: bool, hint: String },
+    NeedsSignIn {
+        doing: GitDoing,
+        host: String,
+        rejected: bool,
+        hint: String,
+    },
     /// it could not be done, and nothing was changed: said already (`Effect::GitProblem`,
     /// `Effect::Error`)
-    Failed { doing: GitDoing },
+    Failed {
+        doing: GitDoing,
+    },
 }
 
 /// An outcome of the core as the app is told it, and what is said of it in the language
 /// of the interface (empty: nothing, or it was said already).
 fn outcome(host: &Host, outcome: &Outcome) -> (GitOutcome, String) {
     let told = match outcome {
-        Outcome::Committed { id, short, .. } => GitOutcome::Committed { id: id.clone(), short: short.clone() },
-        Outcome::NeedsIdentity { name, email } => GitOutcome::NeedsIdentity { name: name.clone(), email: email.clone() },
+        Outcome::Committed { id, short, .. } => GitOutcome::Committed {
+            id: id.clone(),
+            short: short.clone(),
+        },
+        Outcome::NeedsIdentity { name, email } => GitOutcome::NeedsIdentity {
+            name: name.clone(),
+            email: email.clone(),
+        },
         Outcome::Identified => GitOutcome::Identified,
         Outcome::Initialised => GitOutcome::Initialised,
         Outcome::RemoteSet => GitOutcome::RemoteSet,
         Outcome::UpToDate => GitOutcome::UpToDate,
         Outcome::FastForwarded { .. } => GitOutcome::FastForwarded,
         Outcome::Merged { .. } => GitOutcome::Merged,
-        Outcome::Conflicts { files } => GitOutcome::Conflicts { files: *files as u32 },
+        Outcome::Conflicts { files } => GitOutcome::Conflicts {
+            files: *files as u32,
+        },
         Outcome::Resolved { rel } => GitOutcome::Resolved { rel: rel_str(rel) },
         Outcome::Aborted => GitOutcome::Aborted,
         Outcome::Fetched => GitOutcome::Fetched,
         Outcome::Pushed { .. } => GitOutcome::Pushed,
         Outcome::NothingToPush => GitOutcome::NothingToPush,
         Outcome::PushRejected => GitOutcome::PushRejected,
-        Outcome::Cloned { dir } => GitOutcome::Cloned { dir: in_documents(host, dir), opened: host.core.is_open(dir) },
+        Outcome::Cloned { dir } => GitOutcome::Cloned {
+            dir: in_documents(host, dir),
+            opened: host.core.is_open(dir),
+        },
         Outcome::Cancelled => GitOutcome::Cancelled,
         Outcome::SignedIn { host, .. } => GitOutcome::SignedIn { host: host.clone() },
         Outcome::SignedOut { host } => GitOutcome::SignedOut { host: host.clone() },
-        Outcome::Failed(doing, Problem::NeedsAuth { host, rejected }) => GitOutcome::NeedsSignIn { doing: (*doing).into(), host: host.clone(), rejected: *rejected, hint: tr(git::sign_in_hint(host)).to_string() },
-        Outcome::Failed(doing, _) => GitOutcome::Failed { doing: (*doing).into() },
+        Outcome::Failed(doing, Problem::NeedsAuth { host, rejected }) => GitOutcome::NeedsSignIn {
+            doing: (*doing).into(),
+            host: host.clone(),
+            rejected: *rejected,
+            hint: tr(git::sign_in_hint(host)).to_string(),
+        },
+        Outcome::Failed(doing, _) => GitOutcome::Failed {
+            doing: (*doing).into(),
+        },
     };
     // (as the window and the terminal say them)
     let said = match outcome {
         Outcome::Committed { short, note, .. } => {
             let done = tr("Committed {}.").replace("{}", short);
-            note.as_ref().map_or(done.clone(), |note| format!("{done} {note}"))
+            note.as_ref()
+                .map_or(done.clone(), |note| format!("{done} {note}"))
         }
         Outcome::Initialised => tr("The vault is a git repository now.").to_string(),
         Outcome::RemoteSet => tr("The remote is set.").to_string(),
@@ -624,7 +769,9 @@ fn outcome(host: &Host, outcome: &Outcome) -> (GitOutcome, String) {
         Outcome::Cloned { dir } => tr("Cloned into “{}”.").replace("{}", &in_documents(host, dir)),
         // (what the app asks with for who commits)
         Outcome::NeedsIdentity { .. } => Problem::NoIdentity.text(),
-        Outcome::Failed(doing, problem @ Problem::NeedsAuth { .. }) => format!("{} {}", tr(git::failure_title(*doing)), problem.text()),
+        Outcome::Failed(doing, problem @ Problem::NeedsAuth { .. }) => {
+            format!("{} {}", tr(git::failure_title(*doing)), problem.text())
+        }
         other => other.told().unwrap_or_default(),
     };
     (told, said)
@@ -633,8 +780,19 @@ fn outcome(host: &Host, outcome: &Outcome) -> (GitOutcome, String) {
 /// The folder `dir` as the app names a vault (`VaultRow::dir`): by its path in Documents.
 fn in_documents(host: &Host, dir: &Path) -> String {
     let real = notes_core::vaults::real(dir);
-    let inside = real.as_deref().and_then(|real| real.strip_prefix(&host.documents).ok()).or_else(|| dir.strip_prefix(&host.documents).ok());
-    inside.map_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), rel_str)
+    let inside = real
+        .as_deref()
+        .and_then(|real| real.strip_prefix(&host.documents).ok())
+        .or_else(|| dir.strip_prefix(&host.documents).ok());
+    inside.map_or_else(
+        || {
+            dir.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        },
+        rel_str,
+    )
 }
 
 /// What of git the app was told last (`look`).
@@ -658,8 +816,14 @@ pub(crate) struct Seen {
 /// The folder of its parent a clone goes into, by its name, as the core makes it of what
 /// was typed (`Core::git_clone`); none: `cmd` is no clone, or one the core refuses.
 pub(crate) fn clone_folder(cmd: &CoreCommand) -> Option<String> {
-    let CoreCommand::GitClone { url, parent, name } = cmd else { return None };
-    let name = if name.trim().is_empty() { git::clone_name(url.trim()) } else { name.clone() };
+    let CoreCommand::GitClone { url, parent, name } = cmd else {
+        return None;
+    };
+    let name = if name.trim().is_empty() {
+        git::clone_name(url.trim())
+    } else {
+        name.clone()
+    };
     let dir = notes_core::vaults::folder_for(parent, &name)?;
     Some(dir.file_name()?.to_string_lossy().into_owned())
 }
@@ -667,7 +831,10 @@ pub(crate) fn clone_folder(cmd: &CoreCommand) -> Option<String> {
 /// The folder of Documents a clone is being made in right now: no vault yet, and none to
 /// open.
 pub(crate) fn being_cloned(host: &Host) -> Option<&str> {
-    host.git.cloning.as_deref().filter(|_| host.core.git_doing() == Some(Doing::Clone))
+    host.git
+        .cloning
+        .as_deref()
+        .filter(|_| host.core.git_doing() == Some(Doing::Clone))
 }
 
 /// The look at git that ends each turn of the core's thread, in place of the frame of the
@@ -679,29 +846,47 @@ pub(crate) fn look(host: &mut Host, fx: &mut Vec<CoreEffect>) -> Vec<Effect> {
         return told;
     }
     // what was read for a diff tab that is closed is let go
-    let tabs = || host.core.ws.tabs.iter().map(|t| &t.tab).filter(|tab| matches!(tab, Tab::Diff { .. }));
+    let tabs = || {
+        host.core
+            .ws
+            .tabs
+            .iter()
+            .map(|t| &t.tab)
+            .filter(|tab| matches!(tab, Tab::Diff { .. }))
+    };
     let mark = git::diff_tabs_mark(tabs());
     if std::mem::replace(&mut host.git.tabs, mark) != mark {
         let open: Vec<Tab> = tabs().cloned().collect();
-        fx.extend(host.core.run(CoreCommand::GitDiffKeep(open), &mut host.docs as &mut dyn Docs));
+        fx.extend(host.core.run(
+            CoreCommand::GitDiffKeep(open),
+            &mut host.docs as &mut dyn Docs,
+        ));
     }
     let core = &host.core;
     let Some(held) = &core.git else { return told };
     // how it ended comes before what is read of the repository after it
     if let Some((n, ended)) = core.git_outcome().filter(|(n, _)| *n != host.git.outcome) {
         let (ended, text) = outcome(host, ended);
-        told.push(Effect::GitOutcome { outcome: ended, text });
+        told.push(Effect::GitOutcome {
+            outcome: ended,
+            text,
+        });
         host.git.outcome = *n;
     }
     let diffs = core.ws.tabs.iter().fold(0u64, |sum, t| match &t.tab {
-        Tab::Diff { rel, rev } => sum.wrapping_add(core.git_diff(rel, rev.as_deref()).map_or(0, |held| held.stamp)),
+        Tab::Diff { rel, rev } => sum.wrapping_add(
+            core.git_diff(rel, rev.as_deref())
+                .map_or(0, |held| held.stamp),
+        ),
         _ => sum,
     });
     if (held.rev(), diffs) != (host.git.rev, host.git.diffs) {
         (host.git.rev, host.git.diffs) = (held.rev(), diffs);
         told.push(Effect::GitChanged);
     }
-    let busy = core.git_doing().map(|doing| (doing, core.git_progress().cloned()));
+    let busy = core
+        .git_doing()
+        .map(|doing| (doing, core.git_progress().cloned()));
     if busy != host.git.busy {
         host.git.busy = busy;
         told.push(Effect::GitProgress);
@@ -736,10 +921,19 @@ pub fn keychain_check(name: String, secret: String) -> Option<String> {
         let store = secrets::store();
         let check = || -> Result<(), String> {
             let unavailable = |step: &str, e: secrets::Unavailable| format!("{step}: {}", e.0);
-            secrets::save(store.as_ref(), &account, &secret, false).map_err(|e| unavailable("write", e))?;
-            let read = secrets::load(store.as_ref(), &account, None, false).map_err(|e| unavailable("read", e))?;
+            secrets::save(store.as_ref(), &account, &secret, false)
+                .map_err(|e| unavailable("write", e))?;
+            let read = secrets::load(store.as_ref(), &account, None, false)
+                .map_err(|e| unavailable("read", e))?;
             if read.key.as_deref() != Some(secret.as_str()) {
-                return Err(format!("read: {} came back in place of what was written", if read.key.is_some() { "another secret" } else { "nothing" }));
+                return Err(format!(
+                    "read: {} came back in place of what was written",
+                    if read.key.is_some() {
+                        "another secret"
+                    } else {
+                        "nothing"
+                    }
+                ));
             }
             secrets::forget(store.as_ref(), &account).map_err(|e| unavailable("remove", e))?;
             match store.get(&account) {

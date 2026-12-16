@@ -40,7 +40,12 @@ pub fn speak(text: &str) -> Option<std::process::Child> {
     {
         use std::io::Write;
         use std::process::Stdio;
-        let mut child = speaker().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+        let mut child = speaker()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
         let mut stdin = child.stdin.take()?;
         let text = text.to_string();
         std::thread::spawn(move || {
@@ -118,9 +123,14 @@ fn speaker() -> std::process::Command {
 /// Finder tags and the access list (macOS), and the permissions. A file that takes the place
 /// of another stays the same note to the eye that way.
 pub(crate) fn keep_meta(from: &Path, to: &Path) {
-    let Ok(meta) = std::fs::metadata(from) else { return };
+    let Ok(meta) = std::fs::metadata(from) else {
+        return;
+    };
     #[cfg(any(target_os = "macos", windows))]
-    if let (Ok(created), Ok(file)) = (meta.created(), std::fs::OpenOptions::new().write(true).open(to)) {
+    if let (Ok(created), Ok(file)) = (
+        meta.created(),
+        std::fs::OpenOptions::new().write(true).open(to),
+    ) {
         #[cfg(target_os = "macos")]
         use std::os::macos::fs::FileTimesExt as _;
         #[cfg(windows)]
@@ -132,7 +142,12 @@ pub(crate) fn keep_meta(from: &Path, to: &Path) {
         use std::os::unix::ffi::OsStrExt as _;
         // copyfile(3), <copyfile.h>: COPYFILE_ACL (1 << 0) | COPYFILE_XATTR (1 << 2), no data
         unsafe extern "C" {
-            fn copyfile(from: *const std::ffi::c_char, to: *const std::ffi::c_char, state: *mut std::ffi::c_void, flags: u32) -> std::ffi::c_int;
+            fn copyfile(
+                from: *const std::ffi::c_char,
+                to: *const std::ffi::c_char,
+                state: *mut std::ffi::c_void,
+                flags: u32,
+            ) -> std::ffi::c_int;
         }
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
         if let (Ok(from), Ok(to)) = (c(from), c(to)) {
@@ -149,21 +164,48 @@ mod tests {
     use super::*;
 
     fn line(cmd: &std::process::Command) -> Vec<String> {
-        std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|part| part.to_string_lossy().into_owned()).collect()
+        std::iter::once(cmd.get_program())
+            .chain(cmd.get_args())
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect()
     }
 
     #[test]
     fn the_programs_of_this_system() {
         let file = Path::new("vault").join("a b.pdf");
         let text = file.to_string_lossy().into_owned();
-        let (open, reveal, speak) = (line(&opener(&file)), line(&revealer(&file)), line(&speaker()));
+        let (open, reveal, speak) = (
+            line(&opener(&file)),
+            line(&revealer(&file)),
+            line(&speaker()),
+        );
         if cfg!(target_os = "macos") {
-            assert_eq!((open, reveal, speak), (vec!["open".to_string(), text.clone()], vec!["open".to_string(), "-R".to_string(), text], vec!["say".to_string()]));
+            assert_eq!(
+                (open, reveal, speak),
+                (
+                    vec!["open".to_string(), text.clone()],
+                    vec!["open".to_string(), "-R".to_string(), text],
+                    vec!["say".to_string()]
+                )
+            );
         } else if cfg!(target_os = "windows") {
-            assert_eq!((open, reveal), (vec!["explorer".to_string(), text.clone()], vec!["explorer".to_string(), format!("/select,{text}")]));
+            assert_eq!(
+                (open, reveal),
+                (
+                    vec!["explorer".to_string(), text.clone()],
+                    vec!["explorer".to_string(), format!("/select,{text}")]
+                )
+            );
             assert_eq!(speak[..2], ["powershell", "-NoProfile"]);
         } else {
-            assert_eq!((open, reveal, speak), (vec!["xdg-open".to_string(), text], vec!["xdg-open".to_string(), "vault".to_string()], vec!["espeak".to_string(), "--stdin".to_string()]));
+            assert_eq!(
+                (open, reveal, speak),
+                (
+                    vec!["xdg-open".to_string(), text],
+                    vec!["xdg-open".to_string(), "vault".to_string()],
+                    vec!["espeak".to_string(), "--stdin".to_string()]
+                )
+            );
         }
     }
 }

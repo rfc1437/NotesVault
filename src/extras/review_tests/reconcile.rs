@@ -5,7 +5,8 @@ use super::merge_and_trash::reopen;
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
-const CARD: &[u8] = br#"{"nodes":[{"id":"card","type":"file","file":"Old.md","x":1,"y":1,"width":2,"height":2}]}"#;
+const CARD: &[u8] =
+    br#"{"nodes":[{"id":"card","type":"file","file":"Old.md","x":1,"y":1,"width":2,"height":2}]}"#;
 
 fn mode(p: &Path, mode: u32) {
     fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
@@ -17,7 +18,10 @@ fn told(app: &mut App, name: &str) -> bool {
 
 #[test]
 fn rename_waits_for_a_canvas_that_cannot_be_read() {
-    let (v, mut app) = Vault::open("unread-card", &[("Old.md", b"note"), ("Board.canvas", CARD)]);
+    let (v, mut app) = Vault::open(
+        "unread-card",
+        &[("Old.md", b"note"), ("Board.canvas", CARD)],
+    );
     let board = v.0.join("Board.canvas");
     mode(&board, 0o000);
     app.rename("Old.md".into(), "New".into());
@@ -26,7 +30,11 @@ fn rename_waits_for_a_canvas_that_cannot_be_read() {
     // asked again once it can be read: the card follows, also for the vault opened anew
     mode(&board, 0o600);
     app.rename("Old.md".into(), "New".into());
-    assert!(v.0.join("New.md").is_file() && app.error.is_none(), "{:?}", app.error);
+    assert!(
+        v.0.join("New.md").is_file() && app.error.is_none(),
+        "{:?}",
+        app.error
+    );
     assert!(fs::read_to_string(&board).unwrap().contains("\"New.md\""));
     assert!(reopen(&v.0).error.is_none());
 }
@@ -35,29 +43,62 @@ fn rename_waits_for_a_canvas_that_cannot_be_read() {
 fn rename_waits_for_a_linking_note_that_cannot_be_read() {
     // read before it went bad, and never read at all
     for seen in [true, false] {
-        let (v, mut app) = Vault::open(&format!("unread-link-{seen}"), &[("Old.md", b"note"), ("Ref.md", b"[[Old]]"), ("Bytes.md", b"\xff\xfe")]);
+        let (v, mut app) = Vault::open(
+            &format!("unread-link-{seen}"),
+            &[
+                ("Old.md", b"note"),
+                ("Ref.md", b"[[Old]]"),
+                ("Bytes.md", b"\xff\xfe"),
+            ],
+        );
         let linking = v.0.join("Ref.md");
         mode(&linking, 0o000);
         if !seen {
             app = reopen(&v.0); // (a scan of the open vault takes a note at rest as it was read)
-            assert!(app.core.vault.unreadable().contains(&PathBuf::from("Ref.md")));
+            assert!(
+                app.core
+                    .vault
+                    .unreadable()
+                    .contains(&PathBuf::from("Ref.md"))
+            );
         }
         app.rename("Old.md".into(), "New".into());
-        assert!(v.0.join("Old.md").is_file() && !v.0.join("New.md").exists(), "seen {seen}");
+        assert!(
+            v.0.join("Old.md").is_file() && !v.0.join("New.md").exists(),
+            "seen {seen}"
+        );
         assert!(told(&mut app, "Ref.md"), "seen {seen}");
         // (a file that is no text holds no links: Bytes.md alone holds nothing back)
         mode(&linking, 0o600);
         app.rename("Old.md".into(), "New".into());
-        assert!(v.0.join("New.md").is_file() && app.error.is_none(), "{:?}", app.error);
-        assert_eq!(fs::read_to_string(&linking).unwrap(), "[[New]]", "seen {seen}");
-        assert_eq!(reopen(&v.0).core.vault.resolve("New"), Some("New.md".into()));
+        assert!(
+            v.0.join("New.md").is_file() && app.error.is_none(),
+            "{:?}",
+            app.error
+        );
+        assert_eq!(
+            fs::read_to_string(&linking).unwrap(),
+            "[[New]]",
+            "seen {seen}"
+        );
+        assert_eq!(
+            reopen(&v.0).core.vault.resolve("New"),
+            Some("New.md".into())
+        );
         assert_eq!(fs::read(v.0.join("Bytes.md")).unwrap(), b"\xff\xfe");
     }
 }
 
 #[test]
 fn merge_waits_for_a_canvas_that_cannot_be_read() {
-    let (v, mut app) = Vault::open("unread-merge-card", &[("Old.md", b"source"), ("T.md", b"target"), ("Board.canvas", CARD)]);
+    let (v, mut app) = Vault::open(
+        "unread-merge-card",
+        &[
+            ("Old.md", b"source"),
+            ("T.md", b"target"),
+            ("Board.canvas", CARD),
+        ],
+    );
     let board = v.0.join("Board.canvas");
     mode(&board, 0o000);
     app.open("Old.md".into(), false);
@@ -67,7 +108,11 @@ fn merge_waits_for_a_canvas_that_cannot_be_read() {
     assert!(told(&mut app, "Board.canvas"));
     mode(&board, 0o600);
     app.merge_into("T.md".into());
-    assert!(!v.0.join("Old.md").exists() && app.error.is_none(), "{:?}", app.error);
+    assert!(
+        !v.0.join("Old.md").exists() && app.error.is_none(),
+        "{:?}",
+        app.error
+    );
     assert!(fs::read_to_string(&board).unwrap().contains("\"T.md\""));
 }
 
@@ -102,7 +147,18 @@ fn a_folder_that_cannot_be_listed_keeps_its_notes_tabs_and_edits() {
     app.rescan();
     let (plan, ctx) = (Path::new("Sub/Plan.md"), egui::Context::default());
     app.open(plan.into(), false);
-    let lists = |app: &App| (app.core.vault.notes().iter().map(|n| n.rel.clone()).collect::<Vec<_>>(), app.core.vault.files.clone(), app.core.vault.folders.clone());
+    let lists = |app: &App| {
+        (
+            app.core
+                .vault
+                .notes()
+                .iter()
+                .map(|n| n.rel.clone())
+                .collect::<Vec<_>>(),
+            app.core.vault.files.clone(),
+            app.core.vault.folders.clone(),
+        )
+    };
     let before = lists(&app);
 
     mode(&sub, 0o000);
@@ -117,7 +173,10 @@ fn a_folder_that_cannot_be_listed_keeps_its_notes_tabs_and_edits() {
     app.rescan();
     assert!(app.core.vault.dirty().contains_key(plan) && app.error.take().is_some());
     assert_eq!(app.core.vault.note(plan).unwrap().text, "work, edited");
-    assert_eq!((lists(&app), app.current().as_deref()), (before.clone(), Some(plan)));
+    assert_eq!(
+        (lists(&app), app.current().as_deref()),
+        (before.clone(), Some(plan))
+    );
     // not read again before it is due
     *app.core.vault.blind_due_mut() = Instant::now() + Duration::from_secs(60);
     mode(&sub, 0o700);
@@ -126,9 +185,19 @@ fn a_folder_that_cannot_be_listed_keeps_its_notes_tabs_and_edits() {
 
     *app.core.vault.blind_due_mut() = Instant::now();
     app.retry_blind(&ctx);
-    assert!(app.core.vault.blind().is_empty() && app.core.vault.dirty().is_empty(), "{:?}", app.error);
-    assert_eq!(fs::read_to_string(sub.join("Plan.md")).unwrap(), "work, edited");
-    assert_eq!((lists(&app), app.current().as_deref()), (before.clone(), Some(plan)));
+    assert!(
+        app.core.vault.blind().is_empty() && app.core.vault.dirty().is_empty(),
+        "{:?}",
+        app.error
+    );
+    assert_eq!(
+        fs::read_to_string(sub.join("Plan.md")).unwrap(),
+        "work, edited"
+    );
+    assert_eq!(
+        (lists(&app), app.current().as_deref()),
+        (before.clone(), Some(plan))
+    );
 
     // A vault opened while the folder is closed shows the folder, says so, and reads it later.
     mode(&sub, 0o000);
@@ -136,7 +205,10 @@ fn a_folder_that_cannot_be_listed_keeps_its_notes_tabs_and_edits() {
     assert!(again.open_vault(v.0.clone()));
     *again.core.vault.watch_mut() = None;
     assert!(told(&mut again, "Sub"));
-    assert!(again.core.vault.folders.contains(&PathBuf::from("Sub")) && again.core.vault.note(plan).is_none());
+    assert!(
+        again.core.vault.folders.contains(&PathBuf::from("Sub"))
+            && again.core.vault.note(plan).is_none()
+    );
     mode(&sub, 0o700);
     *again.core.vault.blind_due_mut() = Instant::now();
     again.retry_blind(&ctx);
@@ -163,7 +235,11 @@ fn rename_waits_for_referrers_in_an_unlisted_folder() {
     app.rename("Old.md".into(), "New".into());
     assert!(v.0.join("New.md").is_file());
     assert_eq!(fs::read_to_string(sub.join("Ref.md")).unwrap(), "[[New]]");
-    assert!(fs::read_to_string(sub.join("Board.canvas")).unwrap().contains("\"New.md\""));
+    assert!(
+        fs::read_to_string(sub.join("Board.canvas"))
+            .unwrap()
+            .contains("\"New.md\"")
+    );
 }
 
 #[test]
@@ -174,7 +250,10 @@ fn an_unavailable_vault_root_keeps_the_current_note_until_it_returns() {
     app.rescan();
     fs::rename(&away, &v.0).unwrap();
     assert_eq!(app.current().as_deref(), Some(Path::new("Old.md")));
-    assert_eq!(app.core.vault.note(Path::new("Old.md")).unwrap().text, "body");
+    assert_eq!(
+        app.core.vault.note(Path::new("Old.md")).unwrap().text,
+        "body"
+    );
     assert!(!app.core.vault.blind().is_empty());
     app.rescan();
     assert!(app.core.vault.blind().is_empty());

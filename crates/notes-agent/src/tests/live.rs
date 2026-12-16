@@ -21,9 +21,21 @@ const LIVE_PATIENCE: Duration = Duration::from_secs(300);
 /// The endpoint opencode asks by default, and its key (`crate::opencode`).
 fn opencode() -> (Endpoint, String) {
     // (opencode's default comes first)
-    let found = crate::opencode::read_all().unwrap_or_else(|why| panic!("the live tests read the endpoint from opencode's settings: {why}")).remove(0);
+    let found = crate::opencode::read_all()
+        .unwrap_or_else(|why| {
+            panic!("the live tests read the endpoint from opencode's settings: {why}")
+        })
+        .remove(0);
     let e = &found.endpoint;
-    eprintln!("live: {} · {} · {} · {:?} · context {:?} · key of {} characters", found.provider, e.model, e.base_url, e.kind, e.context_size, found.key.chars().count());
+    eprintln!(
+        "live: {} · {} · {} · {:?} · context {:?} · key of {} characters",
+        found.provider,
+        e.model,
+        e.base_url,
+        e.kind,
+        e.context_size,
+        found.key.chars().count()
+    );
     (found.endpoint, found.key)
 }
 
@@ -31,8 +43,15 @@ fn opencode() -> (Endpoint, String) {
 fn live(name: &str, effort: Effort) -> App {
     let mut app = App::new(&format!("live-{name}"));
     let (endpoint, key) = opencode();
-    app.agent_mut().configure(Endpoint { effort, ..endpoint }, key);
-    for (file, text) in [("Notes/Secret.md", "# Secret\n\nThe code word of the project is zebra-47.\n"), ("Notes/Status.md", "# Status\n\nThe report is a draft.\n")] {
+    app.agent_mut()
+        .configure(Endpoint { effort, ..endpoint }, key);
+    for (file, text) in [
+        (
+            "Notes/Secret.md",
+            "# Secret\n\nThe code word of the project is zebra-47.\n",
+        ),
+        ("Notes/Status.md", "# Status\n\nThe report is a draft.\n"),
+    ] {
         let path = app.root.join("V").join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -49,26 +68,47 @@ fn wait(app: &mut App, done: impl Fn(&Agent) -> bool) {
         if done(app.agent()) {
             return;
         }
-        assert!(Instant::now() < give_up, "the model did not get there in {LIVE_PATIENCE:?}: {:?}, {:?}", app.agent().session.state, app.agent().session.items);
+        assert!(
+            Instant::now() < give_up,
+            "the model did not get there in {LIVE_PATIENCE:?}: {:?}, {:?}",
+            app.agent().session.state,
+            app.agent().session.items
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
 /// What the session shows, for a test that failed or wants to be read.
 fn shown(agent: &Agent) -> String {
-    agent.session.items.iter().map(|i| match i {
-        Item::User(t) => format!("USER  {t}\n"),
-        Item::Text(t) => format!("MODEL {t}\n"),
-        Item::Thinking(t) => format!("THINK {} characters\n", t.chars().count()),
-        Item::Note(t) => format!("APP   {t}\n"),
-        Item::Tool(t) => format!("TOOL  {} -> {}\n", t.summary(), match &t.result { Some(Ok(g)) => format!("ok, {} bytes", g.len()), Some(Err(e)) => format!("refused: {e}"), None => "…".into() }),
-    }).collect()
+    agent
+        .session
+        .items
+        .iter()
+        .map(|i| match i {
+            Item::User(t) => format!("USER  {t}\n"),
+            Item::Text(t) => format!("MODEL {t}\n"),
+            Item::Thinking(t) => format!("THINK {} characters\n", t.chars().count()),
+            Item::Note(t) => format!("APP   {t}\n"),
+            Item::Tool(t) => format!(
+                "TOOL  {} -> {}\n",
+                t.summary(),
+                match &t.result {
+                    Some(Ok(g)) => format!("ok, {} bytes", g.len()),
+                    Some(Err(e)) => format!("refused: {e}"),
+                    None => "…".into(),
+                }
+            ),
+        })
+        .collect()
 }
 
 #[test]
 fn live_the_settings_of_opencode_are_read() {
     let (endpoint, _) = opencode();
-    assert!(endpoint.configured() && !endpoint.model.is_empty(), "{endpoint:?}");
+    assert!(
+        endpoint.configured() && !endpoint.model.is_empty(),
+        "{endpoint:?}"
+    );
 }
 
 /// The endpoint lists its models, and the test of the connection finds a model that calls tools.
@@ -80,14 +120,23 @@ fn live_the_endpoint_lists_its_models_and_passes_the_test() {
     wait(&mut app, |a| a.models != Models::Asking);
     match &app.agent().models {
         Models::Listed(models) => {
-            eprintln!("live: {} models, {} of them with a context size; the first: {:?}", models.len(), models.iter().filter(|m| m.context.is_some()).count(), models.first());
+            eprintln!(
+                "live: {} models, {} of them with a context size; the first: {:?}",
+                models.len(),
+                models.iter().filter(|m| m.context.is_some()).count(),
+                models.first()
+            );
             assert!(!models.is_empty());
         }
         other => panic!("no list of models: {other:?}"),
     }
     app.agent_mut().test(endpoint, None, || {});
     wait(&mut app, |a| a.tested != Tested::Asking);
-    assert!(matches!(app.agent().tested, Tested::Works(_)), "{:?}", app.agent().tested);
+    assert!(
+        matches!(app.agent().tested, Tested::Works(_)),
+        "{:?}",
+        app.agent().tested
+    );
     app.agent_mut().check(|| {});
     wait(&mut app, |a| a.reach != Reach::Checking);
     assert_eq!(app.agent().reach, Reach::Reachable);
@@ -103,9 +152,29 @@ fn live_a_question_is_answered_from_the_vault() {
     let agent = app.agent();
     eprintln!("{}usage: {:?}", shown(agent), agent.session.usage);
     assert_eq!(agent.session.state, State::Idle, "{}", shown(agent));
-    assert!(agent.session.items.iter().any(|i| matches!(i, Item::Tool(t) if t.result.as_ref().is_some_and(Result::is_ok))), "no tool was used:\n{}", shown(agent));
-    assert!(agent.session.items.iter().any(|i| matches!(i, Item::Text(t) if t.contains("zebra-47"))), "the code word is not in the answer:\n{}", shown(agent));
-    assert!(agent.session.usage.input.is_some(), "the endpoint told no usage: {:?}", agent.session.usage);
+    assert!(
+        agent
+            .session
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Tool(t) if t.result.as_ref().is_some_and(Result::is_ok))),
+        "no tool was used:\n{}",
+        shown(agent)
+    );
+    assert!(
+        agent
+            .session
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text(t) if t.contains("zebra-47"))),
+        "the code word is not in the answer:\n{}",
+        shown(agent)
+    );
+    assert!(
+        agent.session.usage.input.is_some(),
+        "the endpoint told no usage: {:?}",
+        agent.session.usage
+    );
 }
 
 /// An answer is stopped while it is written: at once, and what was written stays.
@@ -113,36 +182,71 @@ fn live_a_question_is_answered_from_the_vault() {
 fn live_an_answer_is_stopped_while_it_is_written() {
     let mut app = live("stop", Effort::Default);
     assert!(app.send("Write the numbers from 1 to 400, one on each line, without using any tool."));
-    wait(&mut app, |a| !a.running() || a.session.items.iter().any(|i| matches!(i, Item::Text(t) if t.len() > 40)));
-    assert!(app.agent().running(), "the answer was whole before it could be stopped:\n{}", shown(app.agent()));
+    wait(&mut app, |a| {
+        !a.running()
+            || a.session
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Text(t) if t.len() > 40))
+    });
+    assert!(
+        app.agent().running(),
+        "the answer was whole before it could be stopped:\n{}",
+        shown(app.agent())
+    );
     let before = Instant::now();
     app.agent_mut().stop();
     assert!(!app.agent().running() && app.agent().session.state == State::Stopped);
     let written = shown(app.agent()).len();
-    eprintln!("live: stopped in {:?}, with {written} characters shown", before.elapsed());
+    eprintln!(
+        "live: stopped in {:?}, with {written} characters shown",
+        before.elapsed()
+    );
     std::thread::sleep(Duration::from_millis(500));
     app.frame(Instant::now());
-    assert_eq!(shown(app.agent()).len(), written, "nothing arrives after the stop");
+    assert_eq!(
+        shown(app.agent()).len(),
+        written,
+        "nothing arrives after the stop"
+    );
     // and the session goes on
     assert!(app.send("Thank you. Answer with the single word: done"));
     wait(&mut app, |a| !a.running());
-    assert_eq!(app.agent().session.state, State::Idle, "{}", shown(app.agent()));
+    assert_eq!(
+        app.agent().session.state,
+        State::Idle,
+        "{}",
+        shown(app.agent())
+    );
 }
 
 /// An edit the model asks for is put to the user first, and made once it is allowed.
 #[test]
 fn live_an_edit_is_asked_for_and_made() {
     let mut app = live("edit", Effort::Default);
-    assert!(app.send("In the note Notes/Status.md, replace the word \"draft\" with \"final\". Use the edit tool."));
+    assert!(app.send(
+        "In the note Notes/Status.md, replace the word \"draft\" with \"final\". Use the edit tool."
+    ));
     wait(&mut app, |a| !a.running() || a.session.asking.is_some());
-    let asking = app.agent().session.asking.clone().unwrap_or_else(|| panic!("the model asked for no edit:\n{}", shown(app.agent())));
+    let asking = app
+        .agent()
+        .session
+        .asking
+        .clone()
+        .unwrap_or_else(|| panic!("the model asked for no edit:\n{}", shown(app.agent())));
     eprintln!("live: asked: {} / {}", asking.what, asking.detail.trim());
     assert_eq!(asking.kinds, [Change::Edit]);
     let mut fx = vec![];
-    with_agent(&mut app.core, |agent, core| agent.decide(core, Answer::Allow, &mut (), &mut fx));
+    with_agent(&mut app.core, |agent, core| {
+        agent.decide(core, Answer::Allow, &mut (), &mut fx)
+    });
     wait(&mut app, |a| !a.running());
     let text = std::fs::read_to_string(app.root.join("V").join("Notes").join("Status.md")).unwrap();
-    assert!(text.contains("final") && !text.contains("draft"), "{text}\n{}", shown(app.agent()));
+    assert!(
+        text.contains("final") && !text.contains("draft"),
+        "{text}\n{}",
+        shown(app.agent())
+    );
 }
 
 /// The reasoning effort of the settings reaches the endpoint in the form its kind has. Which
@@ -174,7 +278,16 @@ fn live_the_reasoning_effort_is_taken() {
 fn live_a_conversation_is_summarised() {
     let (endpoint, key) = opencode();
     let transcript = "## You\n\nWhere is the code word of the project?\n\n## Agent\n\n> [!example]- search code word\n> Notes/Secret.md:3: The code word of the project is zebra-47.\n\nIt is in [[Secret]]: zebra-47.\n\n## You\n\nGood. From now on answer me in one sentence.\n\n";
-    let summary = futures::executor::block_on(crate::provider::summarise(&endpoint, &key, crate::http::Ureq::new(), transcript)).unwrap_or_else(|f| panic!("no summary: {}", f.why));
+    let summary = futures::executor::block_on(crate::provider::summarise(
+        &endpoint,
+        &key,
+        crate::http::Ureq::new(),
+        transcript,
+    ))
+    .unwrap_or_else(|f| panic!("no summary: {}", f.why));
     eprintln!("live: summary:\n{summary}");
-    assert!(summary.contains("zebra-47") && summary.contains("Secret"), "the summary lost what was found: {summary}");
+    assert!(
+        summary.contains("zebra-47") && summary.contains("Secret"),
+        "the summary lost what was found: {summary}"
+    );
 }

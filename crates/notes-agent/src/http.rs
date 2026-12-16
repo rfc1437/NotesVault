@@ -10,7 +10,10 @@
 //! which ends a read that waits for the server at once: the request thread ends, and the
 //! server sees the connection go and stops generating.
 use futures::channel::{mpsc, oneshot};
-use rig_core::http_client::{Bytes, Error, HttpClientExt, LazyBody, MultipartForm, Request, Response, Result, StreamingResponse};
+use rig_core::http_client::{
+    Bytes, Error, HttpClientExt, LazyBody, MultipartForm, Request, Response, Result,
+    StreamingResponse,
+};
 use std::io::Read;
 use std::time::Duration;
 
@@ -33,8 +36,13 @@ pub(crate) struct Ureq {
 impl Ureq {
     pub(crate) fn new() -> Ureq {
         // (a status that is no success is an answer to read, not an error to lose the body of)
-        let config = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(CONNECT)).build();
-        Ureq { agent: ureq::Agent::new_with_config(config) }
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(CONNECT))
+            .build();
+        Ureq {
+            agent: ureq::Agent::new_with_config(config),
+        }
     }
 
     /// Close every connection of this turn, also one a thread reads from just now: its
@@ -52,7 +60,11 @@ type Tried<T> = std::result::Result<T, Box<Error>>;
 /// same request is sent again, or one that will not.
 fn failed(e: ureq::Error) -> Box<Error> {
     Box::new(match e {
-        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::BodyStalled => Error::transient(e),
+        ureq::Error::Io(_)
+        | ureq::Error::Timeout(_)
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::BodyStalled => Error::transient(e),
         e => Error::permanent(e),
     })
 }
@@ -61,18 +73,33 @@ fn failed(e: ureq::Error) -> Box<Error> {
 /// error it tells of, with its status, headers and text.
 fn open(agent: &ureq::Agent, req: Request<Bytes>) -> Tried<Response<ureq::Body>> {
     let (parts, body) = req.into_parts();
-    let response = agent.run(Request::from_parts(parts, body.to_vec())).map_err(failed)?;
+    let response = agent
+        .run(Request::from_parts(parts, body.to_vec()))
+        .map_err(failed)?;
     if response.status().is_success() {
         return Ok(response);
     }
     let (parts, body) = response.into_parts();
-    let text = body.into_with_config().limit(MAX_BODY).read_to_vec().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    Err(Box::new(Error::non_success_with_details(parts.status, parts.headers, text)))
+    let text = body
+        .into_with_config()
+        .limit(MAX_BODY)
+        .read_to_vec()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    Err(Box::new(Error::non_success_with_details(
+        parts.status,
+        parts.headers,
+        text,
+    )))
 }
 
 /// A thread for one request.
 fn on_thread(work: impl FnOnce() + Send + 'static) -> Tried<()> {
-    std::thread::Builder::new().name("notes-agent-http".into()).spawn(work).map(|_| ()).map_err(|e| Box::new(Error::transient(e)))
+    std::thread::Builder::new()
+        .name("notes-agent-http".into())
+        .spawn(work)
+        .map(|_| ())
+        .map_err(|e| Box::new(Error::transient(e)))
 }
 
 /// The thread of a request ended without an answer: it cannot have, short of a panic.
@@ -81,14 +108,21 @@ fn gone() -> Error {
 }
 
 impl HttpClientExt for Ureq {
-    fn send(&self, req: Request<Bytes>) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
+    fn send(
+        &self,
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
         let agent = self.agent.clone();
         async move {
             let (tx, rx) = oneshot::channel();
             on_thread(move || {
                 let whole = open(&agent, req).and_then(|response| {
                     let (parts, body) = response.into_parts();
-                    let bytes = body.into_with_config().limit(MAX_BODY).read_to_vec().map_err(failed)?;
+                    let bytes = body
+                        .into_with_config()
+                        .limit(MAX_BODY)
+                        .read_to_vec()
+                        .map_err(failed)?;
                     Ok((parts, Bytes::from(bytes)))
                 });
                 let _ = tx.send(whole);
@@ -101,11 +135,19 @@ impl HttpClientExt for Ureq {
     }
 
     /// rig sends files this way (transcription, images): nothing the agent does.
-    fn send_multipart(&self, _: Request<MultipartForm>) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
-        std::future::ready(Err(Error::permanent("multipart requests are not sent by Notes Vault")))
+    fn send_multipart(
+        &self,
+        _: Request<MultipartForm>,
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
+        std::future::ready(Err(Error::permanent(
+            "multipart requests are not sent by Notes Vault",
+        )))
     }
 
-    fn send_streaming(&self, req: Request<Bytes>) -> impl Future<Output = Result<StreamingResponse>> + Send {
+    fn send_streaming(
+        &self,
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<StreamingResponse>> + Send {
         let agent = self.agent.clone();
         async move {
             let (head, opened) = oneshot::channel();

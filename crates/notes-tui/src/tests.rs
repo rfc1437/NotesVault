@@ -36,7 +36,8 @@ pub struct Dir(pub PathBuf);
 
 impl Dir {
     pub fn new(name: &str) -> Self {
-        let root = notes_core::test_hooks::temp_dir().join(format!("nv-tui-{name}-{}", std::process::id()));
+        let root = notes_core::test_hooks::temp_dir()
+            .join(format!("nv-tui-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("V")).unwrap();
         DATA_DIR.set(Some(root.join("data")));
@@ -71,7 +72,10 @@ pub fn app(name: &str, files: &[(&str, &str)], w: u16, h: u16) -> (Dir, App) {
 /// folder is gone, and a file stands where the snapshots would go.
 pub fn held_edit(name: &str) -> (Dir, App) {
     let (d, mut app) = app(name, &[("Welcome.md", "w"), ("Sub/N.md", "n")], 100, 20);
-    app.run(notes_core::command::Command::Open { rel: "Sub/N.md".into(), new_tab: false });
+    app.run(notes_core::command::Command::Open {
+        rel: "Sub/N.md".into(),
+        new_tab: false,
+    });
     typ(&mut app, "eA typed<Esc>");
     fs::remove_dir_all(d.vault().join("Sub")).unwrap();
     fs::create_dir_all(d.0.join("data")).unwrap();
@@ -108,7 +112,11 @@ pub fn until(app: &mut App, done: impl Fn(&App) -> bool) {
     let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !done(app) {
         app.tick(std::time::Instant::now());
-        assert!(std::time::Instant::now() < give_up, "it did not come to that:\n{}", screen(app));
+        assert!(
+            std::time::Instant::now() < give_up,
+            "it did not come to that:\n{}",
+            screen(app)
+        );
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
@@ -128,7 +136,12 @@ pub fn screen(app: &App) -> String {
 }
 
 pub fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
-    KeyEvent { code, modifiers: mods, kind: KeyEventKind::Press, state: crossterm::event::KeyEventState::NONE }
+    KeyEvent {
+        code,
+        modifiers: mods,
+        kind: KeyEventKind::Press,
+        state: crossterm::event::KeyEventState::NONE,
+    }
 }
 
 /// Type the keys: each character a key, `<…>` a named one (`<Enter>`, `<Tab>`, `<Esc>`,
@@ -161,7 +174,9 @@ pub fn typ(app: &mut App, keys: &str) {
                 "Home" => KeyCode::Home,
                 "End" => KeyCode::End,
                 "BS" => KeyCode::Backspace,
-                n if n.len() > 1 && n.starts_with('F') => KeyCode::F(n[1..].parse().expect("an F key")),
+                n if n.len() > 1 && n.starts_with('F') => {
+                    KeyCode::F(n[1..].parse().expect("an F key"))
+                }
                 n if n.chars().count() == 1 => KeyCode::Char(n.chars().next().unwrap()),
                 n => panic!("no key {n}"),
             };
@@ -169,7 +184,11 @@ pub fn typ(app: &mut App, keys: &str) {
         } else {
             rest = &rest[c.len_utf8()..];
             // (as a terminal reports a capital: with Shift)
-            let mods = if c.is_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE };
+            let mods = if c.is_uppercase() {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            };
             app.key(key(KeyCode::Char(c), mods));
         }
     }
@@ -185,7 +204,9 @@ pub fn buffer(app: &App) -> ratatui::buffer::Buffer {
 /// Where `text` stands on the screen `b` (column, row) first.
 pub fn find(b: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
     for y in 0..b.area.height {
-        let cells: Vec<(u16, String)> = (0..b.area.width).map(|x| (x, b[(x, y)].symbol().to_string())).collect();
+        let cells: Vec<(u16, String)> = (0..b.area.width)
+            .map(|x| (x, b[(x, y)].symbol().to_string()))
+            .collect();
         let row: String = cells.iter().map(|(_, s)| s.as_str()).collect();
         if let Some(i) = row.find(text) {
             // (a cell may hold more than one byte: count cells up to the byte found)
@@ -208,9 +229,25 @@ pub fn quit_text(app: &App) -> String {
     let s = screen(app);
     let rows: Vec<Vec<char>> = s.lines().map(|l| l.chars().collect()).collect();
     let title = notes_core::i18n::tr("Not quit: not all could be saved");
-    let top = s.lines().position(|l| l.contains('┌') && l.contains('┐') && l.contains(&title[..12]));
-    let Some(y) = top else { return s.lines().map(str::trim).collect::<Vec<_>>().join(" ") };
-    let (a, b) = (rows[y].iter().position(|c| *c == '┌').unwrap(), rows[y].iter().rposition(|c| *c == '┐').unwrap());
+    let top = s
+        .lines()
+        .position(|l| l.contains('┌') && l.contains('┐') && l.contains(&title[..12]));
+    let Some(y) = top else {
+        return s.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+    };
+    let (a, b) = (
+        rows[y].iter().position(|c| *c == '┌').unwrap(),
+        rows[y].iter().rposition(|c| *c == '┐').unwrap(),
+    );
     let inside = rows[y + 1..].iter().take_while(|r| r.get(a) == Some(&'│'));
-    inside.map(|r| r[a + 1..b.min(r.len())].iter().collect::<String>().trim().to_string()).collect::<Vec<_>>().join(" ")
+    inside
+        .map(|r| {
+            r[a + 1..b.min(r.len())]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }

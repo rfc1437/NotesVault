@@ -39,7 +39,17 @@ pub enum Change {
 
 impl Change {
     /// All of them, in the order the settings list them.
-    pub const ALL: [Change; 9] = [Change::Edit, Change::EditScript, Change::PythonNotes, Change::PythonFiles, Change::PythonScripts, Change::PythonMove, Change::PythonDelete, Change::Git, Change::GitRemote];
+    pub const ALL: [Change; 9] = [
+        Change::Edit,
+        Change::EditScript,
+        Change::PythonNotes,
+        Change::PythonFiles,
+        Change::PythonScripts,
+        Change::PythonMove,
+        Change::PythonDelete,
+        Change::Git,
+        Change::GitRemote,
+    ];
 
     /// Whether it can be allowed for good in a vault (`Answer::AllowAlways`). Not what
     /// talks to the remote: a push shows the user's commits to others and cannot be taken
@@ -59,7 +69,10 @@ impl Change {
     ];
 
     pub(crate) fn of(kind: notes_script::Ask) -> Change {
-        Self::PYTHON.iter().find(|(k, _)| *k == kind).map_or(Change::PythonDelete, |(_, c)| *c)
+        Self::PYTHON
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map_or(Change::PythonDelete, |(_, c)| *c)
     }
 
     /// What it is, as the user is asked for it and as the settings name it.
@@ -151,7 +164,10 @@ impl Allowed {
     /// reads the file. A file that cannot be read allows nothing: the user is asked.
     pub(crate) fn follow(&mut self, vault: Option<&Path>) {
         if self.vault.as_deref() != vault {
-            *self = Allowed { vault: vault.map(Path::to_path_buf), ..Allowed::default() };
+            *self = Allowed {
+                vault: vault.map(Path::to_path_buf),
+                ..Allowed::default()
+            };
         } else if self.vault.is_none() {
             return;
         }
@@ -161,7 +177,10 @@ impl Allowed {
         if self.always_read && now == self.seen {
             return;
         }
-        self.always = vault.zip(now.as_deref()).and_then(|(v, bytes)| parsed(bytes).ok()?.remove(&key(v))).unwrap_or_default();
+        self.always = vault
+            .zip(now.as_deref())
+            .and_then(|(v, bytes)| parsed(bytes).ok()?.remove(&key(v)))
+            .unwrap_or_default();
         // (a kind that is never allowed for good allows nothing, whatever the file says:
         // it is not written by the app, and one written by hand is not gone by)
         self.always.retain(Change::lasting);
@@ -194,7 +213,9 @@ impl Allowed {
             self.allow_session(kind);
             return Ok(());
         }
-        let Some(vault) = &self.vault else { return Ok(()) };
+        let Some(vault) = &self.vault else {
+            return Ok(());
+        };
         match update(&key(vault), kind, on) {
             Ok((now, written)) => {
                 #[cfg(test)]
@@ -224,7 +245,9 @@ fn key(vault: &Path) -> String {
 }
 
 fn path() -> std::io::Result<PathBuf> {
-    Ok(notes_core::settings::data_dir().ok_or_else(|| std::io::Error::other("the app has no data folder"))?.join(FILE))
+    Ok(notes_core::settings::data_dir()
+        .ok_or_else(|| std::io::Error::other("the app has no data folder"))?
+        .join(FILE))
 }
 
 /// What the file holds, by vault; nothing where there is no file. An error for a file that
@@ -239,7 +262,11 @@ fn stored() -> std::io::Result<BTreeMap<String, Vec<Change>>> {
 }
 
 fn parsed(bytes: &[u8]) -> std::io::Result<BTreeMap<String, Vec<Change>>> {
-    serde_json::from_slice(bytes).map_err(|e| std::io::Error::other(format!("{FILE} could not be read ({e}); it is left as it is")))
+    serde_json::from_slice(bytes).map_err(|e| {
+        std::io::Error::other(format!(
+            "{FILE} could not be read ({e}); it is left as it is"
+        ))
+    })
 }
 
 /// Read the file, allow `kind` for the vault named `key` or take that back, and write it:
@@ -280,7 +307,8 @@ mod tests {
     /// outside the vault, and can be taken back.
     #[test]
     fn what_is_allowed_is_kept_by_kind_session_and_vault() {
-        let dir = notes_core::test_hooks::temp_dir().join(format!("nv-agent-allow-{}", std::process::id()));
+        let dir = notes_core::test_hooks::temp_dir()
+            .join(format!("nv-agent-allow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         DATA_DIR.set(Some(dir.clone()));
         let (a, b) = (dir.join("A"), dir.join("B"));
@@ -290,7 +318,11 @@ mod tests {
         assert!(Change::ALL.iter().all(|k| !allowed.has(*k)));
         allowed.allow_session(Change::Edit);
         allowed.set_always(Change::PythonNotes, true).unwrap();
-        assert!(allowed.has(Change::Edit) && allowed.has(Change::PythonNotes) && !allowed.has(Change::PythonDelete));
+        assert!(
+            allowed.has(Change::Edit)
+                && allowed.has(Change::PythonNotes)
+                && !allowed.has(Change::PythonDelete)
+        );
         allowed.new_session();
         assert!(!allowed.has(Change::Edit) && allowed.has(Change::PythonNotes));
 
@@ -302,15 +334,28 @@ mod tests {
         later.follow(Some(&a));
         assert_eq!(later.always(), [Change::PythonNotes]);
         assert!(!later.has(Change::PythonDelete));
-        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap().matches("python_notes").count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE))
+                .unwrap()
+                .matches("python_notes")
+                .count(),
+            1
+        );
 
         // what talks to the remote is never allowed for good: for the session, and
         // nothing of it is written
         let file = std::fs::read_to_string(dir.join(FILE)).unwrap();
         later.set_always(Change::GitRemote, true).unwrap();
         later.set_always(Change::Git, true).unwrap();
-        assert!(later.has(Change::GitRemote) && later.always() == [Change::PythonNotes, Change::Git]);
-        assert!(!std::fs::read_to_string(dir.join(FILE)).unwrap().contains("git_remote") && file != std::fs::read_to_string(dir.join(FILE)).unwrap());
+        assert!(
+            later.has(Change::GitRemote) && later.always() == [Change::PythonNotes, Change::Git]
+        );
+        assert!(
+            !std::fs::read_to_string(dir.join(FILE))
+                .unwrap()
+                .contains("git_remote")
+                && file != std::fs::read_to_string(dir.join(FILE)).unwrap()
+        );
         later.new_session();
         assert!(!later.has(Change::GitRemote) && later.has(Change::Git));
         later.set_always(Change::Git, false).unwrap();
@@ -323,7 +368,11 @@ mod tests {
         read.follow(Some(&a));
         assert!(read.always() == [Change::PythonNotes] && !read.has(Change::GitRemote));
         read.set_always(Change::Edit, true).unwrap();
-        assert!(!std::fs::read_to_string(dir.join(FILE)).unwrap().contains("git_remote"));
+        assert!(
+            !std::fs::read_to_string(dir.join(FILE))
+                .unwrap()
+                .contains("git_remote")
+        );
         read.set_always(Change::Edit, false).unwrap();
         later.follow(Some(&a));
 
@@ -331,7 +380,12 @@ mod tests {
         later.set_always(Change::PythonNotes, false).unwrap();
         let mut last = Allowed::default();
         last.follow(Some(&a));
-        assert!(last.always().is_empty() && !std::fs::read_to_string(dir.join(FILE)).unwrap().contains("python"));
+        assert!(
+            last.always().is_empty()
+                && !std::fs::read_to_string(dir.join(FILE))
+                    .unwrap()
+                    .contains("python")
+        );
         DATA_DIR.set(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -341,7 +395,8 @@ mod tests {
 
     impl Data {
         fn new(name: &str) -> Data {
-            let dir = notes_core::test_hooks::temp_dir().join(format!("nv-agent-allow-{name}-{}", std::process::id()));
+            let dir = notes_core::test_hooks::temp_dir()
+                .join(format!("nv-agent-allow-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             DATA_DIR.set(Some(dir.clone()));
@@ -381,25 +436,42 @@ mod tests {
         // taken back in one, and something else allowed in the other, which did not look since
         gui.set_always(Change::Edit, false).unwrap();
         tui.set_always(Change::PythonNotes, true).unwrap();
-        assert_eq!(tui.always(), [Change::PythonNotes], "what was taken back is not written again");
+        assert_eq!(
+            tui.always(),
+            [Change::PythonNotes],
+            "what was taken back is not written again"
+        );
         assert!(!data.file().contains("\"edit\""), "{}", data.file());
         gui.follow(Some(&a));
         assert_eq!(gui.always(), [Change::PythonNotes]);
-        assert_eq!(following(&a).always(), [Change::PythonNotes], "as another run finds it");
+        assert_eq!(
+            following(&a).always(),
+            [Change::PythonNotes],
+            "as another run finds it"
+        );
 
         // taken back while the other still holds it: not allowed there once it looks, which
         // it does before it does anything on the strength of it (`Agent::take_in`)
         gui.set_always(Change::PythonNotes, false).unwrap();
         assert!(tui.has(Change::PythonNotes));
         tui.follow(Some(&a));
-        assert!(!tui.has(Change::PythonNotes) && !data.0.join(FILE).metadata().is_ok_and(|m| m.len() > 4));
+        assert!(
+            !tui.has(Change::PythonNotes)
+                && !data.0.join(FILE).metadata().is_ok_and(|m| m.len() > 4)
+        );
 
         // each in a vault of its own: both stay
         tui.follow(Some(&b));
         gui.set_always(Change::Edit, true).unwrap();
         tui.set_always(Change::PythonMove, true).unwrap();
         gui.set_always(Change::EditScript, true).unwrap();
-        assert_eq!((following(&a).always(), following(&b).always()), ([Change::Edit, Change::EditScript].as_slice(), [Change::PythonMove].as_slice()));
+        assert_eq!(
+            (following(&a).always(), following(&b).always()),
+            (
+                [Change::Edit, Change::EditScript].as_slice(),
+                [Change::PythonMove].as_slice()
+            )
+        );
     }
 
     /// What one app takes back at the very moment another has written the file, and not yet
@@ -420,8 +492,16 @@ mod tests {
         })));
         gui.set_always(Change::Edit, true).unwrap();
         gui.follow(Some(&a));
-        assert_eq!(gui.always(), [Change::Edit, Change::PythonFiles], "{}", data.file());
-        assert!(!gui.has(Change::PythonNotes), "what was taken back allows nothing");
+        assert_eq!(
+            gui.always(),
+            [Change::Edit, Change::PythonFiles],
+            "{}",
+            data.file()
+        );
+        assert!(
+            !gui.has(Change::PythonNotes),
+            "what was taken back allows nothing"
+        );
     }
 
     /// What an earlier version kept for a vault whose path is text is found, whatever
@@ -433,20 +513,40 @@ mod tests {
         let vault = data.0.join("My\tvault\n%1 ünï");
         let text = vault.to_str().unwrap();
         assert_eq!(key(&vault), text);
-        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
         let dir = data.0.join("agent-sessions").join(format!("{hash:016x}"));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("20260101-000000-1.json"), r#"{"id":"20260101-000000-1","title":"Old","updated":1}"#).unwrap();
-        std::fs::write(data.0.join(FILE), serde_json::json!({text: ["edit"]}).to_string()).unwrap();
+        std::fs::write(
+            dir.join("20260101-000000-1.json"),
+            r#"{"id":"20260101-000000-1","title":"Old","updated":1}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.0.join(FILE),
+            serde_json::json!({text: ["edit"]}).to_string(),
+        )
+        .unwrap();
 
         let mut allowed = following(&vault);
         assert_eq!(allowed.always(), [Change::Edit]);
-        assert_eq!(store::list(&vault).iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Old"]);
+        assert_eq!(
+            store::list(&vault)
+                .iter()
+                .map(|s| s.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Old"]
+        );
         assert!(store::load(&vault, "20260101-000000-1").is_some());
         // and it stays under that name when it is changed
         allowed.set_always(Change::PythonMove, true).unwrap();
         let now: BTreeMap<String, Vec<Change>> = serde_json::from_str(&data.file()).unwrap();
-        assert_eq!(now.get(text).map(Vec::as_slice), Some([Change::Edit, Change::PythonMove].as_slice()), "{now:?}");
+        assert_eq!(
+            now.get(text).map(Vec::as_slice),
+            Some([Change::Edit, Change::PythonMove].as_slice()),
+            "{now:?}"
+        );
     }
 
     /// On a file system that gives no locks nothing is written: two apps that read the file
@@ -467,10 +567,17 @@ mod tests {
         notes_core::test_hooks::NO_LOCKS.set(false);
         for failed in [granted, taken_back] {
             let why = failed.unwrap_err();
-            assert!(why.kind() == std::io::ErrorKind::Unsupported && why.to_string().contains("no locks"), "{why}");
+            assert!(
+                why.kind() == std::io::ErrorKind::Unsupported
+                    && why.to_string().contains("no locks"),
+                "{why}"
+            );
         }
         assert_eq!(data.file(), before, "not a byte of it is written");
-        assert!(allowed.has(Change::PythonNotes) && !allowed.has(Change::Edit), "it holds here all the same");
+        assert!(
+            allowed.has(Change::PythonNotes) && !allowed.has(Change::Edit),
+            "it holds here all the same"
+        );
         assert_eq!(following(&a).always(), [Change::Edit], "and nowhere else");
         // with locks again it is written as ever
         allowed.set_always(Change::PythonNotes, true).unwrap();
@@ -489,10 +596,16 @@ mod tests {
         std::fs::write(data.0.join(FILE), "{ damaged").unwrap();
         allowed.follow(Some(&a));
         assert!(!allowed.has(Change::Edit), "the user is asked");
-        let why = allowed.set_always(Change::PythonNotes, true).unwrap_err().to_string();
+        let why = allowed
+            .set_always(Change::PythonNotes, true)
+            .unwrap_err()
+            .to_string();
         assert!(why.contains(FILE), "{why}");
         assert_eq!(data.file(), "{ damaged");
-        assert!(allowed.has(Change::PythonNotes), "it holds here all the same");
+        assert!(
+            allowed.has(Change::PythonNotes),
+            "it holds here all the same"
+        );
     }
 
     /// Two folders whose names differ in bytes that are no text only are two vaults: neither
@@ -507,38 +620,102 @@ mod tests {
         let data = Data::new("native");
         let native = |name: &[u8]| data.0.join(std::ffi::OsStr::from_bytes(name));
         // (two that read the same, the folder that is really called so, and an ordinary one)
-        let (a, b, literal, plain) = (native(b"v\xff"), native(b"v\xfe"), data.0.join("v\u{FFFD}"), data.0.join("plain"));
+        let (a, b, literal, plain) = (
+            native(b"v\xff"),
+            native(b"v\xfe"),
+            data.0.join("v\u{FFFD}"),
+            data.0.join("plain"),
+        );
         assert_eq!(a.to_string_lossy(), b.to_string_lossy());
         assert_eq!(a.to_string_lossy(), literal.to_string_lossy());
 
         // what an earlier version kept: by the text of the path
         let old_dir = |vault: &Path| {
-            let hash = vault.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+            let hash = vault
+                .to_string_lossy()
+                .bytes()
+                .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+                });
             data.0.join("agent-sessions").join(format!("{hash:016x}"))
         };
         for vault in [&a, &plain] {
             std::fs::create_dir_all(old_dir(vault)).unwrap();
-            std::fs::write(old_dir(vault).join("20260101-000000-1.json"), r#"{"id":"20260101-000000-1","title":"Old","updated":1}"#).unwrap();
+            std::fs::write(
+                old_dir(vault).join("20260101-000000-1.json"),
+                r#"{"id":"20260101-000000-1","title":"Old","updated":1}"#,
+            )
+            .unwrap();
         }
         let old = serde_json::json!({a.to_string_lossy(): ["edit"], plain.to_string_lossy(): ["python_notes"]});
         std::fs::write(data.0.join(FILE), old.to_string()).unwrap();
 
         // the ordinary vault has its own; none of the three has what could be another's
         assert_eq!(following(&plain).always(), [Change::PythonNotes]);
-        assert_eq!(store::list(&plain).iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Old"]);
+        assert_eq!(
+            store::list(&plain)
+                .iter()
+                .map(|s| s.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Old"]
+        );
         for vault in [&a, &b, &literal] {
             assert!(following(vault).always().is_empty(), "asked anew");
-            assert!(store::list(vault).is_empty() && store::load(vault, "20260101-000000-1").is_none(), "nothing opens by itself");
+            assert!(
+                store::list(vault).is_empty() && store::load(vault, "20260101-000000-1").is_none(),
+                "nothing opens by itself"
+            );
         }
 
         // each from now on its own, also after the app is started again
         following(&a).set_always(Change::Edit, true).unwrap();
-        following(&literal).set_always(Change::PythonMove, true).unwrap();
-        store::save(&a, &Saved { id: "20260202-000000-1".into(), title: "Of a".into(), ..Saved::default() }).unwrap();
-        store::save(&literal, &Saved { id: "20260202-000000-2".into(), title: "Of the literal one".into(), ..Saved::default() }).unwrap();
-        assert_eq!((following(&a).always(), following(&b).always(), following(&literal).always()), ([Change::Edit].as_slice(), [].as_slice(), [Change::PythonMove].as_slice()));
-        let titles = |vault: &Path| store::list(vault).into_iter().map(|s| s.title).collect::<Vec<_>>();
-        assert_eq!((titles(&a), titles(&b), titles(&literal)), (vec!["Of a".to_string()], vec![], vec!["Of the literal one".to_string()]));
+        following(&literal)
+            .set_always(Change::PythonMove, true)
+            .unwrap();
+        store::save(
+            &a,
+            &Saved {
+                id: "20260202-000000-1".into(),
+                title: "Of a".into(),
+                ..Saved::default()
+            },
+        )
+        .unwrap();
+        store::save(
+            &literal,
+            &Saved {
+                id: "20260202-000000-2".into(),
+                title: "Of the literal one".into(),
+                ..Saved::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                following(&a).always(),
+                following(&b).always(),
+                following(&literal).always()
+            ),
+            (
+                [Change::Edit].as_slice(),
+                [].as_slice(),
+                [Change::PythonMove].as_slice()
+            )
+        );
+        let titles = |vault: &Path| {
+            store::list(vault)
+                .into_iter()
+                .map(|s| s.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (titles(&a), titles(&b), titles(&literal)),
+            (
+                vec!["Of a".to_string()],
+                vec![],
+                vec!["Of the literal one".to_string()]
+            )
+        );
         assert_eq!(following(&plain).always(), [Change::PythonNotes]);
         // the record that was no one's is gone with the first change
         let now: BTreeMap<String, Vec<Change>> = serde_json::from_str(&data.file()).unwrap();

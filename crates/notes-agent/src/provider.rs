@@ -12,10 +12,12 @@ use std::time::Duration;
 
 /// An endpoint that speaks OpenAI's chat completions and is not known to be anyone's in
 /// particular: OpenAI's own, a local server, a gateway. No key is sent where none is set.
-const OPENAI_COMPATIBLE: openai::wire::Dialect = openai::wire::Dialect::gateway("openai-compatible", "", "OPENAI_API_KEY");
+const OPENAI_COMPATIBLE: openai::wire::Dialect =
+    openai::wire::Dialect::gateway("openai-compatible", "", "OPENAI_API_KEY");
 
 /// An endpoint that speaks Anthropic's messages and is not Anthropic's own.
-const ANTHROPIC_COMPATIBLE: anthropic::Dialect = anthropic::compatible("anthropic-compatible", "", "ANTHROPIC_API_KEY", None);
+const ANTHROPIC_COMPATIBLE: anthropic::Dialect =
+    anthropic::compatible("anthropic-compatible", "", "ANTHROPIC_API_KEY", None);
 
 /// A model an endpoint offers (`list`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,14 +31,23 @@ pub struct ModelInfo {
 }
 
 fn openai(endpoint: &Endpoint, key: &str, http: Ureq) -> openai::OpenAI {
-    openai::OpenAIConfig::with_key(&OPENAI_COMPATIBLE, key).with_auth(openai::wire::Auth::OptionalBearer).with_base_url(endpoint.base_url.trim()).connect(http)
+    openai::OpenAIConfig::with_key(&OPENAI_COMPATIBLE, key)
+        .with_auth(openai::wire::Auth::OptionalBearer)
+        .with_base_url(endpoint.base_url.trim())
+        .connect(http)
 }
 
 fn anthropic(endpoint: &Endpoint, key: &str, http: Ureq) -> anthropic::Anthropic {
     let url = endpoint.base_url.trim();
     // (Anthropic's own: its limits by model, its tool schemas; any other: what a gateway takes)
-    let dialect = if anthropic_own(url) { &anthropic::ANTHROPIC } else { &ANTHROPIC_COMPATIBLE };
-    anthropic::AnthropicConfig::with_key(dialect, key).with_base_url(url).connect(http)
+    let dialect = if anthropic_own(url) {
+        &anthropic::ANTHROPIC
+    } else {
+        &ANTHROPIC_COMPATIBLE
+    };
+    anthropic::AnthropicConfig::with_key(dialect, key)
+        .with_base_url(url)
+        .connect(http)
 }
 
 /// The model of `endpoint`, asked through `http` with `key`.
@@ -68,7 +79,9 @@ pub(crate) fn with_effort(request: CompletionRequest, endpoint: &Endpoint) -> Co
     match endpoint.kind {
         Kind::OpenAi => request.additional_params(serde_json::json!({"reasoning_effort": word})),
         Kind::Anthropic if anthropic_own(&endpoint.base_url) => request.reasoning(level),
-        Kind::Anthropic => request.additional_params(serde_json::json!({"output_config": {"effort": word}})),
+        Kind::Anthropic => {
+            request.additional_params(serde_json::json!({"output_config": {"effort": word}}))
+        }
     }
 }
 
@@ -79,13 +92,24 @@ fn anthropic_own(base_url: &str) -> bool {
 
 /// The models `endpoint` offers, asked now (`GET <base URL>/models` in the form of its
 /// kind), in the order it gives them.
-pub(crate) async fn list(endpoint: &Endpoint, key: &str, http: Ureq) -> Result<Vec<ModelInfo>, Failure> {
+pub(crate) async fn list(
+    endpoint: &Endpoint,
+    key: &str,
+    http: Ureq,
+) -> Result<Vec<ModelInfo>, Failure> {
     let listed = match endpoint.kind {
         Kind::OpenAi => openai(endpoint, key, http).list_models().await,
         Kind::Anthropic => anthropic(endpoint, key, http).list_models().await,
     };
     let models = listed.map_err(|e| failure(&e))?;
-    Ok(models.into_iter().map(|m| ModelInfo { name: m.name.filter(|n| *n != m.id), context: m.context_length, id: m.id }).collect())
+    Ok(models
+        .into_iter()
+        .map(|m| ModelInfo {
+            name: m.name.filter(|n| *n != m.id),
+            context: m.context_length,
+            id: m.id,
+        })
+        .collect())
 }
 
 /// Why a request did not give what was asked for.
@@ -102,7 +126,10 @@ pub(crate) struct Failure {
 impl Failure {
     /// A failure that is none of the endpoint's.
     pub(crate) fn ours(why: String) -> Failure {
-        Failure { why, unreachable: false }
+        Failure {
+            why,
+            unreachable: false,
+        }
     }
 }
 
@@ -110,7 +137,11 @@ impl Failure {
 const RETRIES: u32 = 4;
 /// How long the first wait before such a request is sent again is, where the endpoint names
 /// none; each later one is twice the one before. (A test waits no time to speak of.)
-const BACKOFF: Duration = if cfg!(test) { Duration::from_millis(1) } else { Duration::from_secs(2) };
+const BACKOFF: Duration = if cfg!(test) {
+    Duration::from_millis(1)
+} else {
+    Duration::from_secs(2)
+};
 /// The longest a single wait is, whatever the endpoint asks for: a turn that stands for
 /// longer is the user's to try again.
 const MAX_WAIT: Duration = Duration::from_secs(120);
@@ -124,7 +155,12 @@ pub(crate) fn retry_wait(e: &ProviderError, tries: u32) -> Option<Duration> {
     if tries >= RETRIES || !matches!(report.http_status, Some(429 | 503 | 529)) {
         return None;
     }
-    Some(report.retry_after(std::time::SystemTime::now()).unwrap_or(BACKOFF * 2u32.pow(tries)).min(MAX_WAIT))
+    Some(
+        report
+            .retry_after(std::time::SystemTime::now())
+            .unwrap_or(BACKOFF * 2u32.pow(tries))
+            .min(MAX_WAIT),
+    )
 }
 
 /// About how many tokens `text` is: three characters to a token, which is on the careful
@@ -147,7 +183,10 @@ pub(crate) fn failure(e: &ProviderError) -> Failure {
         }
         None => e.to_string(),
     };
-    Failure { why, unreachable: matches!(e, ProviderError::Http(_) | ProviderError::Stalled(_)) }
+    Failure {
+        why,
+        unreachable: matches!(e, ProviderError::Http(_) | ProviderError::Stalled(_)),
+    }
 }
 
 /// How much of an answer that says nothing readable is shown.
@@ -159,7 +198,12 @@ const SAID: usize = 400;
 /// is nothing the user is helped by.
 fn said_in(body: &str) -> String {
     let json: Option<serde_json::Value> = serde_json::from_str(body).ok();
-    let message = json.as_ref().and_then(|j| j["error"]["message"].as_str().or_else(|| j["error"].as_str()).or_else(|| j["message"].as_str()));
+    let message = json.as_ref().and_then(|j| {
+        j["error"]["message"]
+            .as_str()
+            .or_else(|| j["error"].as_str())
+            .or_else(|| j["message"].as_str())
+    });
     match message {
         Some(message) if !message.trim().is_empty() => message.trim().to_string(),
         _ if body.chars().count() > SAID => body.chars().take(SAID).chain(['…']).collect(),
@@ -169,11 +213,26 @@ fn said_in(body: &str) -> String {
 
 /// Ask the model of `endpoint` one thing (`crate::Agent::ask_once`): `system` is what it is
 /// told to do, `prompt` what it is given. Its words, trimmed; a failure where it said none.
-pub(crate) async fn once(endpoint: &Endpoint, key: &str, http: Ureq, system: &str, prompt: &str) -> Result<String, Failure> {
+pub(crate) async fn once(
+    endpoint: &Endpoint,
+    key: &str,
+    http: Ureq,
+    system: &str,
+    prompt: &str,
+) -> Result<String, Failure> {
     let request = CompletionRequest::new(prompt.to_string()).preamble(system);
-    let response = model(endpoint, key, http).call(request).await.map_err(|e| failure(&e))?;
+    let response = model(endpoint, key, http)
+        .call(request)
+        .await
+        .map_err(|e| failure(&e))?;
     let said = response.text().trim().to_string();
-    if said.is_empty() { Err(Failure::ours(notes_core::i18n::tr("The model gave no answer.").to_string())) } else { Ok(said) }
+    if said.is_empty() {
+        Err(Failure::ours(
+            notes_core::i18n::tr("The model gave no answer.").to_string(),
+        ))
+    } else {
+        Ok(said)
+    }
 }
 
 /// What the model that summarises a conversation is told.
@@ -181,13 +240,30 @@ const SUMMARISER: &str = "You summarise conversations. You are given, between th
 
 /// Ask the model of `endpoint` for a summary of `transcript`, a conversation as Markdown:
 /// what takes the place of its older turns (`crate::Agent::compact`).
-pub(crate) async fn summarise(endpoint: &Endpoint, key: &str, http: Ureq, transcript: &str) -> Result<String, Failure> {
+pub(crate) async fn summarise(
+    endpoint: &Endpoint,
+    key: &str,
+    http: Ureq,
+    transcript: &str,
+) -> Result<String, Failure> {
     // (framed, and asked for again after it: a model given a conversation alone goes on with it)
-    let asked = format!("<conversation>\n{}\n</conversation>\n\nSummarise the conversation above, as you were told. Do not answer it.", transcript.trim());
+    let asked = format!(
+        "<conversation>\n{}\n</conversation>\n\nSummarise the conversation above, as you were told. Do not answer it.",
+        transcript.trim()
+    );
     let request = CompletionRequest::new(asked).preamble(SUMMARISER);
-    let response = model(endpoint, key, http).call(request).await.map_err(|e| failure(&e))?;
+    let response = model(endpoint, key, http)
+        .call(request)
+        .await
+        .map_err(|e| failure(&e))?;
     let summary = response.text().trim().to_string();
-    if summary.is_empty() { Err(Failure::ours(notes_core::i18n::tr("The model gave no summary.").to_string())) } else { Ok(summary) }
+    if summary.is_empty() {
+        Err(Failure::ours(
+            notes_core::i18n::tr("The model gave no summary.").to_string(),
+        ))
+    } else {
+        Ok(summary)
+    }
 }
 
 /// Ask the model of `endpoint` to call a tool, with the reasoning effort of the endpoint:
@@ -198,9 +274,19 @@ pub(crate) async fn test(endpoint: &Endpoint, key: &str, http: Ureq) -> Result<S
     use rig_core::completion::ToolDefinition;
     use rig_core::message::ToolName;
     let ping = ToolName::new("ping").map_err(|e| Failure::ours(e.to_string()))?;
-    let tool = ToolDefinition::new(ping, "Answers a test of the connection.", serde_json::json!({"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"]}));
-    let request = CompletionRequest::new("This is a test of the connection. Call the tool `ping` with the word \"ok\".").tool(tool);
-    let response = model(endpoint, key, http).call(with_effort(request, endpoint)).await.map_err(|e| failure(&e))?;
+    let tool = ToolDefinition::new(
+        ping,
+        "Answers a test of the connection.",
+        serde_json::json!({"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"]}),
+    );
+    let request = CompletionRequest::new(
+        "This is a test of the connection. Call the tool `ping` with the word \"ok\".",
+    )
+    .tool(tool);
+    let response = model(endpoint, key, http)
+        .call(with_effort(request, endpoint))
+        .await
+        .map_err(|e| failure(&e))?;
     if response.tool_calls().next().is_some() {
         Ok(notes_core::i18n::tr("The endpoint answers, and the model calls tools.").to_string())
     } else {
@@ -217,13 +303,27 @@ mod tests {
     fn an_error_is_told_in_the_endpoints_own_words() {
         let gateway = r#"{"is_gateway_error":false,"status_code":400,"error":{"type":"BadRequestError","code":"400","message":"Unexpected reasoning effort high."},"extra_fields":{"routing_info":{"provider":"p","key":"k"}}}"#;
         assert_eq!(said_in(gateway), "Unexpected reasoning effort high.");
-        assert_eq!(said_in(r#"{"type":"error","error":{"type":"authentication_error","message":" invalid x-api-key "}}"#), "invalid x-api-key");
+        assert_eq!(
+            said_in(
+                r#"{"type":"error","error":{"type":"authentication_error","message":" invalid x-api-key "}}"#
+            ),
+            "invalid x-api-key"
+        );
         assert_eq!(said_in(r#"{"error":"model not found"}"#), "model not found");
         assert_eq!(said_in(r#"{"message":"slow down"}"#), "slow down");
         assert_eq!(said_in(" Bad Gateway \n"), "Bad Gateway");
         assert_eq!(said_in(&"x".repeat(1000)).chars().count(), SAID + 1);
-        let e = ProviderError::from_http_response(rig_core::http_client::StatusCode::BAD_REQUEST, gateway);
-        assert_eq!(failure(&e), Failure { why: "400 Bad Request: Unexpected reasoning effort high.".into(), unreachable: false });
+        let e = ProviderError::from_http_response(
+            rig_core::http_client::StatusCode::BAD_REQUEST,
+            gateway,
+        );
+        assert_eq!(
+            failure(&e),
+            Failure {
+                why: "400 Bad Request: Unexpected reasoning effort high.".into(),
+                unreachable: false
+            }
+        );
     }
 
     #[test]
@@ -235,11 +335,37 @@ mod tests {
     /// times; any other failure is not.
     #[test]
     fn a_busy_endpoint_is_asked_again_after_a_wait() {
-        let busy = |status: u16| ProviderError::from_http_response(rig_core::http_client::StatusCode::from_u16(status).unwrap(), r#"{"error":{"message":"slow down"}}"#);
-        assert_eq!((retry_wait(&busy(429), 0), retry_wait(&busy(429), 1), retry_wait(&busy(503), 3)), (Some(BACKOFF), Some(BACKOFF * 2), Some(BACKOFF * 8)));
-        assert_eq!((retry_wait(&busy(429), RETRIES), retry_wait(&busy(400), 0), retry_wait(&busy(401), 0), retry_wait(&busy(500), 0)), (None, None, None, None));
-        let named = ProviderError::from_http_response(rig_core::http_client::StatusCode::TOO_MANY_REQUESTS, r#"{"error":{"message":"Rate limit reached. Please try again in 1.5s."}}"#);
-        assert_eq!(retry_wait(&named, 0), Some(Duration::from_millis(1500)), "the wait the endpoint names");
+        let busy = |status: u16| {
+            ProviderError::from_http_response(
+                rig_core::http_client::StatusCode::from_u16(status).unwrap(),
+                r#"{"error":{"message":"slow down"}}"#,
+            )
+        };
+        assert_eq!(
+            (
+                retry_wait(&busy(429), 0),
+                retry_wait(&busy(429), 1),
+                retry_wait(&busy(503), 3)
+            ),
+            (Some(BACKOFF), Some(BACKOFF * 2), Some(BACKOFF * 8))
+        );
+        assert_eq!(
+            (
+                retry_wait(&busy(429), RETRIES),
+                retry_wait(&busy(400), 0),
+                retry_wait(&busy(401), 0),
+                retry_wait(&busy(500), 0)
+            ),
+            (None, None, None, None)
+        );
+        let named = ProviderError::from_http_response(
+            rig_core::http_client::StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"message":"Rate limit reached. Please try again in 1.5s."}}"#,
+        );
+        assert_eq!(
+            retry_wait(&named, 0),
+            Some(Duration::from_millis(1500)),
+            "the wait the endpoint names"
+        );
     }
-
 }

@@ -48,11 +48,20 @@ fn copy_webview2_loader() {
     // <target>/<profile>/build/notes-vault/<hash>/out; the executable lands in
     // <target>/<profile>. The `build` folder is found by its name, not by counting levels.
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let Some(build_dir) = out_dir.ancestors().skip(1).find(|p| p.file_name().is_some_and(|n| n == "build")) else {
-        println!("cargo:warning=no build folder above {}; WebView2Loader.dll was not copied", out_dir.display());
+    let Some(build_dir) = out_dir
+        .ancestors()
+        .skip(1)
+        .find(|p| p.file_name().is_some_and(|n| n == "build"))
+    else {
+        println!(
+            "cargo:warning=no build folder above {}; WebView2Loader.dll was not copied",
+            out_dir.display()
+        );
         return;
     };
-    let Some(profile_dir) = build_dir.parent().map(PathBuf::from) else { return };
+    let Some(profile_dir) = build_dir.parent().map(PathBuf::from) else {
+        return;
+    };
 
     let dll = "WebView2Loader.dll";
     let mut candidates = Vec::new();
@@ -66,11 +75,12 @@ fn copy_webview2_loader() {
             if name.starts_with("webview2-com-sys-") {
                 candidates.push(entry.path().join("out").join(arch).join(dll));
             } else if name == "webview2-com-sys"
-                && let Ok(hashes) = fs::read_dir(entry.path()) {
-                    for hash in hashes.flatten() {
-                        candidates.push(hash.path().join("out").join(arch).join(dll));
-                    }
+                && let Ok(hashes) = fs::read_dir(entry.path())
+            {
+                for hash in hashes.flatten() {
+                    candidates.push(hash.path().join("out").join(arch).join(dll));
                 }
+            }
         }
     }
     // Fallback: the crate source in the cargo registry.
@@ -78,17 +88,22 @@ fn copy_webview2_loader() {
         .map(PathBuf::from)
         .or_else(|| env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".cargo")));
     if let Some(home) = cargo_home
-        && let Ok(indexes) = fs::read_dir(home.join("registry").join("src")) {
-            for index in indexes.flatten() {
-                if let Ok(crates) = fs::read_dir(index.path()) {
-                    for krate in crates.flatten() {
-                        if krate.file_name().to_string_lossy().starts_with("webview2-com-sys-") {
-                            candidates.push(krate.path().join(arch).join(dll));
-                        }
+        && let Ok(indexes) = fs::read_dir(home.join("registry").join("src"))
+    {
+        for index in indexes.flatten() {
+            if let Ok(crates) = fs::read_dir(index.path()) {
+                for krate in crates.flatten() {
+                    if krate
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("webview2-com-sys-")
+                    {
+                        candidates.push(krate.path().join(arch).join(dll));
                     }
                 }
             }
         }
+    }
 
     let Some(src) = candidates.into_iter().find(|p| p.is_file()) else {
         println!("cargo:warning={dll} not found; the web viewer needs it next to the executable");
@@ -96,6 +111,10 @@ fn copy_webview2_loader() {
     };
     let dest = profile_dir.join(dll);
     if let Err(e) = fs::copy(&src, &dest) {
-        println!("cargo:warning=could not copy {} to {}: {e}", src.display(), dest.display());
+        println!(
+            "cargo:warning=could not copy {} to {}: {e}",
+            src.display(),
+            dest.display()
+        );
     }
 }

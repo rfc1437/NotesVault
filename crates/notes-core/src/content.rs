@@ -27,7 +27,15 @@ pub struct Limits {
 
 impl Limits {
     /// What they are unless the user sets them.
-    pub const DEFAULT: Limits = Limits { view_text_mb: 4, view_file_mb: 32, view_rows: 50_000, agent_file_mb: 32, agent_rows: 2000, agent_kb: 48, agent_lines: 2000 };
+    pub const DEFAULT: Limits = Limits {
+        view_text_mb: 4,
+        view_file_mb: 32,
+        view_rows: 50_000,
+        agent_file_mb: 32,
+        agent_rows: 2000,
+        agent_kb: 48,
+        agent_lines: 2000,
+    };
 
     pub fn get(&self, l: Limit) -> u32 {
         match l {
@@ -73,7 +81,15 @@ pub enum Limit {
 }
 
 impl Limit {
-    pub const ALL: [Limit; 7] = [Limit::ViewTextMb, Limit::ViewFileMb, Limit::ViewRows, Limit::AgentFileMb, Limit::AgentRows, Limit::AgentKb, Limit::AgentLines];
+    pub const ALL: [Limit; 7] = [
+        Limit::ViewTextMb,
+        Limit::ViewFileMb,
+        Limit::ViewRows,
+        Limit::AgentFileMb,
+        Limit::AgentRows,
+        Limit::AgentKb,
+        Limit::AgentLines,
+    ];
 
     /// Its name in the file of the settings.
     pub fn key(self) -> &'static str {
@@ -94,7 +110,9 @@ impl Limit {
             Limit::ViewTextMb => "Text files: megabytes shown",
             Limit::ViewFileMb => "Workbooks, documents, presentations: megabytes shown",
             Limit::ViewRows => "Sheets: rows shown",
-            Limit::AgentFileMb => "Agent and scripts: megabytes of a workbook, document or presentation read",
+            Limit::AgentFileMb => {
+                "Agent and scripts: megabytes of a workbook, document or presentation read"
+            }
             Limit::AgentRows => "Agent and scripts: rows of a sheet read",
             Limit::AgentKb => "Agent: kilobytes a tool gives at once",
             Limit::AgentLines => "Agent: lines of a file read at once",
@@ -120,7 +138,12 @@ pub fn set_limits(l: Limits) {
 /// What `f` reads for a view, with no limit: the whole file, as the user asked for it.
 pub fn whole<T>(f: impl FnOnce() -> T) -> T {
     let was = limits();
-    set_limits(Limits { view_text_mb: 0, view_file_mb: 0, view_rows: 0, ..was });
+    set_limits(Limits {
+        view_text_mb: 0,
+        view_file_mb: 0,
+        view_rows: 0,
+        ..was
+    });
     let out = f();
     set_limits(was);
     out
@@ -128,7 +151,11 @@ pub fn whole<T>(f: impl FnOnce() -> T) -> T {
 
 /// `n` units of `1 << shift` bytes (or lines, rows: `shift` 0) as a count; 0 is no limit.
 pub fn within(n: u32, shift: u32) -> usize {
-    if n == 0 { usize::MAX } else { (n as usize).checked_shl(shift).unwrap_or(usize::MAX) }
+    if n == 0 {
+        usize::MAX
+    } else {
+        (n as usize).checked_shl(shift).unwrap_or(usize::MAX)
+    }
 }
 
 /// Whether the workbook, document or presentation at `path` is larger than a view shows.
@@ -142,8 +169,10 @@ pub fn too_large(path: &Path) -> bool {
 /// An error says, in the language of the app, why there is nothing to show.
 pub fn read_text(path: &Path, lang: Lang) -> Result<text::Doc, String> {
     let tr = crate::i18n::tr;
-    let (bytes, more) = crate::fs::read_start(path, within(limits().view_text_mb, 20)).map_err(|_| tr("The file could not be read.").to_string())?;
-    text::Doc::open(lang, &bytes, more).ok_or_else(|| tr("This file is no text: it is not shown.").to_string())
+    let (bytes, more) = crate::fs::read_start(path, within(limits().view_text_mb, 20))
+        .map_err(|_| tr("The file could not be read.").to_string())?;
+    text::Doc::open(lang, &bytes, more)
+        .ok_or_else(|| tr("This file is no text: it is not shown.").to_string())
 }
 
 /// The workbook at `path`, ready to be shown: its sheets as tables. An error says, in the
@@ -153,11 +182,16 @@ pub fn read_book(path: &Path) -> Result<sheets::Book, String> {
     let l = limits();
     // ponytail: a workbook is unpacked whole by its reader, whatever is shown of it; the
     // limit keeps what that can cost within bounds
-    let (bytes, more) = crate::fs::read_start(path, within(l.view_file_mb, 20)).map_err(|_| tr("The file could not be read.").to_string())?;
+    let (bytes, more) = crate::fs::read_start(path, within(l.view_file_mb, 20))
+        .map_err(|_| tr("The file could not be read.").to_string())?;
     if more {
-        return Err(tr("This file is too large to be shown here ({} MB at most).").replace("{}", &l.view_file_mb.to_string()));
+        return Err(
+            tr("This file is too large to be shown here ({} MB at most).")
+                .replace("{}", &l.view_file_mb.to_string()),
+        );
     }
-    sheets::open(bytes, within(l.view_rows, 0)).ok_or_else(|| tr("This workbook could not be read.").to_string())
+    sheets::open(bytes, within(l.view_rows, 0))
+        .ok_or_else(|| tr("This workbook could not be read.").to_string())
 }
 
 /// The document of a word processor or the presentation at `path`, ready to be shown: as
@@ -165,11 +199,16 @@ pub fn read_book(path: &Path) -> Result<sheets::Book, String> {
 pub fn read_document(path: &Path) -> Result<docx::Converted, String> {
     let tr = crate::i18n::tr;
     let most = limits().view_file_mb;
-    let (bytes, more) = crate::fs::read_start(path, within(most, 20)).map_err(|_| tr("The file could not be read.").to_string())?;
+    let (bytes, more) = crate::fs::read_start(path, within(most, 20))
+        .map_err(|_| tr("The file could not be read.").to_string())?;
     if more {
-        return Err(tr("This file is too large to be shown here ({} MB at most).").replace("{}", &most.to_string()));
+        return Err(
+            tr("This file is too large to be shown here ({} MB at most).")
+                .replace("{}", &most.to_string()),
+        );
     }
-    document(&path.to_string_lossy(), bytes).ok_or_else(|| tr("This document could not be read.").to_string())
+    document(&path.to_string_lossy(), bytes)
+        .ok_or_else(|| tr("This document could not be read.").to_string())
 }
 
 /// What is known of a file without reading it: how large it is, and when it was last
@@ -183,8 +222,19 @@ pub struct Facts {
 /// The `Facts` of the file at `path`. None: there is no such file.
 pub fn facts(path: &Path) -> Option<Facts> {
     let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    let modified = m.modified().ok().and_then(|t| jiff::Timestamp::try_from(t).ok()).map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string());
-    Some(Facts { size: m.len(), modified })
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|t| jiff::Timestamp::try_from(t).ok())
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        });
+    Some(Facts {
+        size: m.len(),
+        modified,
+    })
 }
 
 /// 1536 -> "1.5 KB"
@@ -255,48 +305,120 @@ mod tests {
         std::fs::write(dir.join("bin.txt"), [0u8, 1, 2, 0, 0, 0]).unwrap();
         std::fs::write(dir.join("long.txt"), vec![b'x'; (4 << 20) + 10]).unwrap();
         let doc = read_text(&dir.join("a.json"), Lang::Json).unwrap();
-        assert_eq!((doc.text(true), doc.truncated), ("{\n  \"a\": 1\n}\n", false));
+        assert_eq!(
+            (doc.text(true), doc.truncated),
+            ("{\n  \"a\": 1\n}\n", false)
+        );
         let long = read_text(&dir.join("long.txt"), Lang::Plain).unwrap();
         assert_eq!((long.raw.len(), long.truncated), (4 << 20, true));
         // all of it where that is asked for, and where the limit is another one or none
         let all = whole(|| read_text(&dir.join("long.txt"), Lang::Plain)).unwrap();
         assert_eq!((all.raw.len(), all.truncated), ((4 << 20) + 10, false));
-        assert_eq!(limits(), Limits::DEFAULT, "the limits are back after the whole file was read");
-        set_limits(Limits { view_text_mb: 1, ..Limits::DEFAULT });
-        assert_eq!(read_text(&dir.join("long.txt"), Lang::Plain).unwrap().raw.len(), 1 << 20);
-        set_limits(Limits { view_text_mb: 0, ..Limits::DEFAULT });
-        assert!(!read_text(&dir.join("long.txt"), Lang::Plain).unwrap().truncated);
+        assert_eq!(
+            limits(),
+            Limits::DEFAULT,
+            "the limits are back after the whole file was read"
+        );
+        set_limits(Limits {
+            view_text_mb: 1,
+            ..Limits::DEFAULT
+        });
+        assert_eq!(
+            read_text(&dir.join("long.txt"), Lang::Plain)
+                .unwrap()
+                .raw
+                .len(),
+            1 << 20
+        );
+        set_limits(Limits {
+            view_text_mb: 0,
+            ..Limits::DEFAULT
+        });
+        assert!(
+            !read_text(&dir.join("long.txt"), Lang::Plain)
+                .unwrap()
+                .truncated
+        );
         set_limits(Limits::DEFAULT);
         assert!(read_text(&dir.join("bin.txt"), Lang::Plain).is_err());
         assert!(read_text(&dir.join("none.txt"), Lang::Plain).is_err());
         assert!(read_text(&dir, Lang::Plain).is_err(), "a folder is no file");
-        std::fs::write(dir.join("b.xlsx"), sheets::fixture::xlsx(&[("One", &[&["a", "b"], &["1", "2"]])])).unwrap();
+        std::fs::write(
+            dir.join("b.xlsx"),
+            sheets::fixture::xlsx(&[("One", &[&["a", "b"], &["1", "2"]])]),
+        )
+        .unwrap();
         std::fs::write(dir.join("bad.xlsx"), "no workbook").unwrap();
-        assert_eq!(read_book(&dir.join("b.xlsx")).unwrap().sheets[0].table.rows, [["a", "b"], ["1", "2"]]);
-        assert!(read_book(&dir.join("bad.xlsx")).is_err() && read_book(&dir.join("none.xlsx")).is_err());
+        assert_eq!(
+            read_book(&dir.join("b.xlsx")).unwrap().sheets[0].table.rows,
+            [["a", "b"], ["1", "2"]]
+        );
+        assert!(
+            read_book(&dir.join("bad.xlsx")).is_err() && read_book(&dir.join("none.xlsx")).is_err()
+        );
         // a sheet is cut at the rows the settings say, for a view and for who reads text
-        set_limits(Limits { view_rows: 1, agent_rows: 0, ..Limits::DEFAULT });
+        set_limits(Limits {
+            view_rows: 1,
+            agent_rows: 0,
+            ..Limits::DEFAULT
+        });
         let cut = read_book(&dir.join("b.xlsx")).unwrap();
-        assert_eq!((cut.sheets[0].table.rows.len(), cut.sheets[0].more_rows), (1, 1));
-        assert_eq!(whole(|| read_book(&dir.join("b.xlsx"))).unwrap().sheets[0].more_rows, 0);
+        assert_eq!(
+            (cut.sheets[0].table.rows.len(), cut.sheets[0].more_rows),
+            (1, 1)
+        );
+        assert_eq!(
+            whole(|| read_book(&dir.join("b.xlsx"))).unwrap().sheets[0].more_rows,
+            0
+        );
         assert!(!too_large(&dir.join("b.xlsx")));
         set_limits(Limits::DEFAULT);
-        assert_eq!(read_markdown(&dir.join("b.xlsx")).as_deref(), Some("## One\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"));
-        assert_eq!((read_markdown(&dir.join("bad.xlsx")), read_markdown(&dir.join("a.json"))), (None, None));
+        assert_eq!(
+            read_markdown(&dir.join("b.xlsx")).as_deref(),
+            Some("## One\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+        );
+        assert_eq!(
+            (
+                read_markdown(&dir.join("bad.xlsx")),
+                read_markdown(&dir.join("a.json"))
+            ),
+            (None, None)
+        );
         assert!(is_converted(Path::new("x/B.XLS")) && !is_converted(Path::new("t.csv")));
         std::fs::write(dir.join("d.docx"), docx::fixture::sample()).unwrap();
         std::fs::write(dir.join("bad.docx"), "no document").unwrap();
         let doc = read_document(&dir.join("d.docx")).unwrap();
         assert!(doc.markdown.starts_with("# Report\n") && doc.pictures.len() == 1);
         assert_eq!(read_markdown(&dir.join("d.docx")), Some(doc.markdown));
-        assert!(read_document(&dir.join("bad.docx")).is_err() && read_markdown(&dir.join("bad.docx")).is_none());
-        assert_eq!((kind_of(Path::new("a/D.DOCX")), is_converted(Path::new("d.docm"))), (Kind::Document, true));
+        assert!(
+            read_document(&dir.join("bad.docx")).is_err()
+                && read_markdown(&dir.join("bad.docx")).is_none()
+        );
+        assert_eq!(
+            (
+                kind_of(Path::new("a/D.DOCX")),
+                is_converted(Path::new("d.docm"))
+            ),
+            (Kind::Document, true)
+        );
         std::fs::write(dir.join("t.pptx"), pptx::fixture::sample()).unwrap();
         let deck = read_document(&dir.join("t.pptx")).unwrap();
         assert!(deck.markdown.starts_with("## 1. Fruit report\n") && deck.pictures.len() == 1);
         assert_eq!(read_markdown(&dir.join("t.pptx")), Some(deck.markdown));
-        assert!(is_document(Path::new("T.PPTX")) && is_document(Path::new("d.docx")) && !is_document(Path::new("b.xlsx")) && is_converted(Path::new("t.pptx")));
-        assert_eq!((text_lang(Path::new("a/b.YML")), text_lang(Path::new("a.png")), text_lang(Path::new("a.md"))), (Some(Lang::Yaml), None, None));
+        assert!(
+            is_document(Path::new("T.PPTX"))
+                && is_document(Path::new("d.docx"))
+                && !is_document(Path::new("b.xlsx"))
+                && is_converted(Path::new("t.pptx"))
+        );
+        assert_eq!(
+            (
+                text_lang(Path::new("a/b.YML")),
+                text_lang(Path::new("a.png")),
+                text_lang(Path::new("a.md"))
+            ),
+            (Some(Lang::Yaml), None, None)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

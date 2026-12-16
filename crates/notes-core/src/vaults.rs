@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 pub fn named(known: &[PathBuf], open: Option<&Path>, name: &str) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = vec![];
     for v in known.iter().map(PathBuf::as_path).chain(open) {
-        if v.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) && !found.iter().any(|f| f == v) {
+        if v.file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+            && !found.iter().any(|f| f == v)
+        {
             found.push(v.to_path_buf());
         }
     }
@@ -35,8 +38,14 @@ pub fn real(dir: &Path) -> Option<PathBuf> {
     // (Windows answers with a `\\?\` path: the plain one where that names the same folder)
     #[cfg(windows)]
     {
-        let plain = real.to_str().and_then(|t| t.strip_prefix(r"\\?\")).filter(|t| t.as_bytes().get(1) == Some(&b':')).map(PathBuf::from);
-        if let Some(plain) = plain.filter(|plain| std::fs::canonicalize(plain).is_ok_and(|again| again == real)) {
+        let plain = real
+            .to_str()
+            .and_then(|t| t.strip_prefix(r"\\?\"))
+            .filter(|t| t.as_bytes().get(1) == Some(&b':'))
+            .map(PathBuf::from);
+        if let Some(plain) =
+            plain.filter(|plain| std::fs::canonicalize(plain).is_ok_and(|again| again == real))
+        {
             return Some(plain);
         }
     }
@@ -54,14 +63,28 @@ pub fn real(dir: &Path) -> Option<PathBuf> {
 /// the spelling it was named by (the path the user chose, also through a link), but not
 /// one with a `..` in it: that names the folder by another one, which need not stay, and
 /// goes by its real path.
-pub fn spelled<'a>(known: impl Iterator<Item = &'a PathBuf> + Clone, dir: &Path, real: &Path) -> PathBuf {
+pub fn spelled<'a>(
+    known: impl Iterator<Item = &'a PathBuf> + Clone,
+    dir: &Path,
+    real: &Path,
+) -> PathBuf {
     if known.clone().any(|k| k == real) {
         return real.to_path_buf();
     }
-    if let Some(k) = known.clone().find(|k| self::real(k).as_deref() == Some(real)) {
+    if let Some(k) = known
+        .clone()
+        .find(|k| self::real(k).as_deref() == Some(real))
+    {
         return k.clone();
     }
-    if dir.components().any(|c| c == std::path::Component::ParentDir) { real.to_path_buf() } else { dir.to_path_buf() }
+    if dir
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        real.to_path_buf()
+    } else {
+        dir.to_path_buf()
+    }
 }
 
 /// The name of what is kept, in the app's data folder, of the vault kept under the path
@@ -98,7 +121,10 @@ pub fn kept_of(key: &Path) -> Option<PathBuf> {
     let dir = crate::settings::data_dir()?.join("recovery");
     let at = dir.join(kept_name(&crate::settings::below_base(key)));
     let former = dir.join(former_name(key));
-    if std::fs::symlink_metadata(&at).is_err() && std::fs::symlink_metadata(&former).is_ok() && std::fs::rename(&former, &at).is_err() {
+    if std::fs::symlink_metadata(&at).is_err()
+        && std::fs::symlink_metadata(&former).is_ok()
+        && std::fs::rename(&former, &at).is_err()
+    {
         return Some(former);
     }
     Some(at)
@@ -129,13 +155,30 @@ pub fn make(parent: &Path, name: &str) -> Option<PathBuf> {
 /// as a wiki link has it: a version that knows no `exact=` follows that, as does this
 /// one for a link without `exact=`.
 pub fn uri_for(root: Option<&Path>, known: &[PathBuf], rel: &Path) -> String {
-    let name = root.and_then(|v| v.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = root
+        .and_then(|v| v.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let vault = match root {
-        Some(v) if named(known, root, &name).len() > 1 || v.file_name().is_some_and(|n| n.to_str().is_none()) => path_text(v),
+        Some(v)
+            if named(known, root, &name).len() > 1
+                || v.file_name().is_some_and(|n| n.to_str().is_none()) =>
+        {
+            path_text(v)
+        }
         _ => name,
     };
-    let file = if rel.extension().is_some_and(|e| e == "md") { rel_str(&rel.with_extension("")) } else { rel_str(rel) };
-    format!("notesvault://open?vault={}&file={}&exact={}", pct_encode(&vault), pct_encode(&file), pct_encode(&rel_text(rel)))
+    let file = if rel.extension().is_some_and(|e| e == "md") {
+        rel_str(&rel.with_extension(""))
+    } else {
+        rel_str(rel)
+    };
+    format!(
+        "notesvault://open?vault={}&file={}&exact={}",
+        pct_encode(&vault),
+        pct_encode(&file),
+        pct_encode(&rel_text(rel))
+    )
 }
 
 /// A `notesvault://open|new|search|daily?vault=…&file=…&path=…&name=…&content=…&query=…`
@@ -149,17 +192,28 @@ pub struct Link {
 impl Link {
     /// The link `uri`; `None` for one of another kind.
     pub fn parse(uri: &str) -> Option<Link> {
-        let rest = uri.strip_prefix("notesvault://").or_else(|| uri.strip_prefix("notesvault:"))?;
+        let rest = uri
+            .strip_prefix("notesvault://")
+            .or_else(|| uri.strip_prefix("notesvault:"))?;
         let (action, query) = rest.split_once('?').unwrap_or((rest, ""));
         let action = action.trim_matches('/').to_lowercase();
-        let params = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_lowercase(), pct_decode(v))).collect();
+        let params = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.to_lowercase(), pct_decode(v)))
+            .collect();
         Some(Link { action, params })
     }
 
     /// The vault the link means, and the file in it it names (`file=`, or what is left of
     /// `path=` inside the vault). `known`: the known vaults, `open`: the open one, `chosen`:
     /// the vault the user picked for a link whose name several vaults have.
-    pub fn vault(&self, known: &[PathBuf], open: Option<&Path>, chosen: Option<PathBuf>) -> (LinkVault, Option<String>) {
+    pub fn vault(
+        &self,
+        known: &[PathBuf],
+        open: Option<&Path>,
+        chosen: Option<PathBuf>,
+    ) -> (LinkVault, Option<String>) {
         let mut file = self.params.get("file").cloned();
         // A link that names a vault means that vault and no other: when it is not known or not
         // there, nothing is done in the open one.
@@ -168,14 +222,25 @@ impl Link {
         let dir = if let Some(path) = self.params.get("path").map(PathBuf::from) {
             // an absolute path picks the vault that contains it (the innermost, where one known
             // vault lies in another), or the folder it is in
-            let inner = all().filter(|v| path.starts_with(v)).max_by_key(|v| v.components().count()).map(Path::to_path_buf);
-            let dir = path.is_absolute().then(|| inner.or_else(|| path.parent().map(Path::to_path_buf))).flatten();
-            file = dir.as_ref().and_then(|d| path.strip_prefix(d).ok()).map(rel_str);
+            let inner = all()
+                .filter(|v| path.starts_with(v))
+                .max_by_key(|v| v.components().count())
+                .map(Path::to_path_buf);
+            let dir = path
+                .is_absolute()
+                .then(|| inner.or_else(|| path.parent().map(Path::to_path_buf)))
+                .flatten();
+            file = dir
+                .as_ref()
+                .and_then(|d| path.strip_prefix(d).ok())
+                .map(rel_str);
             dir
         } else if let Some(name) = self.params.get("vault") {
             // by its whole path (as `uri_for` writes it where names are shared), else by its name
             // (as `path_text` has it; an earlier version wrote the text of the path)
-            let whole = all().find(|v| text_path(name).as_deref() == Some(*v) || v.to_string_lossy() == *name).map(Path::to_path_buf);
+            let whole = all()
+                .find(|v| text_path(name).as_deref() == Some(*v) || v.to_string_lossy() == *name)
+                .map(Path::to_path_buf);
             let mut same = named(known, open, name);
             match (whole.or(chosen), same.len()) {
                 (Some(dir), _) => Some(dir),
@@ -187,7 +252,9 @@ impl Link {
         } else {
             None
         };
-        let Some(named_as) = named_as else { return (LinkVault::Open, file) };
+        let Some(named_as) = named_as else {
+            return (LinkVault::Open, file);
+        };
         match dir.filter(|d| d.is_dir()) {
             Some(dir) => (LinkVault::Dir(dir), file),
             None => (LinkVault::Missing(named_as.clone()), file),
@@ -217,17 +284,29 @@ mod tests {
     /// first time they are asked for.
     #[test]
     fn what_an_earlier_version_kept_takes_the_new_name() {
-        let root = crate::test_hooks::temp_dir().join(format!("nv-core-kept-name-{}", std::process::id()));
+        let root =
+            crate::test_hooks::temp_dir().join(format!("nv-core-kept-name-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         crate::test_hooks::DATA_DIR.set(Some(root.join("data")));
         let key = root.join("Vault");
-        assert_eq!(kept_name(Path::new("a").join("b").as_path()), "d2b371819297f98a");
+        assert_eq!(
+            kept_name(Path::new("a").join("b").as_path()),
+            "d2b371819297f98a"
+        );
         let dir = crate::settings::data_dir().unwrap().join("recovery");
         let former = dir.join(former_name(&key));
         std::fs::create_dir_all(&former).unwrap();
         std::fs::write(former.join("snapshot"), "kept").unwrap();
         let now = kept_of(&key).unwrap();
-        assert_eq!((now.file_name().unwrap().to_str(), std::fs::read_to_string(now.join("snapshot")).ok().as_deref()), (Some(kept_name(&key).as_str()), Some("kept")));
+        assert_eq!(
+            (
+                now.file_name().unwrap().to_str(),
+                std::fs::read_to_string(now.join("snapshot"))
+                    .ok()
+                    .as_deref()
+            ),
+            (Some(kept_name(&key).as_str()), Some("kept"))
+        );
         assert!(!former.exists());
         // (what stands under the new name already is never replaced by the former one)
         std::fs::create_dir_all(&former).unwrap();

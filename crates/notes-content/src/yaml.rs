@@ -6,11 +6,31 @@ use crate::code::{Span, Token};
 /// What a plain value is, if it is one of the kinds with a colour.
 fn plain(value: &str) -> Option<Token> {
     let v = value.trim();
-    if matches!(v, "true" | "false" | "null" | "~" | "True" | "False" | "Null" | "TRUE" | "FALSE" | "NULL" | "yes" | "no" | "on" | "off") {
+    if matches!(
+        v,
+        "true"
+            | "false"
+            | "null"
+            | "~"
+            | "True"
+            | "False"
+            | "Null"
+            | "TRUE"
+            | "FALSE"
+            | "NULL"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+    ) {
         return Some(Token::Keyword);
     }
     let digits = v.strip_prefix(['-', '+']).unwrap_or(v);
-    let number = digits.starts_with(|c: char| c.is_ascii_digit() || c == '.') && digits.chars().any(|c| c.is_ascii_digit()) && digits.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | '_' | 'x' | 'o' | '+' | '-'));
+    let number = digits.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && digits.chars().any(|c| c.is_ascii_digit())
+        && digits
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | '_' | 'x' | 'o' | '+' | '-'));
     (number || matches!(v, ".inf" | "-.inf" | ".nan")).then_some(Token::Number)
 }
 
@@ -22,7 +42,12 @@ fn comment_at(s: &str) -> Option<usize> {
         match (quote, c) {
             (None, b'#') if i == 0 || b[i - 1].is_ascii_whitespace() => return Some(i),
             // (a quote opens a string only where a value can begin)
-            (None, b'"' | b'\'') if i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'[' | b'{' | b',' | b':' | b'-') => quote = Some(c),
+            (None, b'"' | b'\'')
+                if i == 0
+                    || matches!(b[i - 1], b' ' | b'\t' | b'[' | b'{' | b',' | b':' | b'-') =>
+            {
+                quote = Some(c)
+            }
             (Some(q), c) if c == q => quote = None,
             _ => {}
         }
@@ -83,7 +108,11 @@ fn value(s: &str, at: usize, out: &mut Vec<Span>) {
                     }
                     break;
                 }
-                e += if q == b'"' && b[e] == b'\\' && e + 1 < b.len() { 2 } else { 1 };
+                e += if q == b'"' && b[e] == b'\\' && e + 1 < b.len() {
+                    2
+                } else {
+                    1
+                };
             }
             let e = (e + 1).min(b.len());
             out.push((at + i, at + e, Token::String));
@@ -126,7 +155,11 @@ pub fn spans(text: &str) -> Vec<Span> {
         // what is no comment
         let code = match comment_at(body) {
             Some(c) => {
-                out.push((line_start + indent + c, line_start + line.len(), Token::Comment));
+                out.push((
+                    line_start + indent + c,
+                    line_start + line.len(),
+                    Token::Comment,
+                ));
                 &body[..c]
             }
             None => body,
@@ -134,7 +167,10 @@ pub fn spans(text: &str) -> Vec<Span> {
         // the `- ` of items, one inside the other
         let mut at = line_start + indent;
         let mut rest = code;
-        while let Some(r) = rest.strip_prefix("- ").or_else(|| (rest.trim_end() == "-").then_some("")) {
+        while let Some(r) = rest
+            .strip_prefix("- ")
+            .or_else(|| (rest.trim_end() == "-").then_some(""))
+        {
             let r2 = r.trim_start();
             at += rest.len() - r2.len();
             rest = r2;
@@ -153,7 +189,11 @@ pub fn spans(text: &str) -> Vec<Span> {
         };
         // a block scalar: the lines under it, deeper than this one, are its text
         let head = val.0.trim();
-        if head.starts_with(['|', '>']) && head[1..].chars().all(|c| matches!(c, '+' | '-') || c.is_ascii_digit()) {
+        if head.starts_with(['|', '>'])
+            && head[1..]
+                .chars()
+                .all(|c| matches!(c, '+' | '-') || c.is_ascii_digit())
+        {
             block = Some(indent);
             continue;
         }
@@ -169,7 +209,10 @@ mod tests {
     use super::*;
 
     fn told(text: &str) -> Vec<(&str, Token)> {
-        spans(text).into_iter().map(|(a, b, k)| (&text[a..b], k)).collect()
+        spans(text)
+            .into_iter()
+            .map(|(a, b, k)| (&text[a..b], k))
+            .collect()
     }
 
     /// Keys, quoted strings, numbers, the words, comments, anchors and document marks are
@@ -216,16 +259,48 @@ mod tests {
     fn a_block_scalar_is_a_string() {
         use Token::*;
         let text = "text: |\n  line: one\n\n  # no comment\nnext: 1\nfold: >-\n    a\nend: x";
-        assert_eq!(told(text), [("text", Name), ("line: one", String), ("# no comment", String), ("next", Name), ("1", Number), ("fold", Name), ("a", String), ("end", Name)]);
+        assert_eq!(
+            told(text),
+            [
+                ("text", Name),
+                ("line: one", String),
+                ("# no comment", String),
+                ("next", Name),
+                ("1", Number),
+                ("fold", Name),
+                ("a", String),
+                ("end", Name)
+            ]
+        );
     }
 
     /// Nothing panics on what is no YAML, on other line ends, or on text that is not ASCII.
     #[test]
     fn odd_yaml_is_coloured() {
         use Token::*;
-        assert_eq!(told("a: 1\r\nb: \"ü\"\r\n"), [("a", Name), ("1", Number), ("b", Name), ("\"ü\"", String)]);
+        assert_eq!(
+            told("a: 1\r\nb: \"ü\"\r\n"),
+            [("a", Name), ("1", Number), ("b", Name), ("\"ü\"", String)]
+        );
         assert_eq!(told("- - 1\n-\n- ü: é\n"), [("1", Number), ("ü", Name)]);
-        for odd in ["", ":", "- ", "-", "\"", "a: \"open", "é", "k: !tag", "? x", "a:b", "|", "#", " #", "a: 'x", "%YAML 1.2", "{a: 1}"] {
+        for odd in [
+            "",
+            ":",
+            "- ",
+            "-",
+            "\"",
+            "a: \"open",
+            "é",
+            "k: !tag",
+            "? x",
+            "a:b",
+            "|",
+            "#",
+            " #",
+            "a: 'x",
+            "%YAML 1.2",
+            "{a: 1}",
+        ] {
             let _ = spans(odd);
         }
         assert_eq!(told("a:b"), []);

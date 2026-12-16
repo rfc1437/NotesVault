@@ -17,7 +17,11 @@ pub struct Edited {
 }
 
 fn edited(text: String, (a, b): (usize, usize)) -> Edited {
-    Edited { start: unit_of(&text, a), end: unit_of(&text, b), text }
+    Edited {
+        start: unit_of(&text, a),
+        end: unit_of(&text, b),
+        text,
+    }
 }
 
 /// A key the text view asks about before it acts on it (`NotesApp::key`).
@@ -33,7 +37,9 @@ pub enum Key {
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineOp {
     /// a heading of this level (1 to 6); 0: no heading
-    Heading { level: u8 },
+    Heading {
+        level: u8,
+    },
     Bullet,
     Number,
     Task,
@@ -56,9 +62,13 @@ pub enum EditOp {
     /// `[[selection]]`
     WikiLink,
     /// line formatting for every selected line; the same again takes it off
-    Line { op: LineOp },
+    Line {
+        op: LineOp,
+    },
     /// replace the selection; a `\u{0}` in the text marks where the cursor goes
-    Insert { text: String },
+    Insert {
+        text: String,
+    },
     /// strip inline markers from the selection
     Clear,
     /// a reference to a new footnote in place of the selection, and a line for its text
@@ -82,7 +92,9 @@ impl EditOp {
             CoreOp::Wrap(..) => return None,
             CoreOp::Line(op) => EditOp::Line {
                 op: match op {
-                    CoreLine::Heading(level) => LineOp::Heading { level: *level as u8 },
+                    CoreLine::Heading(level) => LineOp::Heading {
+                        level: *level as u8,
+                    },
                     CoreLine::Bullet => LineOp::Bullet,
                     CoreLine::Number => LineOp::Number,
                     CoreLine::Task => LineOp::Task,
@@ -132,9 +144,13 @@ pub enum EditMenu {
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum EditAct {
     /// `NotesApp::format` with what is selected
-    Op { op: EditOp },
+    Op {
+        op: EditOp,
+    },
     /// `NotesApp::key` at the cursor; where that does nothing, Tab is the text view's own
-    Key { key: Key },
+    Key {
+        key: Key,
+    },
     /// the text view's own undo and redo
     Undo,
     Redo,
@@ -167,9 +183,15 @@ pub fn edit_commands() -> Vec<EditCommand> {
         .into_iter()
         .filter_map(|e| {
             let act = match e.act {
-                edit::Act::Op(op) => EditAct::Op { op: EditOp::of(&op)? },
-                edit::Act::Footnote => EditAct::Op { op: EditOp::Footnote },
-                edit::Act::Indent(more) => EditAct::Key { key: if more { Key::Tab } else { Key::BackTab } },
+                edit::Act::Op(op) => EditAct::Op {
+                    op: EditOp::of(&op)?,
+                },
+                edit::Act::Footnote => EditAct::Op {
+                    op: EditOp::Footnote,
+                },
+                edit::Act::Indent(more) => EditAct::Key {
+                    key: if more { Key::Tab } else { Key::BackTab },
+                },
                 edit::Act::Undo => EditAct::Undo,
                 edit::Act::Redo => EditAct::Redo,
                 edit::Act::Find => EditAct::Find,
@@ -180,8 +202,19 @@ pub fn edit_commands() -> Vec<EditCommand> {
                 edit::Menu::Insert => EditMenu::Insert,
                 edit::Menu::Format => EditMenu::Format,
             };
-            let key = if e.key == "Tab" { "\t".to_string() } else { e.key.to_lowercase() };
-            Some(EditCommand { name: notes_core::i18n::tr(e.name).to_string(), menu, act, key, alt: e.alt, shift: e.shift })
+            let key = if e.key == "Tab" {
+                "\t".to_string()
+            } else {
+                e.key.to_lowercase()
+            };
+            Some(EditCommand {
+                name: notes_core::i18n::tr(e.name).to_string(),
+                menu,
+                act,
+                key,
+                alt: e.alt,
+                shift: e.shift,
+            })
         })
         .collect()
 }
@@ -216,7 +249,9 @@ pub(crate) fn key(mut text: String, cursor: u32, key: Key) -> Option<Edited> {
     let ci = char_of(&text, cursor);
     let at = match key {
         Key::Enter => edit::on_enter(&mut text, ci),
-        Key::Tab | Key::BackTab if edit::list_line(&text, ci) => edit::indent_line(&mut text, ci, key == Key::Tab),
+        Key::Tab | Key::BackTab if edit::list_line(&text, ci) => {
+            edit::indent_line(&mut text, ci, key == Key::Tab)
+        }
         Key::Tab | Key::BackTab => return None,
     };
     Some(edited(text, (at, at)))
@@ -225,16 +260,31 @@ pub(crate) fn key(mut text: String, cursor: u32, key: Key) -> Option<Edited> {
 /// What can be completed at the cursor: a link or a slash command (`edit::offer`, with
 /// the link names of the vault), else a tag (`edit::offer_tag`, with its tags).
 /// `tags` is asked only where a tag is typed.
-pub(crate) fn offer(text: &str, cursor: u32, names: &[String], tags: impl FnOnce() -> Vec<String>) -> Option<(edit::Offer, Offer)> {
+pub(crate) fn offer(
+    text: &str,
+    cursor: u32,
+    names: &[String],
+    tags: impl FnOnce() -> Vec<String>,
+) -> Option<(edit::Offer, Offer)> {
     let ci = char_of(text, cursor);
     let held = edit::offer(text, ci, names).or_else(|| edit::offer_tag(text, ci, tags))?;
-    let shown = Offer { start: unit_of(text, held.start), query: held.query.clone(), items: held.items.iter().map(|(name, _)| name.clone()).collect() };
+    let shown = Offer {
+        start: unit_of(text, held.start),
+        query: held.query.clone(),
+        items: held.items.iter().map(|(name, _)| name.clone()).collect(),
+    };
     Some((held, shown))
 }
 
 /// Take entry `index` of what is offered at the cursor (`edit::take`). None where nothing
 /// is offered there, or not that many.
-pub(crate) fn take(mut text: String, cursor: u32, index: u32, names: &[String], tags: impl FnOnce() -> Vec<String>) -> Option<Edited> {
+pub(crate) fn take(
+    mut text: String,
+    cursor: u32,
+    index: u32,
+    names: &[String],
+    tags: impl FnOnce() -> Vec<String>,
+) -> Option<Edited> {
     let (held, _) = offer(&text, cursor, names, tags)?;
     let index = index as usize;
     if index >= held.items.len() {

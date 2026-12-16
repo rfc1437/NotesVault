@@ -14,7 +14,9 @@
 //! fingers' (a mouse wheel reports lines). X11 reports lines for both and never a lift, so
 //! nothing changes there.
 
-use eframe::egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, RawInput, TouchPhase, Vec2};
+use eframe::egui::{
+    Event, Modifiers, MouseWheelSource, MouseWheelUnit, RawInput, TouchPhase, Vec2,
+};
 use std::collections::VecDeque;
 
 /// Seconds in which the speed of a coast falls to 1/e; it travels `speed * DECAY` in all.
@@ -51,7 +53,13 @@ pub(crate) struct Trackpad {
 }
 
 fn wheel(delta: Vec2, phase: TouchPhase, source: MouseWheelSource, modifiers: Modifiers) -> Event {
-    Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase, source, modifiers }
+    Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta,
+        phase,
+        source,
+        modifiers,
+    }
 }
 
 impl Trackpad {
@@ -59,7 +67,10 @@ impl Trackpad {
     /// is to be drawn without waiting for input.
     pub(crate) fn pass(&mut self, raw: &mut RawInput, speed: f32) -> bool {
         let now = raw.time.unwrap_or_default();
-        let dt = self.last_frame.map_or(1.0 / 60.0, |t| (now - t) as f32).clamp(0.001, 0.05);
+        let dt = self
+            .last_frame
+            .map_or(1.0 / 60.0, |t| (now - t) as f32)
+            .clamp(0.001, 0.05);
         self.last_frame = Some(now);
         let coasted = self.vel.is_some();
         let mut out = Vec::with_capacity(raw.events.len() + 2);
@@ -68,11 +79,21 @@ impl Trackpad {
         let mut lift: Option<Event> = None;
         for e in std::mem::take(&mut raw.events) {
             match e {
-                Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase, source: MouseWheelSource::Unknown, modifiers } => {
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta,
+                    phase,
+                    source: MouseWheelSource::Unknown,
+                    modifiers,
+                } => {
                     self.modifiers = modifiers;
                     self.stop(&mut out);
                     out.extend(lift.take());
-                    let source = if self.lifts { MouseWheelSource::Trackpad } else { MouseWheelSource::Unknown };
+                    let source = if self.lifts {
+                        MouseWheelSource::Trackpad
+                    } else {
+                        MouseWheelSource::Unknown
+                    };
                     match phase {
                         TouchPhase::Start | TouchPhase::Move => {
                             // (egui drops the delta of a start, so it is sent after it)
@@ -99,8 +120,12 @@ impl Trackpad {
                 e => {
                     // what the user does next ends a coast: a click, a key, a mouse wheel
                     let ends = match &e {
-                        Event::MouseWheel { .. } | Event::Touch { .. } | Event::WindowFocused(false) => true,
-                        Event::PointerButton { pressed, .. } | Event::Key { pressed, .. } => *pressed,
+                        Event::MouseWheel { .. }
+                        | Event::Touch { .. }
+                        | Event::WindowFocused(false) => true,
+                        Event::PointerButton { pressed, .. } | Event::Key { pressed, .. } => {
+                            *pressed
+                        }
                         _ => false,
                     };
                     if ends {
@@ -119,7 +144,11 @@ impl Trackpad {
         }
         if let Some(end) = lift {
             // (with Ctrl the fingers zoom: that does not coast)
-            self.vel = if self.modifiers.ctrl || self.modifiers.command { None } else { self.lift_speed(now) };
+            self.vel = if self.modifiers.ctrl || self.modifiers.command {
+                None
+            } else {
+                self.lift_speed(now)
+            };
             self.frames.clear();
             if self.vel.is_none() {
                 out.push(end);
@@ -131,7 +160,12 @@ impl Trackpad {
                 self.stop(&mut out);
             } else {
                 // (the exact way of this frame, whatever its length)
-                out.push(wheel(DECAY * (v - next), TouchPhase::Move, MouseWheelSource::Momentum, self.modifiers));
+                out.push(wheel(
+                    DECAY * (v - next),
+                    TouchPhase::Move,
+                    MouseWheelSource::Momentum,
+                    self.modifiers,
+                ));
                 self.vel = Some(next);
             }
         }
@@ -144,7 +178,10 @@ impl Trackpad {
         if self.frames.len() < 2 || now - self.frames.back()?.0 > REST {
             return None;
         }
-        let (time, way) = self.frames.iter().fold((0.0, Vec2::ZERO), |(t, w), f| (t + f.1, w + f.2));
+        let (time, way) = self
+            .frames
+            .iter()
+            .fold((0.0, Vec2::ZERO), |(t, w), f| (t + f.1, w + f.2));
         let v = way / time;
         let speed = v.length();
         (speed.is_finite() && speed >= MIN_SPEED).then(|| v * (speed.min(MAX_SPEED) / speed))
@@ -153,7 +190,12 @@ impl Trackpad {
     /// End the coast, where there is one, and tell egui so.
     fn stop(&mut self, out: &mut Vec<Event>) {
         if self.vel.take().is_some() {
-            out.push(wheel(Vec2::ZERO, TouchPhase::End, MouseWheelSource::Momentum, self.modifiers));
+            out.push(wheel(
+                Vec2::ZERO,
+                TouchPhase::End,
+                MouseWheelSource::Momentum,
+                self.modifiers,
+            ));
         }
     }
 }
@@ -171,7 +213,11 @@ mod tests {
 
     /// One frame at `frame` with these events: what egui is given, and whether a coast goes on.
     fn pass(t: &mut Trackpad, frame: u32, events: Vec<Event>, speed: f32) -> (Vec<Event>, bool) {
-        let mut raw = RawInput { time: Some(f64::from(frame) * DT), events, ..Default::default() };
+        let mut raw = RawInput {
+            time: Some(f64::from(frame) * DT),
+            events,
+            ..Default::default()
+        };
         let on = t.pass(&mut raw, speed);
         (raw.events, on)
     }
@@ -180,12 +226,28 @@ mod tests {
     fn swipe(t: &mut Trackpad, per_frame: f32) {
         pass(t, 0, vec![finger(Vec2::ZERO, TouchPhase::Start)], 1.0);
         for f in 1..=10 {
-            pass(t, f, vec![finger(vec2(0.0, per_frame), TouchPhase::Move)], 1.0);
+            pass(
+                t,
+                f,
+                vec![finger(vec2(0.0, per_frame), TouchPhase::Move)],
+                1.0,
+            );
         }
     }
 
     fn deltas(events: &[Event], of: MouseWheelSource) -> f32 {
-        events.iter().map(|e| if let Event::MouseWheel { delta, source, .. } = e && *source == of { delta.y } else { 0.0 }).sum()
+        events
+            .iter()
+            .map(|e| {
+                if let Event::MouseWheel { delta, source, .. } = e
+                    && *source == of
+                {
+                    delta.y
+                } else {
+                    0.0
+                }
+            })
+            .sum()
     }
 
     fn has(events: &[Event], phase: TouchPhase, of: MouseWheelSource) -> bool {
@@ -196,11 +258,21 @@ mod tests {
     fn the_fingers_scroll_at_the_speed_set_and_are_a_trackpad_once_a_lift_was_seen() {
         let mut t = Trackpad::default();
         // (a start with a delta: egui would drop the delta, so it follows as a move)
-        let (ev, on) = pass(&mut t, 0, vec![finger(vec2(0.0, 4.0), TouchPhase::Start)], 2.0);
+        let (ev, on) = pass(
+            &mut t,
+            0,
+            vec![finger(vec2(0.0, 4.0), TouchPhase::Start)],
+            2.0,
+        );
         assert!(!on && has(&ev, TouchPhase::Start, MouseWheelSource::Unknown));
         assert_eq!(deltas(&ev, MouseWheelSource::Unknown), 8.0);
         pass(&mut t, 1, vec![finger(Vec2::ZERO, TouchPhase::End)], 2.0);
-        let (ev, _) = pass(&mut t, 30, vec![finger(vec2(0.0, 3.0), TouchPhase::Start)], 2.0);
+        let (ev, _) = pass(
+            &mut t,
+            30,
+            vec![finger(vec2(0.0, 3.0), TouchPhase::Start)],
+            2.0,
+        );
         assert_eq!(deltas(&ev, MouseWheelSource::Trackpad), 6.0);
     }
 
@@ -210,7 +282,10 @@ mod tests {
         swipe(&mut t, 20.0); // 1200 points a second
         let (ev, on) = pass(&mut t, 11, vec![finger(Vec2::ZERO, TouchPhase::End)], 1.0);
         // egui hears of no lift: the scroll goes on
-        assert!(on && !has(&ev, TouchPhase::End, MouseWheelSource::Unknown) && !has(&ev, TouchPhase::End, MouseWheelSource::Trackpad));
+        assert!(
+            on && !has(&ev, TouchPhase::End, MouseWheelSource::Unknown)
+                && !has(&ev, TouchPhase::End, MouseWheelSource::Trackpad)
+        );
         let (mut way, mut frame, mut last) = (0.0, 12, vec![]);
         while t.vel.is_some() {
             assert!(frame < 1000, "a coast ends");
@@ -240,14 +315,34 @@ mod tests {
 
         let mut t = Trackpad::default();
         swipe(&mut t, 20.0);
-        let (ev, on) = pass(&mut t, 11, vec![wheel(Vec2::ZERO, TouchPhase::End, MouseWheelSource::Unknown, Modifiers::CTRL)], 1.0);
+        let (ev, on) = pass(
+            &mut t,
+            11,
+            vec![wheel(
+                Vec2::ZERO,
+                TouchPhase::End,
+                MouseWheelSource::Unknown,
+                Modifiers::CTRL,
+            )],
+            1.0,
+        );
         assert!(!on && ev.len() == 1);
     }
 
     #[test]
     fn a_key_a_click_or_a_new_scroll_ends_a_coast() {
-        let key = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-        for stopper in [key, finger(vec2(0.0, -2.0), TouchPhase::Start), Event::WindowFocused(false)] {
+        let key = Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for stopper in [
+            key,
+            finger(vec2(0.0, -2.0), TouchPhase::Start),
+            Event::WindowFocused(false),
+        ] {
             let mut t = Trackpad::default();
             swipe(&mut t, 20.0);
             pass(&mut t, 11, vec![finger(Vec2::ZERO, TouchPhase::End)], 1.0);
@@ -255,7 +350,17 @@ mod tests {
             let (ev, on) = pass(&mut t, 13, vec![stopper], 1.0);
             assert!(!on, "{ev:?}");
             // egui is told of the end before it sees what ended it, and gets no more momentum
-            assert!(matches!(ev[0], Event::MouseWheel { phase: TouchPhase::End, source: MouseWheelSource::Momentum, .. }), "{ev:?}");
+            assert!(
+                matches!(
+                    ev[0],
+                    Event::MouseWheel {
+                        phase: TouchPhase::End,
+                        source: MouseWheelSource::Momentum,
+                        ..
+                    }
+                ),
+                "{ev:?}"
+            );
             assert_eq!(deltas(&ev, MouseWheelSource::Momentum), 0.0);
             assert!(!pass(&mut t, 14, vec![], 1.0).1);
         }
@@ -264,7 +369,13 @@ mod tests {
     #[test]
     fn a_mouse_wheel_is_left_as_it_is() {
         let mut t = Trackpad::default();
-        let line = Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, 1.0), phase: TouchPhase::Move, source: MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        let line = Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        };
         let (ev, on) = pass(&mut t, 0, vec![line.clone()], 3.0);
         assert!(!on);
         assert_eq!(ev, vec![line]);

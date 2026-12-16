@@ -5,12 +5,13 @@
 //! a prompt, a question, the help or the question about a conflict. The same parts as in the
 //! window, in the same places; on a narrow terminal the sidebars give way to the note.
 use crate::app::{App, Focus, LeftView, Look, Overlay, Question, RIGHT_VIEWS, RightView, SideRow};
-use crate::pick::{self, Field};
-use crate::views::Now;
 use crate::keys;
+use crate::pick::{self, Field};
+use crate::read::cols;
+use crate::views::Now;
 use edtui::{EditorTheme, EditorView, Highlight, Index2};
-use notes_core::md::Mark;
 use notes_core::i18n::tr;
+use notes_core::md::Mark;
 use notes_core::md::{is_image, is_media};
 use notes_core::paths::{rel_str, thousands, vault_name};
 use notes_core::workspace::{Tab, tab_title};
@@ -18,9 +19,10 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
+use ratatui::widgets::{
+    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+};
 use unicode_width::UnicodeWidthStr;
-use crate::read::cols;
 
 /// Below this the terminal is too small to show anything sensible.
 pub const MIN_W: u16 = 30;
@@ -51,15 +53,45 @@ pub fn layout(area: Rect, app: &App) -> Option<Areas> {
     if area.width < MIN_W || area.height < MIN_H {
         return None;
     }
-    let [tabs, header, body, status] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    let [tabs, header, body, status] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
     let (mut left, mut right) = (app.left, app.right);
     if body.width < NARROW {
         // one panel: the one with the focus
         let only = |r: Rect| Some(r);
         return Some(match app.focus {
-            Focus::Tree if left => Areas { tabs, header, left: only(body), main: body, main_hidden: true, right: None, status },
-            Focus::Right if right => Areas { tabs, header, left: None, main: body, main_hidden: true, right: only(body), status },
-            _ => Areas { tabs, header, left: None, main: body, main_hidden: false, right: None, status },
+            Focus::Tree if left => Areas {
+                tabs,
+                header,
+                left: only(body),
+                main: body,
+                main_hidden: true,
+                right: None,
+                status,
+            },
+            Focus::Right if right => Areas {
+                tabs,
+                header,
+                left: None,
+                main: body,
+                main_hidden: true,
+                right: only(body),
+                status,
+            },
+            _ => Areas {
+                tabs,
+                header,
+                left: None,
+                main: body,
+                main_hidden: false,
+                right: None,
+                status,
+            },
         });
     }
     if body.width < WIDE && left && right {
@@ -71,29 +103,66 @@ pub fn layout(area: Rect, app: &App) -> Option<Areas> {
         }
     }
     let side = (body.width / 4).clamp(22, 40);
-    let [l, main, r] = Layout::horizontal([Constraint::Length(if left { side } else { 0 }), Constraint::Min(1), Constraint::Length(if right { side } else { 0 })]).areas(body);
-    Some(Areas { tabs, header, left: left.then_some(l), main, main_hidden: false, right: right.then_some(r), status })
+    let [l, main, r] = Layout::horizontal([
+        Constraint::Length(if left { side } else { 0 }),
+        Constraint::Min(1),
+        Constraint::Length(if right { side } else { 0 }),
+    ])
+    .areas(body);
+    Some(Areas {
+        tabs,
+        header,
+        left: left.then_some(l),
+        main,
+        main_hidden: false,
+        right: right.then_some(r),
+        status,
+    })
 }
 
 /// Where the text of the note goes in its area: a column of margin on either side.
 pub fn content(main: Rect) -> Rect {
-    if main.width > 4 { Rect { x: main.x + 1, width: main.width - 2, ..main } } else { main }
+    if main.width > 4 {
+        Rect {
+            x: main.x + 1,
+            width: main.width - 2,
+            ..main
+        }
+    } else {
+        main
+    }
 }
 
 /// Where the text of a note or canvas goes: `content`, and no wider than a readable line
 /// where the settings ask for that (the window's "Readable line length"), in the middle.
 pub fn column(app: &App, main: Rect) -> Rect {
     let r = content(main);
-    let note = matches!(app.core.ws.tab(), Tab::Note(_) | Tab::Canvas(_) | Tab::Output(_) | Tab::Agent) && app.recovery.is_none();
+    let note = matches!(
+        app.core.ws.tab(),
+        Tab::Note(_) | Tab::Canvas(_) | Tab::Output(_) | Tab::Agent
+    ) && app.recovery.is_none();
     let w = crate::views::READABLE as u16;
-    if note && app.core.stored.readable && r.width > w { Rect { x: r.x + (r.width - w) / 2, width: w, ..r } } else { r }
+    if note && app.core.stored.readable && r.width > w {
+        Rect {
+            x: r.x + (r.width - w) / 2,
+            width: w,
+            ..r
+        }
+    } else {
+        r
+    }
 }
 
 /// Where the list of a sidebar goes: below its title, beside its border (on the right of the
 /// left one, on the left of the right one).
 pub fn list_area(panel: Rect, left: bool) -> Rect {
     let x = if left { panel.x + 1 } else { panel.x + 2 };
-    Rect { x, y: panel.y + 1, width: panel.width.saturating_sub(3), height: panel.height.saturating_sub(1) }
+    Rect {
+        x,
+        y: panel.y + 1,
+        width: panel.width.saturating_sub(3),
+        height: panel.height.saturating_sub(1),
+    }
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
@@ -104,7 +173,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         if app.quit_ask.is_some() {
             msg = format!("{msg}. {}", tr("Not quit: not all could be saved"));
         }
-        f.render_widget(Paragraph::new(msg).wrap(ratatui::widgets::Wrap { trim: true }), area);
+        f.render_widget(
+            Paragraph::new(msg).wrap(ratatui::widgets::Wrap { trim: true }),
+            area,
+        );
         return;
     };
     tab_strip(f, app, a.tabs);
@@ -138,10 +210,22 @@ pub fn draw(f: &mut Frame, app: &App) {
 /// What the tab at `i` says: its title, marked while an edit of it waits to be saved.
 fn tab_text(app: &App, i: usize) -> String {
     let t = &app.core.ws.tabs[i].tab;
-    let unsaved = t.file().is_some_and(|p| app.core.vault.dirty().contains_key(p));
+    let unsaved = t
+        .file()
+        .is_some_and(|p| app.core.vault.dirty().contains_key(p));
     // (the output of a script that still runs says so, whatever tab is shown)
     let runs = matches!(t, Tab::Output(rel) if notes_script::run_of(&app.core, rel).is_some_and(|r| r.active()));
-    format!(" {}{} ", tab_title(t), if unsaved { " ●" } else if runs { " …" } else { "" })
+    format!(
+        " {}{} ",
+        tab_title(t),
+        if unsaved {
+            " ●"
+        } else if runs {
+            " …"
+        } else {
+            ""
+        }
+    )
 }
 
 /// Where each tab stands in the whole strip (start and end column), a column between two
@@ -159,7 +243,8 @@ fn tab_cols(app: &App) -> Vec<(usize, usize)> {
 
 /// How far the tab strip is scrolled for the active tab to be in sight.
 fn tab_shift(at: &[(usize, usize)], active: usize, width: u16) -> usize {
-    at.get(active).map_or(0, |(_, end)| end.saturating_sub(width as usize))
+    at.get(active)
+        .map_or(0, |(_, end)| end.saturating_sub(width as usize))
 }
 
 /// The tab at column `x` of the tab strip `area`.
@@ -201,8 +286,19 @@ fn tab_strip(f: &mut Frame, app: &App, r: Rect) {
         if i > 0 && start > from {
             spans.push(Span::styled("│", th.dim()));
         }
-        let st = if i == active { th.bar().patch(th.bold()) } else { Style::new() };
-        spans.push(Span::styled(tab_cut(&tab_text(app, i), from.saturating_sub(start), to.min(end).saturating_sub(start)), st));
+        let st = if i == active {
+            th.bar().patch(th.bold())
+        } else {
+            Style::new()
+        };
+        spans.push(Span::styled(
+            tab_cut(
+                &tab_text(app, i),
+                from.saturating_sub(start),
+                to.min(end).saturating_sub(start),
+            ),
+            st,
+        ));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), r);
 }
@@ -213,15 +309,30 @@ fn header(f: &mut Frame, app: &App, r: Rect) {
     let th = app.theme;
     let ws = &app.core.ws;
     let on = |yes: bool| if yes { Style::new() } else { th.dim() };
-    let mut spans = vec![Span::raw(" "), Span::styled("‹", on(ws.hist_pos > 0)), Span::raw(" "), Span::styled("›", on(ws.hist_pos + 1 < ws.hist.len())), Span::raw("  ")];
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled("‹", on(ws.hist_pos > 0)),
+        Span::raw(" "),
+        Span::styled("›", on(ws.hist_pos + 1 < ws.hist.len())),
+        Span::raw("  "),
+    ];
     let tab = ws.tab();
     match tab.file() {
         Some(cur) => {
             for c in cur.parent().into_iter().flat_map(|p| p.components()) {
-                spans.push(Span::styled(c.as_os_str().to_string_lossy().into_owned(), th.dim()));
+                spans.push(Span::styled(
+                    c.as_os_str().to_string_lossy().into_owned(),
+                    th.dim(),
+                ));
                 spans.push(Span::styled(" / ", th.dim()));
             }
-            spans.push(Span::styled(cur.file_stem().unwrap_or_default().to_string_lossy().into_owned(), th.bold()));
+            spans.push(Span::styled(
+                cur.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                th.bold(),
+            ));
             if app.core.bookmarked(cur) {
                 spans.push(Span::styled(" ★", th.accent()));
             }
@@ -233,12 +344,23 @@ fn header(f: &mut Frame, app: &App, r: Rect) {
 
 /// The title of a panel: shown as selected while it has the focus.
 fn panel_title(app: &App, title: &str, focused: bool) -> Span<'static> {
-    Span::styled(format!(" {title} "), if focused { app.theme.bar().patch(app.theme.bold()) } else { app.theme.bold() })
+    Span::styled(
+        format!(" {title} "),
+        if focused {
+            app.theme.bar().patch(app.theme.bold())
+        } else {
+            app.theme.bold()
+        },
+    )
 }
 
 /// One row of a list, its style over the whole width.
 pub(crate) fn row(f: &mut Frame, area: Rect, k: usize, line: Line<'static>) {
-    let r = Rect { y: area.y + k as u16, height: 1, ..area };
+    let r = Rect {
+        y: area.y + k as u16,
+        height: 1,
+        ..area
+    };
     f.render_widget(line, r);
 }
 
@@ -247,7 +369,11 @@ pub(crate) fn row(f: &mut Frame, area: Rect, k: usize, line: Line<'static>) {
 /// that is too wide (every view keeps its sign in sight).
 fn views_line(app: &App, views: &[(&str, &str, bool)], focused: bool, width: u16) -> Line<'static> {
     let th = app.theme;
-    let full = views.iter().map(|(n, _, _)| tr(n).width() + 3).sum::<usize>() <= width as usize;
+    let full = views
+        .iter()
+        .map(|(n, _, _)| tr(n).width() + 3)
+        .sum::<usize>()
+        <= width as usize;
     // (beside the signs of the others, and the sign and the blanks of its own)
     let room = (width as usize).saturating_sub(views.len().saturating_sub(1) * 2 + 4);
     let mut spans = vec![];
@@ -268,12 +394,26 @@ fn views_line(app: &App, views: &[(&str, &str, bool)], focused: bool, width: u16
 /// The left sidebar: its views (Files, Search, Bookmarks), the one shown below.
 fn left(f: &mut Frame, app: &App, r: Rect) {
     let th = app.theme;
-    f.render_widget(Block::new().borders(Borders::RIGHT).border_style(th.dim()), r);
+    f.render_widget(
+        Block::new().borders(Borders::RIGHT).border_style(th.dim()),
+        r,
+    );
     let focused = app.focus == Focus::Tree;
     let w = r.width.saturating_sub(1);
     let v = app.left_view;
-    let views = [("Files", "▤", v == LeftView::Files), ("Search", "/", v == LeftView::Search), ("Bookmarks", "★", v == LeftView::Bookmarks)];
-    f.render_widget(views_line(app, &views, focused, w), Rect { height: 1, width: w, ..r });
+    let views = [
+        ("Files", "▤", v == LeftView::Files),
+        ("Search", "/", v == LeftView::Search),
+        ("Bookmarks", "★", v == LeftView::Bookmarks),
+    ];
+    f.render_widget(
+        views_line(app, &views, focused, w),
+        Rect {
+            height: 1,
+            width: w,
+            ..r
+        },
+    );
     let list = list_area(r, true);
     match v {
         LeftView::Files => tree(f, app, list, focused),
@@ -281,16 +421,29 @@ fn left(f: &mut Frame, app: &App, r: Rect) {
         LeftView::Search => {
             // the line typed into, then the results
             let typing = focused && app.search_typing && app.overlay.is_none();
-            let line = Rect { height: 1.min(list.height), ..list };
+            let line = Rect {
+                height: 1.min(list.height),
+                ..list
+            };
             let lead = Span::styled("/ ", th.accent());
             if app.search.text.is_empty() && !typing {
-                f.render_widget(Line::from(vec![lead, Span::styled(tr("Search…"), th.dim())]), line);
+                f.render_widget(
+                    Line::from(vec![lead, Span::styled(tr("Search…"), th.dim())]),
+                    line,
+                );
             } else {
                 field(f, app, line, lead, &app.search, typing);
             }
             let rows = app.search_rows();
             let sel = app.search_sel_in(&rows);
-            side_list(f, app, inset(list, 1), rows, sel, focused && !app.search_typing);
+            side_list(
+                f,
+                app,
+                inset(list, 1),
+                rows,
+                sel,
+                focused && !app.search_typing,
+            );
         }
     }
 }
@@ -313,8 +466,15 @@ fn field(f: &mut Frame, app: &App, r: Rect, lead: Span<'static>, fd: &Field, key
         shown.push(c);
     }
     let cursor_x = r.x + lead.content.width() as u16 + before.width().saturating_sub(gone) as u16;
-    let st = if fd.all { app.theme.mark() } else { Style::new() };
-    f.render_widget(Line::from(vec![lead, Span::styled(cut(&shown, room), st)]), r);
+    let st = if fd.all {
+        app.theme.mark()
+    } else {
+        Style::new()
+    };
+    f.render_widget(
+        Line::from(vec![lead, Span::styled(cut(&shown, room), st)]),
+        r,
+    );
     if keys {
         f.set_cursor_position((cursor_x.min(r.right().saturating_sub(1)), r.y));
     }
@@ -325,15 +485,33 @@ fn field(f: &mut Frame, app: &App, r: Rect, lead: Span<'static>, fd: &Field, key
 fn side_list(f: &mut Frame, app: &App, list: Rect, rows: Vec<SideRow>, sel: usize, focused: bool) {
     let th = app.theme;
     let (lines, top) = side_lines(app, rows, sel, list);
-    for (k, (line, entry)) in lines.into_iter().enumerate().skip(top).take(list.height as usize) {
-        let line = if entry == Some(sel) { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line };
+    for (k, (line, entry)) in lines
+        .into_iter()
+        .enumerate()
+        .skip(top)
+        .take(list.height as usize)
+    {
+        let line = if entry == Some(sel) {
+            line.style(if focused {
+                th.selected()
+            } else {
+                th.selected_idle()
+            })
+        } else {
+            line
+        };
         row(f, list, k - top, line);
     }
 }
 
 /// The lines of a sidebar list as `side_list` shows them in `list`, each with the entry it
 /// is (of those that lead somewhere), and the first one in sight.
-fn side_lines(app: &App, rows: Vec<SideRow>, sel: usize, list: Rect) -> (Vec<(Line<'static>, Option<usize>)>, usize) {
+fn side_lines(
+    app: &App,
+    rows: Vec<SideRow>,
+    sel: usize,
+    list: Rect,
+) -> (Vec<(Line<'static>, Option<usize>)>, usize) {
     let th = app.theme;
     let h = list.height as usize;
     let w = list.width as usize;
@@ -356,31 +534,56 @@ fn side_lines(app: &App, rows: Vec<SideRow>, sel: usize, list: Rect) -> (Vec<(Li
             }
             continue;
         }
-        let extra = if r.extra.is_empty() || r.text.width() + r.extra.width() + 2 > w { String::new() } else { r.extra };
+        let extra = if r.extra.is_empty() || r.text.width() + r.extra.width() + 2 > w {
+            String::new()
+        } else {
+            r.extra
+        };
         // (without colours a changed file is marked with a letter after its name, as in the tree)
-        let letter = if let Look::Changed(mark) = r.look { th.git_mark_letter(mark) } else { None };
-        let room = w.saturating_sub(if extra.is_empty() { 0 } else { extra.width() + 2 } + if letter.is_some() { 2 } else { 0 });
-        let text = if r.look == Look::Hit { cut(&near(&r.text, &q, room), room) } else { cut(&r.text, room) };
+        let letter = if let Look::Changed(mark) = r.look {
+            th.git_mark_letter(mark)
+        } else {
+            None
+        };
+        let room = w.saturating_sub(
+            if extra.is_empty() {
+                0
+            } else {
+                extra.width() + 2
+            } + if letter.is_some() { 2 } else { 0 },
+        );
+        let text = if r.look == Look::Hit {
+            cut(&near(&r.text, &q, room), room)
+        } else {
+            cut(&r.text, room)
+        };
         let mut spans = match r.look {
             Look::Head => vec![Span::styled(text, th.bold())],
             Look::Note | Look::Sub => vec![Span::styled(text, th.dim())],
             Look::Item => vec![Span::styled(text, th.accent())],
             Look::Changed(mark) => vec![Span::styled(text, th.git_mark(mark))],
             Look::Plain => vec![Span::raw(text)],
-            Look::Missing => vec![Span::styled(text, th.dim().add_modifier(ratatui::style::Modifier::ITALIC))],
+            Look::Missing => vec![Span::styled(
+                text,
+                th.dim().add_modifier(ratatui::style::Modifier::ITALIC),
+            )],
             Look::Hit => marked(&text, &q, th.dim(), th.mark()),
         };
         if let Some(letter) = letter {
             spans.push(Span::styled(format!(" {letter}"), th.dim()));
         }
         if !extra.is_empty() {
-            let pad = w.saturating_sub(spans.iter().map(|s| s.content.width()).sum::<usize>() + extra.width());
+            let pad = w.saturating_sub(
+                spans.iter().map(|s| s.content.width()).sum::<usize>() + extra.width(),
+            );
             spans.push(Span::raw(" ".repeat(pad)));
             spans.push(Span::styled(extra, th.dim()));
         }
         lines.push((Line::from(spans), entry));
     }
-    let top = (at + 2).saturating_sub(h).min(lines.len().saturating_sub(h));
+    let top = (at + 2)
+        .saturating_sub(h)
+        .min(lines.len().saturating_sub(h));
     (lines, top)
 }
 
@@ -420,7 +623,12 @@ fn side_lines_plain(rows: Vec<SideRow>, sel: usize, list: Rect) -> (Vec<Option<u
 /// columns: a few words before it stay, an ellipsis for what is left out.
 fn near(text: &str, q: &str, w: usize) -> String {
     let low = text.to_lowercase();
-    let Some(i) = low.find(q).filter(|&i| low.len() == text.len() && text.is_char_boundary(i) && !q.is_empty()) else { return text.to_string() };
+    let Some(i) = low
+        .find(q)
+        .filter(|&i| low.len() == text.len() && text.is_char_boundary(i) && !q.is_empty())
+    else {
+        return text.to_string();
+    };
     if text[..i].width() + q.width() < w {
         return text.to_string();
     }
@@ -478,7 +686,10 @@ fn marked(text: &str, q: &str, base: Style, mark: Style) -> Vec<Span<'static>> {
 fn tree(f: &mut Frame, app: &App, list: Rect, focused: bool) {
     let th = app.theme;
     if app.core.vault.root.is_none() {
-        f.render_widget(Paragraph::new(tr("No vault is open.")).style(th.dim()), list);
+        f.render_widget(
+            Paragraph::new(tr("No vault is open.")).style(th.dim()),
+            list,
+        );
         return;
     }
     let rows = app.tree_rows();
@@ -491,14 +702,32 @@ fn tree(f: &mut Frame, app: &App, list: Rect, focused: bool) {
         // what git tells of the row (`Mark`; none where the vault is in no repository: every
         // name as it always was): a file's own change, or what a pull would bring to it; a
         // folder by what is below it, open or not
-        let git = if rw.open.is_some() { app.core.git_mark_within(&rw.path) } else { app.core.git_mark(&rw.path) };
+        let git = if rw.open.is_some() {
+            app.core.git_mark_within(&rw.path)
+        } else {
+            app.core.git_mark(&rw.path)
+        };
         // (without colours the letter after the name is all that tells the change: a name
         // too long for the row is cut so that the letter stays on it)
         let letter = git.and_then(|mark| th.git_mark_letter(mark));
-        let taken = rw.depth * 2 + 2 + if rw.badge.is_empty() { 0 } else { rw.badge.width() + 1 } + 2;
-        let name = if letter.is_some() { cut(&rw.name, (list.width as usize).saturating_sub(taken)) } else { rw.name.clone() };
+        let taken = rw.depth * 2
+            + 2
+            + if rw.badge.is_empty() {
+                0
+            } else {
+                rw.badge.width() + 1
+            }
+            + 2;
+        let name = if letter.is_some() {
+            cut(&rw.name, (list.width as usize).saturating_sub(taken))
+        } else {
+            rw.name.clone()
+        };
         match rw.open {
-            Some(open) => spans.push(Span::styled(format!("{} {}", if open { "▾" } else { "▸" }, name), git.map_or(th.bold(), |mark| th.git_mark(mark).patch(th.bold())))),
+            Some(open) => spans.push(Span::styled(
+                format!("{} {}", if open { "▾" } else { "▸" }, name),
+                git.map_or(th.bold(), |mark| th.git_mark(mark).patch(th.bold())),
+            )),
             None => {
                 // (the file shown stays bold, in the colour of its change where it has one)
                 let st = match (cur.as_ref() == Some(&rw.path), git) {
@@ -518,7 +747,15 @@ fn tree(f: &mut Frame, app: &App, list: Rect, focused: bool) {
             spans.push(Span::styled(format!(" {letter}"), th.dim()));
         }
         let line = Line::from(spans);
-        let line = if k == sel { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line };
+        let line = if k == sel {
+            line.style(if focused {
+                th.selected()
+            } else {
+                th.selected_idle()
+            })
+        } else {
+            line
+        };
         row(f, list, k - top, line);
     }
 }
@@ -562,26 +799,76 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
         Tab::Note(_) | Tab::Script(_) if app.editor().is_some() => editor(f, app, r),
         Tab::Base(_) => base_tab(f, app, r),
         // what is read as a page: a note, and all that is shown as one (a text file among them)
-        t if matches!(t, Tab::Note(_) | Tab::Canvas(_) | Tab::Script(_) | Tab::Output(_) | Tab::Agent | Tab::Diff { .. }) || matches!(t, Tab::File(p) if notes_core::content::text_lang(p).is_some() || notes_core::content::is_converted(p)) => {
+        t if matches!(
+            t,
+            Tab::Note(_)
+                | Tab::Canvas(_)
+                | Tab::Script(_)
+                | Tab::Output(_)
+                | Tab::Agent
+                | Tab::Diff { .. }
+        ) || matches!(t, Tab::File(p) if notes_core::content::text_lang(p).is_some() || notes_core::content::is_converted(p)) =>
+        {
             let mut r = r;
             if let Tab::Note(rel) | Tab::Script(rel) = &tab
                 && app.unreadable()
             {
                 let text = tr("“{}” could not be read. It is shown as far as it was read, and stays untouched: it cannot be edited.").replace("{}", &rel_str(rel));
-                f.render_widget(Paragraph::new(Line::styled(text, th.error())).wrap(ratatui::widgets::Wrap { trim: true }), Rect { height: (NOTICE as u16 - 1).min(r.height), ..column(app, r) });
+                f.render_widget(
+                    Paragraph::new(Line::styled(text, th.error()))
+                        .wrap(ratatui::widgets::Wrap { trim: true }),
+                    Rect {
+                        height: (NOTICE as u16 - 1).min(r.height),
+                        ..column(app, r)
+                    },
+                );
                 r = inset(r, NOTICE as u16);
             }
             let find = app.find_of();
             // (what is found, once for the count and the marks)
-            let hits = if find.is_some() { app.find_hits() } else { vec![] };
+            let hits = if find.is_some() {
+                app.find_hits()
+            } else {
+                vec![]
+            };
             if let Some(fd) = find {
                 // the find, on the last row of the note's place
-                let line = Rect { y: r.bottom().saturating_sub(1), height: 1.min(r.height), ..column(app, r) };
-                let count = if fd.field.text.is_empty() { String::new() } else if hits.is_empty() { format!("  {}", tr("No matches.")) } else { format!("  {} / {}", fd.cur(hits.len()) + 1, hits.len()) };
-                let room = Rect { width: line.width.saturating_sub(count.width() as u16), ..line };
-                field(f, app, room, Span::styled(format!("{} ", tr("Find:")), th.accent()), &fd.field, app.focus == Focus::Main && app.overlay.is_none());
-                f.render_widget(Line::styled(count, th.dim()), Rect { x: room.right(), width: line.width - room.width, ..line });
-                r = Rect { height: r.height.saturating_sub(1), ..r };
+                let line = Rect {
+                    y: r.bottom().saturating_sub(1),
+                    height: 1.min(r.height),
+                    ..column(app, r)
+                };
+                let count = if fd.field.text.is_empty() {
+                    String::new()
+                } else if hits.is_empty() {
+                    format!("  {}", tr("No matches."))
+                } else {
+                    format!("  {} / {}", fd.cur(hits.len()) + 1, hits.len())
+                };
+                let room = Rect {
+                    width: line.width.saturating_sub(count.width() as u16),
+                    ..line
+                };
+                field(
+                    f,
+                    app,
+                    room,
+                    Span::styled(format!("{} ", tr("Find:")), th.accent()),
+                    &fd.field,
+                    app.focus == Focus::Main && app.overlay.is_none(),
+                );
+                f.render_widget(
+                    Line::styled(count, th.dim()),
+                    Rect {
+                        x: room.right(),
+                        width: line.width - room.width,
+                        ..line
+                    },
+                );
+                r = Rect {
+                    height: r.height.saturating_sub(1),
+                    ..r
+                };
             }
             let Some(page) = app.page() else { return };
             let h = r.height as usize;
@@ -593,41 +880,81 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
             // the same whichever it is; what is found is marked over it
             let link = app.view().link.and_then(|i| page.links.get(i));
             // (of a comparison, the rows in sight are made now: its page holds none of them)
-            let made = page.diff.as_ref().map(|index| crate::git::diff_lines(app, &page.lines, index, rows.clone()));
-            let lines: Vec<Line> = made.as_deref().unwrap_or(&page.lines[rows.clone()])
+            let made = page
+                .diff
+                .as_ref()
+                .map(|index| crate::git::diff_lines(app, &page.lines, index, rows.clone()));
+            let lines: Vec<Line> = made
+                .as_deref()
+                .unwrap_or(&page.lines[rows.clone()])
                 .iter()
                 .zip(rows)
                 .zip(&marks)
                 .map(|((l, row), mine)| {
-                    let own: Vec<(usize, usize, bool)> = link.map_or(vec![], |k| k.shown_in(row).iter().map(|p| (p.1, p.2, true)).collect());
+                    let own: Vec<(usize, usize, bool)> = link.map_or(vec![], |k| {
+                        k.shown_in(row).iter().map(|p| (p.1, p.2, true)).collect()
+                    });
                     match (own.is_empty(), mine.is_empty()) {
                         (true, true) => l.clone(),
                         (true, false) => mark_ranges(l, mine, th.mark(), th.selected()),
                         (false, true) => mark_ranges(l, &own, th.selected(), th.selected()),
-                        (false, false) => mark_ranges(&mark_ranges(l, &own, th.selected(), th.selected()), mine, th.mark(), th.selected()),
+                        (false, false) => mark_ranges(
+                            &mark_ranges(l, &own, th.selected(), th.selected()),
+                            mine,
+                            th.mark(),
+                            th.selected(),
+                        ),
                     }
                 })
                 .collect();
             f.render_widget(Paragraph::new(lines), column(app, r));
             if page.lines.len() > h {
-                let mut st = ScrollbarState::new(page.lines.len().saturating_sub(h)).viewport_content_length(h).position(scroll);
-                let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).symbols(ratatui::symbols::scrollbar::VERTICAL).begin_symbol(None).end_symbol(None).track_symbol(Some(" ")).style(th.dim());
+                let mut st = ScrollbarState::new(page.lines.len().saturating_sub(h))
+                    .viewport_content_length(h)
+                    .position(scroll);
+                let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                    .symbols(ratatui::symbols::scrollbar::VERTICAL)
+                    .begin_symbol(None)
+                    .end_symbol(None)
+                    .track_symbol(Some(" "))
+                    .style(th.dim());
                 f.render_stateful_widget(bar, r, &mut st);
             }
         }
         Tab::Empty => {
             let text = if app.core.vault.root.is_none() {
-                let mut l = vec![Line::styled(tr("No vault is open."), th.bold()), Line::raw(""), Line::raw(tr("Start the terminal app with a vault folder:")), Line::styled("  notes-vault-tui <folder>", th.accent()), Line::styled("  notes-vault --tui <folder>", th.accent())];
+                let mut l = vec![
+                    Line::styled(tr("No vault is open."), th.bold()),
+                    Line::raw(""),
+                    Line::raw(tr("Start the terminal app with a vault folder:")),
+                    Line::styled("  notes-vault-tui <folder>", th.accent()),
+                    Line::styled("  notes-vault --tui <folder>", th.accent()),
+                ];
                 if !app.core.vaults.is_empty() {
                     l.push(Line::raw(""));
                     l.push(Line::raw(tr("Known vaults:")));
-                    l.extend(app.core.vaults.iter().map(|v| Line::styled(format!("  {}", v.display()), th.dim())));
+                    l.extend(
+                        app.core
+                            .vaults
+                            .iter()
+                            .map(|v| Line::styled(format!("  {}", v.display()), th.dim())),
+                    );
                 }
                 l
             } else {
-                vec![Line::styled(tr("New tab"), th.bold()), Line::raw(""), Line::raw(tr("Open a note from the file tree: Tab to go there, Enter to open.")), Line::styled(tr("? shows the keys."), th.dim())]
+                vec![
+                    Line::styled(tr("New tab"), th.bold()),
+                    Line::raw(""),
+                    Line::raw(tr(
+                        "Open a note from the file tree: Tab to go there, Enter to open.",
+                    )),
+                    Line::styled(tr("? shows the keys."), th.dim()),
+                ]
             };
-            f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), inset(content(r), 1));
+            f.render_widget(
+                Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
+                inset(content(r), 1),
+            );
         }
         other => {
             let name = match other {
@@ -640,16 +967,44 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
                 (Tab::File(rel), Some(v)) => notes_core::content::facts(&v.join(rel)),
                 _ => None,
             };
-            let mut text = vec![Line::styled(format!("▢ {}", tr(kind_of(other))), th.placeholder().patch(th.bold())), Line::raw(name)];
+            let mut text = vec![
+                Line::styled(
+                    format!("▢ {}", tr(kind_of(other))),
+                    th.placeholder().patch(th.bold()),
+                ),
+                Line::raw(name),
+            ];
             if let Some(f) = &facts {
                 let size = notes_core::content::size_text(f.size);
-                text.push(Line::styled(f.modified.as_ref().map_or(size.clone(), |m| format!("{size} · {m}")), th.dim()));
+                text.push(Line::styled(
+                    f.modified
+                        .as_ref()
+                        .map_or(size.clone(), |m| format!("{size} · {m}")),
+                    th.dim(),
+                ));
             }
-            text.extend([Line::raw(""), Line::raw(tr("The terminal cannot show this yet.")), Line::styled(tr("Open it in the window: notes-vault without --tui."), th.dim())]);
+            text.extend([
+                Line::raw(""),
+                Line::raw(tr("The terminal cannot show this yet.")),
+                Line::styled(
+                    tr("Open it in the window: notes-vault without --tui."),
+                    th.dim(),
+                ),
+            ]);
             let h = 9 + facts.is_some() as u16;
             let w = r.width.saturating_sub(4).min(64);
-            let b = Rect { x: r.x + (r.width - w) / 2, y: r.y + r.height.saturating_sub(h) / 3, width: w, height: h.min(r.height) };
-            f.render_widget(Paragraph::new(text).block(Block::bordered().border_style(th.dim())).wrap(ratatui::widgets::Wrap { trim: false }), b);
+            let b = Rect {
+                x: r.x + (r.width - w) / 2,
+                y: r.y + r.height.saturating_sub(h) / 3,
+                width: w,
+                height: h.min(r.height),
+            };
+            f.render_widget(
+                Paragraph::new(text)
+                    .block(Block::bordered().border_style(th.dim()))
+                    .wrap(ratatui::widgets::Wrap { trim: false }),
+                b,
+            );
         }
     }
 }
@@ -659,8 +1014,14 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
 fn editor(f: &mut Frame, app: &App, r: Rect) {
     let th = app.theme;
     let Some(ed) = app.editor() else { return };
-    let focused = app.focus == Focus::Main && app.overlay.is_none() && app.core.vault.conflicts().is_empty();
-    let mut theme = EditorTheme::default().base(Style::new()).cursor_style(th.selected()).selection_style(th.mark()).line_numbers_style(th.dim()).hide_status_line();
+    let focused =
+        app.focus == Focus::Main && app.overlay.is_none() && app.core.vault.conflicts().is_empty();
+    let mut theme = EditorTheme::default()
+        .base(Style::new())
+        .cursor_style(th.selected())
+        .selection_style(th.mark())
+        .line_numbers_style(th.dim())
+        .hide_status_line();
     if !focused {
         theme = theme.hide_cursor();
     }
@@ -671,32 +1032,95 @@ fn editor(f: &mut Frame, app: &App, r: Rect) {
     let h = r.height as usize;
     let (top, row) = (st.viewport_offset().1, st.cursor.row);
     let rows = top.min(row.saturating_sub(h))..(top + h).max(row + h);
-    let marks = app.core.vault.note(&ed.rel).map(|n| notes_core::md::source_marks(&n.text, rows)).unwrap_or_default();
+    let marks = app
+        .core
+        .vault
+        .note(&ed.rel)
+        .map(|n| notes_core::md::source_marks(&n.text, rows))
+        .unwrap_or_default();
     let style = |m: Mark| match m {
         Mark::Heading(l) => th.heading(l),
         Mark::Link => th.link(true),
         Mark::Code => th.code(),
         Mark::Tag => th.tag(),
     };
-    let mut marked: Vec<Highlight> = marks.into_iter().map(|(l, a, b, m)| Highlight::new(Index2::new(l, a), Index2::new(l, b.saturating_sub(1)), style(m))).collect();
+    let mut marked: Vec<Highlight> = marks
+        .into_iter()
+        .map(|(l, a, b, m)| {
+            Highlight::new(
+                Index2::new(l, a),
+                Index2::new(l, b.saturating_sub(1)),
+                style(m),
+            )
+        })
+        .collect();
     // a script: its Python, by what each part is (`notes_script::highlight`)
     if let Some(text) = app.docs.scripts.text(&ed.rel) {
         let rows = top.min(row.saturating_sub(h))..(top + h).max(row + h);
-        marked.extend(notes_script::highlight::marks(text, rows).into_iter().filter(|m| m.2 > m.1).map(|(l, a, b, k)| Highlight::new(Index2::new(l, a), Index2::new(l, b - 1), th.syntax(k))));
+        marked.extend(
+            notes_script::highlight::marks(text, rows)
+                .into_iter()
+                .filter(|m| m.2 > m.1)
+                .map(|(l, a, b, k)| {
+                    Highlight::new(Index2::new(l, a), Index2::new(l, b - 1), th.syntax(k))
+                }),
+        );
     }
     st.set_highlights(marked);
-    f.render_widget(EditorView::new(&mut st).theme(theme).wrap(true).tab_width(4), column(app, r));
-    let (Some(o), Some(at)) = (offer, st.cursor_screen_position()) else { return };
+    f.render_widget(
+        EditorView::new(&mut st)
+            .theme(theme)
+            .wrap(true)
+            .tab_width(4),
+        column(app, r),
+    );
+    let (Some(o), Some(at)) = (offer, st.cursor_screen_position()) else {
+        return;
+    };
     let sel = ed.pick.min(o.items.len() - 1);
-    let shown: Vec<String> = o.items.iter().map(|(n, _)| n.split_once('#').map_or(n.clone(), |(a, b)| format!("{a} › {b}"))).collect();
-    let b = offer_box(r, at, shown.iter().map(|s| cols(s)).max().unwrap_or(0), shown.len(), cols(&o.query));
+    let shown: Vec<String> = o
+        .items
+        .iter()
+        .map(|(n, _)| {
+            n.split_once('#')
+                .map_or(n.clone(), |(a, b)| format!("{a} › {b}"))
+        })
+        .collect();
+    let b = offer_box(
+        r,
+        at,
+        shown.iter().map(|s| cols(s)).max().unwrap_or(0),
+        shown.len(),
+        cols(&o.query),
+    );
     // the entries in sight (the one moved to among them), each cut to the list: none is
     // handed on longer than it is shown
-    let (rows, room) = ((b.height as usize).saturating_sub(2), (b.width as usize).saturating_sub(4));
+    let (rows, room) = (
+        (b.height as usize).saturating_sub(2),
+        (b.width as usize).saturating_sub(4),
+    );
     let top = (sel + 1).saturating_sub(rows);
-    let lines: Vec<Line> = shown.iter().enumerate().skip(top).take(rows).map(|(i, s)| Line::styled(format!(" {} ", crate::base::cut(s, room)), if i == sel { th.selected() } else { Style::new() })).collect();
+    let lines: Vec<Line> = shown
+        .iter()
+        .enumerate()
+        .skip(top)
+        .take(rows)
+        .map(|(i, s)| {
+            Line::styled(
+                format!(" {} ", crate::base::cut(s, room)),
+                if i == sel {
+                    th.selected()
+                } else {
+                    Style::new()
+                },
+            )
+        })
+        .collect();
     f.render_widget(Clear, b);
-    f.render_widget(Paragraph::new(lines).block(Block::bordered().border_style(th.dim())), b);
+    f.render_widget(
+        Paragraph::new(lines).block(Block::bordered().border_style(th.dim())),
+        b,
+    );
 }
 
 /// Where the list of a completion goes in the note's place `r`: `items` entries, the widest
@@ -707,7 +1131,13 @@ fn editor(f: &mut Frame, app: &App, r: Rect) {
 ///
 /// Counted in `usize`, and narrowed to the screen's `u16` only once it is no more than `r`: a
 /// heading offered, or what is typed, may be wider than a `u16` holds.
-fn offer_box(r: Rect, at: ratatui::layout::Position, widest: usize, items: usize, query: usize) -> Rect {
+fn offer_box(
+    r: Rect,
+    at: ratatui::layout::Position,
+    widest: usize,
+    items: usize,
+    query: usize,
+) -> Rect {
     let (rw, rh) = (r.width as usize, r.height as usize);
     let w = widest.saturating_add(4).max(12).min(rw);
     let h = items.saturating_add(2).min(rh);
@@ -729,16 +1159,28 @@ fn offer_box(r: Rect, at: ratatui::layout::Position, widest: usize, items: usize
     };
     let x = cx.saturating_sub(query.saturating_add(2)).min(rw - w);
     // (each no more than the place is wide or high: they are a `u16` again)
-    Rect { x: r.x + x as u16, y: r.y + y as u16, width: w as u16, height: h as u16 }
+    Rect {
+        x: r.x + x as u16,
+        y: r.y + y as u16,
+        width: w as u16,
+        height: h as u16,
+    }
 }
 
 pub fn inset(r: Rect, by: u16) -> Rect {
-    Rect { y: r.y + by.min(r.height), height: r.height.saturating_sub(by), ..r }
+    Rect {
+        y: r.y + by.min(r.height),
+        height: r.height.saturating_sub(by),
+        ..r
+    }
 }
 
 fn right(f: &mut Frame, app: &App, r: Rect) {
     let th = app.theme;
-    f.render_widget(Block::new().borders(Borders::LEFT).border_style(th.dim()), r);
+    f.render_widget(
+        Block::new().borders(Borders::LEFT).border_style(th.dim()),
+        r,
+    );
     let focused = app.focus == Focus::Right;
     let w = r.width.saturating_sub(1);
     let views: Vec<(&str, &str, bool)> = RIGHT_VIEWS
@@ -755,7 +1197,15 @@ fn right(f: &mut Frame, app: &App, r: Rect) {
             (name, sign, *v == app.right_view)
         })
         .collect();
-    f.render_widget(views_line(app, &views, focused, w), Rect { x: r.x + 1, height: 1, width: w, ..r });
+    f.render_widget(
+        views_line(app, &views, focused, w),
+        Rect {
+            x: r.x + 1,
+            height: 1,
+            width: w,
+            ..r
+        },
+    );
     // (git's lists are drawn line by line, not made as rows: `crate::git`)
     if crate::git::lists(app.right_view) {
         return crate::git::draw(f, app, list_area(r, false), focused);
@@ -775,11 +1225,21 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     {
         let (words, chars) = notes_core::md::counts(&n.text);
         let back = app.core.vault.backlinks(&rel).len();
-        right = format!("{back} {}  {} {}  {} {}  ", tr("backlinks"), thousands(words), tr("words"), thousands(chars), tr("characters"));
+        right = format!(
+            "{back} {}  {} {}  {} {}  ",
+            tr("backlinks"),
+            thousands(words),
+            tr("words"),
+            thousands(chars),
+            tr("characters")
+        );
     }
     // the vim mode of the editor shown (READ: the reading view), and whether its edits are saved
     let ed = app.editor();
-    let mode = Span::styled(format!(" {} ", tr(ed.map_or("READ", |e| e.vim().name()))), th.bar().patch(th.bold()));
+    let mode = Span::styled(
+        format!(" {} ", tr(ed.map_or("READ", |e| e.vim().name()))),
+        th.bar().patch(th.bold()),
+    );
     let saved = ed.map(|e| {
         let v = &app.core.vault;
         if v.conflicts().contains(&e.rel) {
@@ -792,36 +1252,64 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     });
     // the scripts that run, wherever the user is (not the one whose output is shown, which
     // says so itself): the first of them by name, and how many more
-    let busy: Vec<(std::path::PathBuf, bool)> = notes_script::running(&app.core).into_iter().filter(|(rel, _)| app.core.ws.tab() != Tab::Output(rel.clone())).collect();
+    let busy: Vec<(std::path::PathBuf, bool)> = notes_script::running(&app.core)
+        .into_iter()
+        .filter(|(rel, _)| app.core.ws.tab() != Tab::Output(rel.clone()))
+        .collect();
     let scripts = busy.first().map(|(rel, waits)| {
-        let more = if busy.len() > 1 { format!(" +{}", busy.len() - 1) } else { String::new() };
-        Span::styled(format!(" ▶ {}{more} ", notes_script::running_text(rel, *waits)), th.bold())
+        let more = if busy.len() > 1 {
+            format!(" +{}", busy.len() - 1)
+        } else {
+            String::new()
+        };
+        Span::styled(
+            format!(" ▶ {}{more} ", notes_script::running_text(rel, *waits)),
+            th.bold(),
+        )
     });
-    let mode_w = mode.content.width() + saved.as_ref().map_or(0, |s| s.content.width()) + scripts.as_ref().map_or(0, |s| s.content.width());
+    let mode_w = mode.content.width()
+        + saved.as_ref().map_or(0, |s| s.content.width())
+        + scripts.as_ref().map_or(0, |s| s.content.width());
     // (where they leave too little room for the message, the counts give way: for an error
     // as much as it needs, as far as the row goes)
     // (and what is said of the remote with them)
     let mut sync = app.sync_item().map(|item| [item, Span::raw(" ")]);
     let sync_w = sync.as_ref().map_or(0, |item| item[0].content.width() + 1);
-    let needs = app.msg.as_ref().filter(|m| m.error).map_or(0, |m| m.text.width() + 3).max(24);
+    let needs = app
+        .msg
+        .as_ref()
+        .filter(|m| m.error)
+        .map_or(0, |m| m.text.width() + 3)
+        .max(24);
     if (r.width as usize).saturating_sub(right.width() + sync_w + mode_w) < needs {
         right.clear();
         sync = None;
     }
-    let name = app.core.vault.root.as_ref().map_or(String::new(), |v| format!("{} ", vault_name(v)));
+    let name = app
+        .core
+        .vault
+        .root
+        .as_ref()
+        .map_or(String::new(), |v| format!("{} ", vault_name(v)));
     // (nor does it cut the vault's name: it gives way first)
     if mode_w + 1 + right.width() + sync_w + name.width() > r.width as usize {
         sync = None;
     }
-    let free = (r.width as usize).saturating_sub(right.width() + sync.as_ref().map_or(0, |_| sync_w) + name.width() + mode_w + 1);
+    let free = (r.width as usize).saturating_sub(
+        right.width() + sync.as_ref().map_or(0, |_| sync_w) + name.width() + mode_w + 1,
+    );
     let (text, st) = match (&app.msg, app.core.vault.watch_error()) {
         (Some(m), _) => (m.text.clone(), if m.error { th.error() } else { th.bold() }),
         (None, Some(w)) => (w.to_string(), th.error()),
         (None, None) if app.prefix.is_some() => {
             let hint = match app.prefix {
-                Some(keys::Pre::Window) => tr("Ctrl-w: h left, l right, w next, W previous, p last panel, c close tab"),
+                Some(keys::Pre::Window) => {
+                    tr("Ctrl-w: h left, l right, w next, W previous, p last panel, c close tab")
+                }
                 Some(keys::Pre::G) => tr("g: g first, t next tab, T previous tab"),
-                _ => tr("z: a fold, M fold all, R unfold all, z t b: the link to the middle, top, bottom"),
+                _ => tr(
+                    "z: a fold, M fold all, R unfold all, z t b: the link to the middle, top, bottom",
+                ),
             };
             (hint.to_string(), th.bold())
         }
@@ -830,7 +1318,17 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     };
     // A clone has no panel that need be in sight, nor a vault that need be open: how far
     // it is stands here, with the command that gives it up — after an error, which stays.
-    let cloning = app.core.git_doing().filter(|doing| *doing == notes_core::git::Doing::Clone).and_then(|doing| Some(format!("{} · {}", app.core.git_progress()?.told(doing), tr("Git: Cancel"))));
+    let cloning = app
+        .core
+        .git_doing()
+        .filter(|doing| *doing == notes_core::git::Doing::Clone)
+        .and_then(|doing| {
+            Some(format!(
+                "{} · {}",
+                app.core.git_progress()?.told(doing),
+                tr("Git: Cancel")
+            ))
+        });
     let (text, st) = match cloning {
         Some(told) if app.msg.as_ref().is_none_or(|m| !m.error) => (told, th.bold()),
         _ => (text, st),
@@ -840,7 +1338,12 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     let mut spans = vec![mode];
     spans.extend(saved);
     spans.extend(scripts);
-    spans.extend([Span::raw(" "), Span::styled(text, st), Span::raw(" ".repeat(pad)), Span::styled(right, th.dim())]);
+    spans.extend([
+        Span::raw(" "),
+        Span::styled(text, st),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(right, th.dim()),
+    ]);
     spans.extend(sync.into_iter().flatten());
     spans.push(Span::styled(name, th.dim()));
     let line = Line::from(spans);
@@ -870,9 +1373,20 @@ fn help(f: &mut Frame, app: &App, area: Rect, scroll: usize) {
     let th = app.theme;
     let w = area.width.saturating_sub(4).min(76);
     let h = area.height.saturating_sub(2);
-    let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + 1, width: w, height: h };
+    let r = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + 1,
+        width: w,
+        height: h,
+    };
     let groups = keys::help();
-    let kw = groups.iter().flat_map(|(_, rows)| rows).map(|(k, _)| k.width()).max().unwrap_or(0).min(30);
+    let kw = groups
+        .iter()
+        .flat_map(|(_, rows)| rows)
+        .map(|(k, _)| k.width())
+        .max()
+        .unwrap_or(0)
+        .min(30);
     let mut lines = vec![];
     for (ctx, rows) in groups {
         if !lines.is_empty() {
@@ -884,19 +1398,39 @@ fn help(f: &mut Frame, app: &App, area: Rect, scroll: usize) {
         }
         // two short rows side by side where both fit in half the width (it is a long list)
         let half = (w.saturating_sub(4) / 2) as usize;
-        let gkw = rows.iter().map(|(k, _)| k.width()).max().unwrap_or(0).min(kw);
-        let fits = |(k, what): &(String, &str)| 2 + gkw.max(k.width()) + 2 + tr(what).width() + 2 <= half;
+        let gkw = rows
+            .iter()
+            .map(|(k, _)| k.width())
+            .max()
+            .unwrap_or(0)
+            .min(kw);
+        let fits =
+            |(k, what): &(String, &str)| 2 + gkw.max(k.width()) + 2 + tr(what).width() + 2 <= half;
         let mut i = 0;
         while i < rows.len() {
             let (k, what) = &rows[i];
             if fits(&rows[i]) && rows.get(i + 1).is_some_and(fits) {
                 let (k2, what2) = &rows[i + 1];
                 let left = format!("  {}  {}", pad(k, gkw), tr(what));
-                lines.push(Line::from(vec![Span::styled(format!("  {}", pad(k, gkw)), th.accent()), Span::raw("  "), Span::raw(pad(tr(what), half.saturating_sub(left.width() - tr(what).width()))), Span::styled(pad(k2, gkw), th.accent()), Span::raw("  "), Span::raw(tr(what2))]));
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {}", pad(k, gkw)), th.accent()),
+                    Span::raw("  "),
+                    Span::raw(pad(
+                        tr(what),
+                        half.saturating_sub(left.width() - tr(what).width()),
+                    )),
+                    Span::styled(pad(k2, gkw), th.accent()),
+                    Span::raw("  "),
+                    Span::raw(tr(what2)),
+                ]));
                 i += 2;
                 continue;
             }
-            lines.push(Line::from(vec![Span::styled(format!("  {}", pad(k, gkw)), th.accent()), Span::raw("  "), Span::raw(tr(what))]));
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {}", pad(k, gkw)), th.accent()),
+                Span::raw("  "),
+                Span::raw(tr(what)),
+            ]));
             i += 1;
         }
     }
@@ -906,7 +1440,13 @@ fn help(f: &mut Frame, app: &App, area: Rect, scroll: usize) {
     f.render_widget(Clear, r);
     let title = format!(" {} ", tr("Keys — Esc, q or ? closes"));
     // (the notes of the editor are long: they wrap, and may scroll a little less far)
-    f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title)).wrap(ratatui::widgets::Wrap { trim: false }).scroll((scroll.min(max) as u16, 0)), r);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(Block::bordered().title(title))
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .scroll((scroll.min(max) as u16, 0)),
+        r,
+    );
 }
 
 /// The question about a file changed on disk while it was edited here, as in the window: one
@@ -915,21 +1455,47 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
     let th = app.theme;
     let w = area.width.saturating_sub(4).min(64);
     let text = vec![
-        Line::raw(tr("“{}” was changed by another program while it was being edited here.").replace("{}", &rel_str(rel))),
+        Line::raw(
+            tr("“{}” was changed by another program while it was being edited here.")
+                .replace("{}", &rel_str(rel)),
+        ),
         Line::raw(""),
-        Line::styled(tr("Reload takes the version on disk and drops the changes made here. Overwrite keeps the version shown here and drops the outside changes."), th.dim()),
+        Line::styled(
+            tr(
+                "Reload takes the version on disk and drops the changes made here. Overwrite keeps the version shown here and drops the outside changes.",
+            ),
+            th.dim(),
+        ),
         Line::raw(""),
-        Line::from(vec![Span::styled("r", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr("Reload"))), Span::styled("o", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr("Overwrite")))]),
+        Line::from(vec![
+            Span::styled("r", th.accent().patch(th.bold())),
+            Span::raw(format!(" {}    ", tr("Reload"))),
+            Span::styled("o", th.accent().patch(th.bold())),
+            Span::raw(format!(" {}", tr("Overwrite"))),
+        ]),
     ];
     let inner = w.saturating_sub(4).max(1) as usize;
     let rows: usize = text.iter().map(|l| l.width().div_ceil(inner).max(1)).sum();
     // (a row to spare: words wrap a little later than characters would)
     let h = (rows as u16 + 3).min(area.height);
-    let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(h) / 3, width: w, height: h };
+    let b = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 3,
+        width: w,
+        height: h,
+    };
     let title = format!(" {} ", tr("File changed on disk"));
     f.render_widget(Clear, b);
-    let block = Block::bordered().title(Span::styled(title, th.bold())).border_style(th.error()).padding(ratatui::widgets::Padding::horizontal(1));
-    f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);
+    let block = Block::bordered()
+        .title(Span::styled(title, th.bold()))
+        .border_style(th.error())
+        .padding(ratatui::widgets::Padding::horizontal(1));
+    f.render_widget(
+        Paragraph::new(text)
+            .block(block)
+            .wrap(ratatui::widgets::Wrap { trim: false }),
+        b,
+    );
 }
 
 /// The question when a quit was held back (`App::quit_ask`): why, what quitting now loses
@@ -942,13 +1508,33 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
 fn quit_ask(f: &mut Frame, app: &App, area: Rect) {
     let th = app.theme;
     let boxed = area.width >= QUIT_BOX.0 && area.height >= QUIT_BOX.1;
-    let (w, h) = if boxed { (area.width.saturating_sub(4).min(68), area.height.saturating_sub(2)) } else { (area.width, area.height) };
+    let (w, h) = if boxed {
+        (
+            area.width.saturating_sub(4).min(68),
+            area.height.saturating_sub(2),
+        )
+    } else {
+        (area.width, area.height)
+    };
     let inner = if boxed { w.saturating_sub(4) } else { w }.max(1) as usize;
     let (title, border) = (tr("Not quit: not all could be saved"), th.error());
     let why = app.quit_why.clone();
     let loss = app.quit_ask.clone().unwrap_or_default();
-    let keys = [("y", tr("Quit anyway")), ("q", tr("Try again")), ("Esc", tr("Stay"))];
-    let rows = quit_rows(&QuitText { title: (!boxed).then_some(title), why: &why, loss: [quit_loss(&loss, false), quit_loss(&loss, true)], keys: &keys }, inner, h as usize);
+    let keys = [
+        ("y", tr("Quit anyway")),
+        ("q", tr("Try again")),
+        ("Esc", tr("Stay")),
+    ];
+    let rows = quit_rows(
+        &QuitText {
+            title: (!boxed).then_some(title),
+            why: &why,
+            loss: [quit_loss(&loss, false), quit_loss(&loss, true)],
+            keys: &keys,
+        },
+        inner,
+        h as usize,
+    );
     let text: Vec<Line> = rows
         .into_iter()
         .map(|r| match r {
@@ -961,7 +1547,10 @@ fn quit_ask(f: &mut Frame, app: &App, area: Rect) {
                     if i > 0 {
                         spans.push(Span::raw(" ".repeat(gap)));
                     }
-                    spans.extend([Span::styled(key, th.accent().patch(th.bold())), Span::raw(format!(" {what}"))]);
+                    spans.extend([
+                        Span::styled(key, th.accent().patch(th.bold())),
+                        Span::raw(format!(" {what}")),
+                    ]);
                 }
                 Line::from(spans)
             }
@@ -973,9 +1562,17 @@ fn quit_ask(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let h = text.len() as u16 + 2;
-    let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(h) / 3, width: w, height: h };
+    let b = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 3,
+        width: w,
+        height: h,
+    };
     f.render_widget(Clear, b);
-    let block = Block::bordered().title(Span::styled(format!(" {title} "), th.bold())).border_style(border).padding(ratatui::widgets::Padding::horizontal(1));
+    let block = Block::bordered()
+        .title(Span::styled(format!(" {title} "), th.bold()))
+        .border_style(border)
+        .padding(ratatui::widgets::Padding::horizontal(1));
     f.render_widget(Paragraph::new(text).block(block), b);
 }
 
@@ -990,18 +1587,37 @@ const QUIT_BOX: (u16, u16) = (56, 14);
 /// words, for a screen that has not the rows for the others; what is not a file comes first
 /// there, so that it is not what a cut takes away.
 fn quit_loss(loss: &notes_core::app::Loss, short: bool) -> String {
-    let names = loss.edits.iter().map(|rel| tr("“{}”").replacen("{}", &rel_str(rel), 1)).collect::<Vec<_>>().join(", ");
-    let files = if loss.edits.len() > 1 { tr("{} files ({})").replacen("{}", &loss.edits.len().to_string(), 1).replacen("{}", &names, 1) } else { names };
-    let said = if short { tr("Lost on quitting: what was last said to the agent.") } else { tr("Quitting now loses what was said to the agent since its session was last kept.") };
+    let names = loss
+        .edits
+        .iter()
+        .map(|rel| tr("“{}”").replacen("{}", &rel_str(rel), 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let files = if loss.edits.len() > 1 {
+        tr("{} files ({})")
+            .replacen("{}", &loss.edits.len().to_string(), 1)
+            .replacen("{}", &names, 1)
+    } else {
+        names
+    };
+    let said = if short {
+        tr("Lost on quitting: what was last said to the agent.")
+    } else {
+        tr("Quitting now loses what was said to the agent since its session was last kept.")
+    };
     if loss.sessions && loss.edits.is_empty() && !loss.settings {
         return said.to_string();
     }
     let text = match (loss.edits.is_empty(), loss.settings, short) {
-        (true, _, false) => tr("Quitting now loses the changes to the settings and the open tabs; the notes are saved."),
+        (true, _, false) => tr(
+            "Quitting now loses the changes to the settings and the open tabs; the notes are saved.",
+        ),
         (true, _, true) => tr("Lost on quitting: the settings and the open tabs."),
         (false, false, false) => tr("Quitting now loses the changes to {}."),
         (false, false, true) => tr("Lost on quitting: {}."),
-        (false, true, false) => tr("Quitting now loses the changes to {}, and those to the settings and the open tabs."),
+        (false, true, false) => {
+            tr("Quitting now loses the changes to {}, and those to the settings and the open tabs.")
+        }
         (false, true, true) => tr("Lost on quitting: the settings, the open tabs, and {}."),
     };
     let text = text.replacen("{}", &files, 1);
@@ -1021,17 +1637,48 @@ mod quit_loss_tests {
     /// beside the others where there are others.
     #[test]
     fn an_unkept_session_is_said_to_be_lost() {
-        let alone = Loss { sessions: true, ..Loss::default() };
-        assert_eq!(super::quit_loss(&alone, false), "Quitting now loses what was said to the agent since its session was last kept.");
-        assert_eq!(super::quit_loss(&alone, true), "Lost on quitting: what was last said to the agent.");
-        let all = Loss { edits: vec!["A.md".into()], settings: true, sessions: true };
-        assert_eq!(super::quit_loss(&all, false), "Quitting now loses the changes to “A.md”, and those to the settings and the open tabs. Quitting now loses what was said to the agent since its session was last kept.");
-        assert!(super::quit_loss(&all, true).starts_with("Lost on quitting: what was last said to the agent. Lost on quitting: the settings"));
+        let alone = Loss {
+            sessions: true,
+            ..Loss::default()
+        };
+        assert_eq!(
+            super::quit_loss(&alone, false),
+            "Quitting now loses what was said to the agent since its session was last kept."
+        );
+        assert_eq!(
+            super::quit_loss(&alone, true),
+            "Lost on quitting: what was last said to the agent."
+        );
+        let all = Loss {
+            edits: vec!["A.md".into()],
+            settings: true,
+            sessions: true,
+        };
+        assert_eq!(
+            super::quit_loss(&all, false),
+            "Quitting now loses the changes to “A.md”, and those to the settings and the open tabs. Quitting now loses what was said to the agent since its session was last kept."
+        );
+        assert!(super::quit_loss(&all, true).starts_with(
+            "Lost on quitting: what was last said to the agent. Lost on quitting: the settings"
+        ));
         // (as while the save of the settings waits for another program: both are said)
-        let waiting = Loss { settings: true, sessions: true, ..Loss::default() };
-        assert_eq!(super::quit_loss(&waiting, false), "Quitting now loses the changes to the settings and the open tabs; the notes are saved. Quitting now loses what was said to the agent since its session was last kept.");
-        let none = Loss { edits: vec!["A.md".into()], ..Loss::default() };
-        assert_eq!(super::quit_loss(&none, false), "Quitting now loses the changes to “A.md”.");
+        let waiting = Loss {
+            settings: true,
+            sessions: true,
+            ..Loss::default()
+        };
+        assert_eq!(
+            super::quit_loss(&waiting, false),
+            "Quitting now loses the changes to the settings and the open tabs; the notes are saved. Quitting now loses what was said to the agent since its session was last kept."
+        );
+        let none = Loss {
+            edits: vec!["A.md".into()],
+            ..Loss::default()
+        };
+        assert_eq!(
+            super::quit_loss(&none, false),
+            "Quitting now loses the changes to “A.md”."
+        );
     }
 }
 
@@ -1078,16 +1725,29 @@ fn quit_rows(t: &QuitText, w: usize, h: usize) -> Vec<QuitRow> {
         rows
     };
     let full = wrapped(&t.loss[0]);
-    let loss = if full.len() <= free { full } else { cut_rows(wrapped(&t.loss[1]), free) };
+    let loss = if full.len() <= free {
+        full
+    } else {
+        cut_rows(wrapped(&t.loss[1]), free)
+    };
     free -= loss.len();
-    let title: Vec<String> = t.title.filter(|_| free > 0).map(|title| cut(title, w)).into_iter().collect();
+    let title: Vec<String> = t
+        .title
+        .filter(|_| free > 0)
+        .map(|title| cut(title, w))
+        .into_iter()
+        .collect();
     free -= title.len();
     let why = cut_rows(t.why.iter().flat_map(|text| wrapped(text)).collect(), free);
     free -= why.len();
     // (an empty row above the keys first, then one above what is lost)
     let above_keys = free > 0;
     let above_loss = free > 1 && !(title.is_empty() && why.is_empty());
-    let mut rows: Vec<QuitRow> = title.into_iter().map(QuitRow::Title).chain(why.into_iter().map(QuitRow::Plain)).collect();
+    let mut rows: Vec<QuitRow> = title
+        .into_iter()
+        .map(QuitRow::Title)
+        .chain(why.into_iter().map(QuitRow::Plain))
+        .collect();
     if above_loss {
         rows.push(QuitRow::Plain(String::new()));
     }
@@ -1105,7 +1765,12 @@ fn quit_rows(t: &QuitText, w: usize, h: usize) -> Vec<QuitRow> {
 fn quit_keys(keys: &[(&str, &str)], w: usize) -> Vec<QuitRow> {
     let width = |(key, what): &(&str, &str)| key.width() + 1 + what.width();
     let all: usize = keys.iter().map(width).sum();
-    let own = |(key, what): &(&str, &str)| (key.to_string(), cut(what, w.saturating_sub(key.width() + 1)));
+    let own = |(key, what): &(&str, &str)| {
+        (
+            key.to_string(),
+            cut(what, w.saturating_sub(key.width() + 1)),
+        )
+    };
     for gap in [4, 2] {
         if all + gap * keys.len().saturating_sub(1) <= w {
             return vec![QuitRow::Keys(keys.iter().map(own).collect(), gap)];
@@ -1126,19 +1791,38 @@ fn quit_keys(keys: &[(&str, &str)], w: usize) -> Vec<QuitRow> {
 
 /// A box over the screen: `w` wide at most, `h` high, centred, near the top (as the window's
 /// palette stands), with a title and keys in its border.
-fn dialog(f: &mut Frame, app: &App, area: Rect, (w, h): (u16, u16), title: &str, keys: &str, border: Style) -> Rect {
+fn dialog(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    (w, h): (u16, u16),
+    title: &str,
+    keys: &str,
+    border: Style,
+) -> Rect {
     let th = app.theme;
     let w = area.width.saturating_sub(4).min(w).max(1);
     let h = h.min(area.height.saturating_sub(2)).max(3);
-    let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + 2.min(area.height.saturating_sub(h)), width: w, height: h };
+    let b = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + 2.min(area.height.saturating_sub(h)),
+        width: w,
+        height: h,
+    };
     f.render_widget(Clear, b);
-    let mut block = Block::bordered().border_style(border).title(Span::styled(format!(" {} ", tr(title)), th.bold()));
+    let mut block = Block::bordered()
+        .border_style(border)
+        .title(Span::styled(format!(" {} ", tr(title)), th.bold()));
     if !keys.is_empty() {
         block = block.title_bottom(Line::styled(format!(" {keys} "), th.dim()).right_aligned());
     }
     let inner = block.inner(b);
     f.render_widget(block, b);
-    Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner }
+    Rect {
+        x: inner.x + 1,
+        width: inner.width.saturating_sub(2),
+        ..inner
+    }
 }
 
 /// A picker: the line typed into, a rule, the entries that match (the one selected kept in
@@ -1148,19 +1832,46 @@ fn picker(f: &mut Frame, app: &App, area: Rect, p: &pick::Picker) {
     let items = pick::items(app, p);
     let rows = app.picker_rows();
     let h = items.len().clamp(1, rows) as u16 + 4;
-    let keys = format!("Enter {} · Ctrl-t {} · Esc {}", tr("take"), tr("new tab"), tr("close"));
+    let keys = format!(
+        "Enter {} · Ctrl-t {} · Esc {}",
+        tr("take"),
+        tr("new tab"),
+        tr("close")
+    );
     let inner = dialog(f, app, area, (76, h), p.kind.title(), &keys, th.dim());
     let line = Rect { height: 1, ..inner };
     if p.field.text.is_empty() {
-        f.render_widget(Line::from(vec![Span::styled("› ", th.accent()), Span::styled(tr(p.kind.hint()), th.dim())]), line);
+        f.render_widget(
+            Line::from(vec![
+                Span::styled("› ", th.accent()),
+                Span::styled(tr(p.kind.hint()), th.dim()),
+            ]),
+            line,
+        );
         f.set_cursor_position((line.x + 2, line.y));
     } else {
-        field(f, app, line, Span::styled("› ", th.accent()), &p.field, true);
+        field(
+            f,
+            app,
+            line,
+            Span::styled("› ", th.accent()),
+            &p.field,
+            true,
+        );
     }
-    f.render_widget(Line::styled("─".repeat(inner.width as usize), th.dim()), Rect { y: inner.y + 1, ..line });
+    f.render_widget(
+        Line::styled("─".repeat(inner.width as usize), th.dim()),
+        Rect {
+            y: inner.y + 1,
+            ..line
+        },
+    );
     let list = inset(inner, 2);
     if items.is_empty() {
-        f.render_widget(Line::styled(tr("No matches."), th.dim()), Rect { height: 1, ..list });
+        f.render_widget(
+            Line::styled(tr("No matches."), th.dim()),
+            Rect { height: 1, ..list },
+        );
         return;
     }
     let sel = p.sel.min(items.len() - 1);
@@ -1171,8 +1882,21 @@ fn picker(f: &mut Frame, app: &App, area: Rect, p: &pick::Picker) {
         let hint = cut(&it.hint, w / 2);
         let name = cut(&it.name, w.saturating_sub(hint.width() + 2));
         let pad = w.saturating_sub(name.width() + hint.width());
-        let line = Line::from(vec![Span::raw(name), Span::raw(" ".repeat(pad)), Span::styled(hint, th.dim())]);
-        row(f, list, k - top, if k == sel { line.style(th.selected()) } else { line });
+        let line = Line::from(vec![
+            Span::raw(name),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(hint, th.dim()),
+        ]);
+        row(
+            f,
+            list,
+            k - top,
+            if k == sel {
+                line.style(th.selected())
+            } else {
+                line
+            },
+        );
     }
 }
 
@@ -1184,13 +1908,26 @@ fn prompt(f: &mut Frame, app: &App, area: Rect, p: &pick::Prompt) {
     let inner = dialog(f, app, area, (64, 5), p.title(app), &keys, th.dim());
     let line = Rect { height: 1, ..inner };
     // (a password is typed unseen: a dot for each letter)
-    let dots = p.ask.masked().then(|| pick::Field { text: "•".repeat(p.field.text.chars().count()), ..p.field.clone() });
-    field(f, app, line, Span::styled("› ", th.accent()), dots.as_ref().unwrap_or(&p.field), true);
+    let dots = p.ask.masked().then(|| pick::Field {
+        text: "•".repeat(p.field.text.chars().count()),
+        ..p.field.clone()
+    });
+    field(
+        f,
+        app,
+        line,
+        Span::styled("› ", th.accent()),
+        dots.as_ref().unwrap_or(&p.field),
+        true,
+    );
     let under = match &p.error {
         Some(e) => Line::styled(e.clone(), th.error()),
         None => Line::styled(p.hint(app), th.dim()),
     };
-    f.render_widget(Paragraph::new(under).wrap(ratatui::widgets::Wrap { trim: true }), inset(inner, 1));
+    f.render_widget(
+        Paragraph::new(under).wrap(ratatui::widgets::Wrap { trim: true }),
+        inset(inner, 1),
+    );
 }
 
 /// The question before a file or folder goes to the trash, in the window's words.
@@ -1199,20 +1936,49 @@ fn confirm(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
     let text = vec![
         Line::raw(tr("Move “{}” to the vault's trash?").replace("{}", &rel_str(rel))),
         Line::raw(""),
-        Line::from(vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr("Delete"))), Span::styled("n", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr("Cancel")))]),
+        Line::from(vec![
+            Span::styled("y", th.accent().patch(th.bold())),
+            Span::raw(format!(" {}    ", tr("Delete"))),
+            Span::styled("n", th.accent().patch(th.bold())),
+            Span::raw(format!(" {}", tr("Cancel"))),
+        ]),
     ];
     // (as high as its words wrap to, a row to spare)
-    let inner_w = area.width.saturating_sub(4).min(64).saturating_sub(4).max(1) as usize;
-    let rows: usize = text.iter().map(|l| l.width().div_ceil(inner_w).max(1)).sum();
-    let inner = dialog(f, app, area, (64, rows as u16 + 2 + (rows > 3) as u16), "Delete file", "", th.error());
-    f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), inner);
+    let inner_w = area
+        .width
+        .saturating_sub(4)
+        .min(64)
+        .saturating_sub(4)
+        .max(1) as usize;
+    let rows: usize = text
+        .iter()
+        .map(|l| l.width().div_ceil(inner_w).max(1))
+        .sum();
+    let inner = dialog(
+        f,
+        app,
+        area,
+        (64, rows as u16 + 2 + (rows > 3) as u16),
+        "Delete file",
+        "",
+        th.error(),
+    );
+    f.render_widget(
+        Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
+        inner,
+    );
 }
 
 /// `line` with the byte ranges `marks` of its text (in their order) marked, the one that is
 /// `true` as the match moved to. A character as it is seen (`read::glyphs`: an emoji of
 /// several joined, a letter with its accents) is marked whole where a part of it is found:
 /// cut into two styles it would be drawn as two signs, wider than the row was made for.
-fn mark_ranges(line: &Line<'static>, marks: &[(usize, usize, bool)], mark: Style, current: Style) -> Line<'static> {
+fn mark_ranges(
+    line: &Line<'static>,
+    marks: &[(usize, usize, bool)],
+    mark: Style,
+    current: Style,
+) -> Line<'static> {
     let mut out = vec![];
     let mut at = 0;
     let mut remaining = marks;
@@ -1224,10 +1990,20 @@ fn mark_ranges(line: &Line<'static>, marks: &[(usize, usize, bool)], mark: Style
         }
         let marks = &remaining[..remaining.partition_point(|m| m.0 < end)];
         // (plain letters are each their own: nothing to look up)
-        let glyphs = if text.is_ascii() || marks.is_empty() { vec![] } else { crate::read::glyphs(text) };
+        let glyphs = if text.is_ascii() || marks.is_empty() {
+            vec![]
+        } else {
+            crate::read::glyphs(text)
+        };
         // the byte `x` of the span, or where the character it is inside of starts or ends
         let whole = |x: usize, up: bool| match glyphs.get(glyphs.partition_point(|g| g.b <= x)) {
-            Some(g) if g.a < x => if up { g.b } else { g.a },
+            Some(g) if g.a < x => {
+                if up {
+                    g.b
+                } else {
+                    g.a
+                }
+            }
             _ => x,
         };
         // what is marked of this span; two matches in one character are one mark
@@ -1246,7 +2022,10 @@ fn mark_ranges(line: &Line<'static>, marks: &[(usize, usize, bool)], mark: Style
         let mut from = 0;
         for (a, b, cur) in mine {
             out.push(Span::styled(text[from..a].to_string(), sp.style));
-            out.push(Span::styled(text[a..b].to_string(), sp.style.patch(if cur { current } else { mark })));
+            out.push(Span::styled(
+                text[a..b].to_string(),
+                sp.style.patch(if cur { current } else { mark }),
+            ));
             from = b;
         }
         out.push(Span::styled(text[from..].to_string(), sp.style));
@@ -1260,22 +2039,45 @@ fn mark_ranges(line: &Line<'static>, marks: &[(usize, usize, bool)], mark: Style
 fn base_tab(f: &mut Frame, app: &App, r: Rect) {
     let th = app.theme;
     let c = content(r);
-    let Some(s) = app.base_shown_in(c.width as usize, c.height as usize) else { return };
+    let Some(s) = app.base_shown_in(c.width as usize, c.height as usize) else {
+        return;
+    };
     let mut lines: Vec<Line> = s.frame.head[..s.head].to_vec();
-    lines.extend(s.frame.lines(&s.made, th, s.view.top, s.view.top + s.body, Some(s.view.sel)));
+    lines.extend(s.frame.lines(
+        &s.made,
+        th,
+        s.view.top,
+        s.view.top + s.body,
+        Some(s.view.sel),
+    ));
     f.render_widget(Paragraph::new(lines), c);
     // the last row: the rows, and the columns shown where not all are
     let (first, last, n) = s.frame.cols;
     let rows = s.made.layout.rows();
-    let mut info = format!("{rows} {}", tr(if rows == 1 { "result" } else { "results" }));
+    let mut info = format!(
+        "{rows} {}",
+        tr(if rows == 1 { "result" } else { "results" })
+    );
     if n > 0 && (first > 0 || last < n) {
-        info.push_str(&format!("  ·  {} {}–{} / {n}  (h l)", tr("columns"), first + 1, last));
+        info.push_str(&format!(
+            "  ·  {} {}–{} / {n}  (h l)",
+            tr("columns"),
+            first + 1,
+            last
+        ));
     }
     if s.made.layout.lines() > s.body {
         info.push_str(&format!("  ·  {} {}", tr("row"), s.view.sel + 1));
     }
     if s.footer {
-        f.render_widget(Line::styled(cut(&info, c.width as usize), th.dim()), Rect { y: c.bottom() - 1, height: 1, ..c });
+        f.render_widget(
+            Line::styled(cut(&info, c.width as usize), th.dim()),
+            Rect {
+                y: c.bottom() - 1,
+                height: 1,
+                ..c
+            },
+        );
     }
 }
 
@@ -1286,11 +2088,25 @@ fn recovery(f: &mut Frame, app: &App, r: Rect) {
     let th = app.theme;
     let Some(rec) = &app.recovery else { return };
     let c = content(r);
-    let title = Line::from(vec![Span::styled(tr("File recovery"), th.heading(2)), Span::styled(format!("   {}", tr("Esc closes · Enter opens · h back · r restore · y copy · D changes")), th.dim())]);
+    let title = Line::from(vec![
+        Span::styled(tr("File recovery"), th.heading(2)),
+        Span::styled(
+            format!(
+                "   {}",
+                tr("Esc closes · Enter opens · h back · r restore · y copy · D changes")
+            ),
+            th.dim(),
+        ),
+    ]);
     f.render_widget(title, Rect { height: 1, ..c });
     let body = inset(c, 2);
     if rec.files.is_empty() {
-        f.render_widget(Paragraph::new(tr("No snapshots yet. They are taken while you edit notes.")).style(th.dim()).wrap(ratatui::widgets::Wrap { trim: true }), body);
+        f.render_widget(
+            Paragraph::new(tr("No snapshots yet. They are taken while you edit notes."))
+                .style(th.dim())
+                .wrap(ratatui::widgets::Wrap { trim: true }),
+            body,
+        );
         return;
     }
     let (list, view) = recovery_panes(r);
@@ -1299,13 +2115,24 @@ fn recovery(f: &mut Frame, app: &App, r: Rect) {
     // the list: the files, or the snapshots of the one opened under its name
     let (names, sel, head): (Vec<String>, usize, Option<String>) = match &rec.snaps {
         // (a line of its own for each, also for two of one minute or one second: `snap_labels`)
-        Some(snaps) => (snap_labels(&snaps.iter().map(|(ts, _)| *ts).collect::<Vec<_>>()), rec.snap, rec.entry().map(|e| e.label.clone())),
-        None => (rec.files.iter().map(|e| e.label.clone()).collect(), rec.file, None),
+        Some(snaps) => (
+            snap_labels(&snaps.iter().map(|(ts, _)| *ts).collect::<Vec<_>>()),
+            rec.snap,
+            rec.entry().map(|e| e.label.clone()),
+        ),
+        None => (
+            rec.files.iter().map(|e| e.label.clone()).collect(),
+            rec.file,
+            None,
+        ),
     };
     let mut top = 0;
     let mut y = list;
     if let Some(hd) = head {
-        f.render_widget(Line::styled(cut(&format!("‹ {hd}"), lw as usize), th.bold()), Rect { height: 1, ..list });
+        f.render_widget(
+            Line::styled(cut(&format!("‹ {hd}"), lw as usize), th.bold()),
+            Rect { height: 1, ..list },
+        );
         y = inset(list, 1);
     }
     let rows = y.height as usize;
@@ -1314,20 +2141,47 @@ fn recovery(f: &mut Frame, app: &App, r: Rect) {
     }
     for (k, n) in names.iter().enumerate().skip(top).take(rows.min(h)) {
         let line = Line::raw(cut(n, lw as usize));
-        row(f, y, k - top, if k == sel { line.style(if app.focus == Focus::Main { th.selected() } else { th.selected_idle() }) } else { line });
+        row(
+            f,
+            y,
+            k - top,
+            if k == sel {
+                line.style(if app.focus == Focus::Main {
+                    th.selected()
+                } else {
+                    th.selected_idle()
+                })
+            } else {
+                line
+            },
+        );
     }
     if names.is_empty() {
-        f.render_widget(Line::styled(tr("No snapshots."), th.dim()), Rect { height: 1, ..y });
+        f.render_widget(
+            Line::styled(tr("No snapshots."), th.dim()),
+            Rect { height: 1, ..y },
+        );
     }
     // the snapshot, or what to do
     let Some(rows) = app.recovery_rows(view.width as usize) else {
-        let hint = if rec.snaps.is_none() { tr("Enter shows the snapshots of the file.") } else { tr("Choose a snapshot on the left.") };
-        f.render_widget(Paragraph::new(hint).style(th.dim()).wrap(ratatui::widgets::Wrap { trim: true }), view);
+        let hint = if rec.snaps.is_none() {
+            tr("Enter shows the snapshots of the file.")
+        } else {
+            tr("Choose a snapshot on the left.")
+        };
+        f.render_widget(
+            Paragraph::new(hint)
+                .style(th.dim())
+                .wrap(ratatui::widgets::Wrap { trim: true }),
+            view,
+        );
         return;
     };
     // (the rows are as wide as the view already: what is scrolled by is what is seen, and
     // no row of a long snapshot is counted in a number too small for it)
-    let top = rec.scroll.min(rows.len().saturating_sub(view.height as usize));
+    let top = rec
+        .scroll
+        .min(rows.len().saturating_sub(view.height as usize));
     let end = rows.len().min(top + view.height as usize);
     f.render_widget(Paragraph::new(rows[top..end].to_vec()), view);
 }
@@ -1336,7 +2190,12 @@ fn recovery(f: &mut Frame, app: &App, r: Rect) {
 pub(crate) fn recovery_panes(main: Rect) -> (Rect, Rect) {
     let body = inset(content(main), 2);
     let lw = (body.width / 3).clamp(16.min(body.width), 40);
-    let [list, _, view] = Layout::horizontal([Constraint::Length(lw), Constraint::Length(1), Constraint::Min(1)]).areas(body);
+    let [list, _, view] = Layout::horizontal([
+        Constraint::Length(lw),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(body);
     (list, view)
 }
 
@@ -1346,26 +2205,58 @@ pub(crate) fn recovery_panes(main: Rect) -> (Rect, Rect) {
 /// with their lines ending alike (a snapshot holds the bytes of its file, `\r\n` and all;
 /// a note is held with `\n`): only what is shown, the snapshot is restored and copied as
 /// it is.
-pub(crate) fn recovery_rows(app: &App, text: &Result<String, String>, now: Option<&Now>, w: usize) -> Vec<Line<'static>> {
+pub(crate) fn recovery_rows(
+    app: &App,
+    text: &Result<String, String>,
+    now: Option<&Now>,
+    w: usize,
+) -> Vec<Line<'static>> {
     use notes_core::md::{Eol, unify};
     use notes_core::snapshots::{Diff, fmt_ts, line_diff};
     let th = app.theme;
-    let Some(rec) = &app.recovery else { return vec![] };
+    let Some(rec) = &app.recovery else {
+        return vec![];
+    };
     let mut rows: Vec<Line<'static>> = vec![];
-    let seen = |c: char| !c.is_whitespace() && unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) > 0;
+    let seen =
+        |c: char| !c.is_whitespace() && unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) > 0;
     let mut put = |mark: &str, text: &str, style: Style| {
-        let shown: String = text.replace('\t', "    ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let shown: String = text
+            .replace('\t', "    ")
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
         let blank = " ".repeat(mark.width());
-        for (i, row) in wrap_rows(&shown, w.saturating_sub(mark.width())).into_iter().enumerate() {
+        for (i, row) in wrap_rows(&shown, w.saturating_sub(mark.width()))
+            .into_iter()
+            .enumerate()
+        {
             let row = format!("{}{row}", if i == 0 { mark } else { &blank });
             rows.push(Line::styled(row, style));
         }
     };
     let plain = Style::default();
     if let Some(e) = rec.entry().filter(|e| e.legacy) {
-        let to = rec.dest().map_or_else(|| tr("Choose a file…").to_string(), |d| rel_str(&d));
-        put("", tr("An earlier version kept these snapshots under a name that more than one file can have. Choose the file to restore."), th.dim());
-        put("", &format!("{} {to}  ({} {})", tr("Restore to"), e.dests.len(), tr("files")), plain);
+        let to = rec
+            .dest()
+            .map_or_else(|| tr("Choose a file…").to_string(), |d| rel_str(&d));
+        put(
+            "",
+            tr(
+                "An earlier version kept these snapshots under a name that more than one file can have. Choose the file to restore.",
+            ),
+            th.dim(),
+        );
+        put(
+            "",
+            &format!(
+                "{} {to}  ({} {})",
+                tr("Restore to"),
+                e.dests.len(),
+                tr("files")
+            ),
+            plain,
+        );
         put("", "", plain);
     }
     let t = match text {
@@ -1373,19 +2264,37 @@ pub(crate) fn recovery_rows(app: &App, text: &Result<String, String>, now: Optio
         Err(e) => {
             // (what there is to see of it: that it cannot be read. It is restored nowhere.)
             let ts = rec.snapshot().map_or(0, |s| s.0);
-            put("", &format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))), th.error());
+            put(
+                "",
+                &format!(
+                    "{} ({e})",
+                    tr("“{}” could not be read, so nothing was changed.")
+                        .replace("{}", &fmt_ts(ts))
+                ),
+                th.error(),
+            );
             return rows;
         }
     };
     // A snapshot with nothing in it to see (an empty one, one of blanks and line breaks):
     // said in a row of its own, before its lines.
-    let nothing = (!t.chars().any(seen)).then(|| tr(if t.is_empty() { "The snapshot is empty." } else { "The snapshot has no text that can be seen." }));
+    let nothing = (!t.chars().any(seen)).then(|| {
+        tr(if t.is_empty() {
+            "The snapshot is empty."
+        } else {
+            "The snapshot has no text that can be seen."
+        })
+    });
     let dest = rec.dest().map(|d| rel_str(&d)).unwrap_or_default();
     let now_of = now;
     match now {
         Some(Now::Note(now) | Now::Text(now)) => {
             // (a note as it is held; a base, a canvas, any other file as it is)
-            let legend = if matches!(now_of, Some(Now::Note(_))) { "− only in the snapshot   + only in the note now" } else { "− only in the snapshot   + only in the file now" };
+            let legend = if matches!(now_of, Some(Now::Note(_))) {
+                "− only in the snapshot   + only in the note now"
+            } else {
+                "− only in the snapshot   + only in the file now"
+            };
             let now = unify(now, Eol::Lf);
             put("", tr(legend), th.dim());
             if let Some(said) = nothing {
@@ -1402,7 +2311,12 @@ pub(crate) fn recovery_rows(app: &App, text: &Result<String, String>, now: Optio
         }
         // nothing stands there: all of the snapshot is what restoring it brings
         Some(Now::Missing) => {
-            put("", &tr("“{}” is not there now: restoring the snapshot brings it back.").replace("{}", &dest), th.dim());
+            put(
+                "",
+                &tr("“{}” is not there now: restoring the snapshot brings it back.")
+                    .replace("{}", &dest),
+                th.dim(),
+            );
             if let Some(said) = nothing {
                 put("", said, th.dim());
             }
@@ -1410,8 +2324,17 @@ pub(crate) fn recovery_rows(app: &App, text: &Result<String, String>, now: Optio
             return rows;
         }
         // nothing to compare with is known: the snapshot as it is, and why
-        Some(Now::Unreadable) => put("", &tr("“{}” cannot be read now, so the snapshot is not compared with it.").replace("{}", &dest), th.error()),
-        Some(Now::Unchosen) => put("", tr("Choose the file to restore to (r): then what changed is shown."), th.dim()),
+        Some(Now::Unreadable) => put(
+            "",
+            &tr("“{}” cannot be read now, so the snapshot is not compared with it.")
+                .replace("{}", &dest),
+            th.error(),
+        ),
+        Some(Now::Unchosen) => put(
+            "",
+            tr("Choose the file to restore to (r): then what changed is shown."),
+            th.dim(),
+        ),
         None => {}
     }
     if let Some(said) = nothing {
@@ -1433,7 +2356,11 @@ fn wrap_rows(text: &str, w: usize) -> Vec<String> {
         let c = g.symbol;
         let cw = c.width();
         while width + cw > w && !cur.is_empty() {
-            let rest = blank.take().filter(|i| *i < cur.len()).map(|i| cur.split_off(i)).unwrap_or_default();
+            let rest = blank
+                .take()
+                .filter(|i| *i < cur.len())
+                .map(|i| cur.split_off(i))
+                .unwrap_or_default();
             rows.push(std::mem::replace(&mut cur, rest));
             width = cur.width();
         }
@@ -1460,7 +2387,13 @@ fn text_of(text: &str, width: usize, room: &mut usize) -> Vec<String> {
         }
         // (as much of it as the rows left hold, less the mark)
         let cells = (*room * width).saturating_sub(2);
-        let mut cut: String = part.chars().scan(0, |used, c| { *used += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0); (*used <= cells).then_some(c) }).collect();
+        let mut cut: String = part
+            .chars()
+            .scan(0, |used, c| {
+                *used += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                (*used <= cells).then_some(c)
+            })
+            .collect();
         cut.push('…');
         *room = 0;
         fit.push(cut);
@@ -1516,25 +2449,71 @@ fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
     // (a text of several paragraphs: a line each. What is asked for is the answers: they
     // have a row of their own at the foot of the window, and what is said above them is
     // cut to the rows that are left — by how much of it there is, and by where it is drawn)
-    let width = area.width.saturating_sub(4).min(64).saturating_sub(4).max(1) as usize;
+    let width = area
+        .width
+        .saturating_sub(4)
+        .min(64)
+        .saturating_sub(4)
+        .max(1) as usize;
     let mut room = usize::from(area.height.saturating_sub(8)).max(1);
-    let text: Vec<Line> = text_of(&text, width, &mut room).into_iter().map(Line::raw).collect();
+    let text: Vec<Line> = text_of(&text, width, &mut room)
+        .into_iter()
+        .map(Line::raw)
+        .collect();
     // (a question with no yes to it: only the way out is named)
-    let mut keys = if yes.is_empty() { vec![] } else { vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr(yes)))] };
+    let mut keys = if yes.is_empty() {
+        vec![]
+    } else {
+        vec![
+            Span::styled("y", th.accent().patch(th.bold())),
+            Span::raw(format!(" {}    ", tr(yes))),
+        ]
+    };
     if let Some((key, does)) = between {
-        keys.extend([Span::styled(key, th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr(does)))]);
+        keys.extend([
+            Span::styled(key, th.accent().patch(th.bold())),
+            Span::raw(format!(" {}    ", tr(does))),
+        ]);
     }
-    keys.extend([Span::styled("n", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr(no)))]);
+    keys.extend([
+        Span::styled("n", th.accent().patch(th.bold())),
+        Span::raw(format!(" {}", tr(no))),
+    ]);
     if let Some((key, does)) = third {
-        keys.extend([Span::raw("    "), Span::styled(key, th.accent().patch(th.bold())), Span::raw(format!(" {}", tr(does)))]);
+        keys.extend([
+            Span::raw("    "),
+            Span::styled(key, th.accent().patch(th.bold())),
+            Span::raw(format!(" {}", tr(does))),
+        ]);
     }
     // (rows for what is said — words may wrap sooner than their width says: counted
     // generously, and clipped where it is still too much — a blank row, the answers)
-    let rows: usize = text.iter().map(|l| (l.width() + width / 3).div_ceil(width).max(1)).sum();
-    let inner = dialog(f, app, area, (64, rows as u16 + 2 + 2 + (rows > 3) as u16), title, "", border);
-    let above = Rect { height: inner.height.saturating_sub(2), ..inner };
-    let answers = Rect { y: inner.y + inner.height.saturating_sub(1), height: inner.height.min(1), ..inner };
-    f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), above);
+    let rows: usize = text
+        .iter()
+        .map(|l| (l.width() + width / 3).div_ceil(width).max(1))
+        .sum();
+    let inner = dialog(
+        f,
+        app,
+        area,
+        (64, rows as u16 + 2 + 2 + (rows > 3) as u16),
+        title,
+        "",
+        border,
+    );
+    let above = Rect {
+        height: inner.height.saturating_sub(2),
+        ..inner
+    };
+    let answers = Rect {
+        y: inner.y + inner.height.saturating_sub(1),
+        height: inner.height.min(1),
+        ..inner
+    };
+    f.render_widget(
+        Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
+        above,
+    );
     f.render_widget(Paragraph::new(Line::from(keys)), answers);
 }
 

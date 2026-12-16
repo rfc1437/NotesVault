@@ -38,9 +38,20 @@ impl Converted {
     pub fn without_pictures(&self) -> String {
         let mut out = String::with_capacity(self.markdown.len());
         for line in self.markdown.split_inclusive('\n') {
-            let picture = line.trim_end().strip_prefix("![").and_then(|l| l.strip_suffix(')')).and_then(|l| l.split_once("]("));
+            let picture = line
+                .trim_end()
+                .strip_prefix("![")
+                .and_then(|l| l.strip_suffix(')'))
+                .and_then(|l| l.split_once("]("));
             match picture {
-                Some((alt, name)) => out.push_str(&format!("*(picture: {})*\n", if alt.trim().is_empty() { name } else { alt.trim() })),
+                Some((alt, name)) => out.push_str(&format!(
+                    "*(picture: {})*\n",
+                    if alt.trim().is_empty() {
+                        name
+                    } else {
+                        alt.trim()
+                    }
+                )),
                 None => out.push_str(line),
             }
         }
@@ -53,10 +64,24 @@ impl Converted {
 pub fn open(bytes: Vec<u8>) -> Option<Converted> {
     let mut pack = Pack::open(bytes)?;
     let body = pack.text("word/document.xml", MAX_XML)?;
-    let styles = pack.text("word/styles.xml", MAX_XML).map(|x| styles(&x)).unwrap_or_default();
-    let lists = pack.text("word/numbering.xml", MAX_XML).map(|x| numbering(&x)).unwrap_or_default();
-    let rels = pack.text("word/_rels/document.xml.rels", MAX_XML).map(|x| rels(&x)).unwrap_or_default();
-    let mut walk = Walk { styles, lists, rels, ..Walk::default() };
+    let styles = pack
+        .text("word/styles.xml", MAX_XML)
+        .map(|x| styles(&x))
+        .unwrap_or_default();
+    let lists = pack
+        .text("word/numbering.xml", MAX_XML)
+        .map(|x| numbering(&x))
+        .unwrap_or_default();
+    let rels = pack
+        .text("word/_rels/document.xml.rels", MAX_XML)
+        .map(|x| rels(&x))
+        .unwrap_or_default();
+    let mut walk = Walk {
+        styles,
+        lists,
+        rels,
+        ..Walk::default()
+    };
     walk.run(&body)?;
     let mut pictures = vec![];
     let mut left = MAX_PICTURES;
@@ -68,15 +93,28 @@ pub fn open(bytes: Vec<u8>) -> Option<Converted> {
         };
         if let Some(bytes) = pack.bytes(&at, MAX_PICTURE.min(left)) {
             left -= bytes.len();
-            pictures.push(Picture { name: name.clone(), bytes });
+            pictures.push(Picture {
+                name: name.clone(),
+                bytes,
+            });
         }
     }
-    Some(Converted { markdown: walk.markdown(), pictures })
+    Some(Converted {
+        markdown: walk.markdown(),
+        pictures,
+    })
 }
 
 /// The value of the attribute `key` of `e`.
 pub(crate) fn attr(e: &BytesStart, key: &str) -> Option<String> {
-    e.attributes().flatten().find(|a| a.key.as_ref() == key).and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()))
+    e.attributes()
+        .flatten()
+        .find(|a| a.key.as_ref() == key)
+        .and_then(|a| {
+            a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .ok()
+                .map(|v| v.into_owned())
+        })
 }
 
 /// Whether a property that is on or off (`<w:b/>`, `<w:b w:val="0"/>`) is on.
@@ -107,7 +145,11 @@ fn styles(xml: &str) -> HashMap<String, Style> {
                         "title" => Some(Style::Heading(1)),
                         "subtitle" => Some(Style::Heading(2)),
                         "quote" | "intense quote" => Some(Style::Quote),
-                        n => n.strip_prefix("heading ").and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| (1..=9).contains(n)).map(|n| Style::Heading(n.min(6))),
+                        n => n
+                            .strip_prefix("heading ")
+                            .and_then(|n| n.trim().parse::<u8>().ok())
+                            .filter(|n| (1..=9).contains(n))
+                            .map(|n| Style::Heading(n.min(6))),
                     };
                     if let (Some(id), Some(style)) = (&id, style) {
                         found.insert(id.clone(), style);
@@ -115,10 +157,13 @@ fn styles(xml: &str) -> HashMap<String, Style> {
                 }
                 // (a style of the user's own that is a level of the outline)
                 "w:outlineLvl" => {
-                    if let (Some(id), Some(n)) = (&id, attr(&e, "w:val").and_then(|v| v.parse::<u8>().ok()))
+                    if let (Some(id), Some(n)) =
+                        (&id, attr(&e, "w:val").and_then(|v| v.parse::<u8>().ok()))
                         && n < 9
                     {
-                        found.entry(id.clone()).or_insert(Style::Heading((n + 1).min(6)));
+                        found
+                            .entry(id.clone())
+                            .or_insert(Style::Heading((n + 1).min(6)));
                     }
                 }
                 _ => {}
@@ -137,7 +182,8 @@ fn numbering(xml: &str) -> HashMap<(String, u8), bool> {
     // (the levels are those of an abstract list, which a list refers to)
     let mut levels: HashMap<(String, u8), bool> = HashMap::new();
     let mut of: Vec<(String, String)> = vec![];
-    let (mut abs, mut lvl, mut num): (Option<String>, Option<u8>, Option<String>) = (None, None, None);
+    let (mut abs, mut lvl, mut num): (Option<String>, Option<u8>, Option<String>) =
+        (None, None, None);
     let mut r = Reader::from_str(xml);
     loop {
         match r.read_event() {
@@ -146,7 +192,10 @@ fn numbering(xml: &str) -> HashMap<(String, u8), bool> {
                 "w:lvl" => lvl = attr(&e, "w:ilvl").and_then(|v| v.parse().ok()),
                 "w:numFmt" => {
                     if let (Some(a), Some(l)) = (&abs, lvl) {
-                        levels.insert((a.clone(), l), attr(&e, "w:val").as_deref() != Some("bullet"));
+                        levels.insert(
+                            (a.clone(), l),
+                            attr(&e, "w:val").as_deref() != Some("bullet"),
+                        );
                     }
                 }
                 "w:num" => num = attr(&e, "w:numId"),
@@ -196,7 +245,12 @@ pub(crate) fn relationships(xml: &str) -> Vec<Rel> {
         match r.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == "Relationship" => {
                 if let (Some(id), Some(target)) = (attr(&e, "Id"), attr(&e, "Target")) {
-                    found.push(Rel { id, kind: attr(&e, "Type").unwrap_or_default(), target, external: attr(&e, "TargetMode").as_deref() == Some("External") });
+                    found.push(Rel {
+                        id,
+                        kind: attr(&e, "Type").unwrap_or_default(),
+                        target,
+                        external: attr(&e, "TargetMode").as_deref() == Some("External"),
+                    });
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -209,7 +263,10 @@ pub(crate) fn relationships(xml: &str) -> Vec<Rel> {
 /// What the text of a document refers to by an id (`…/_rels/….rels`): the address of a
 /// link, the file of a picture.
 pub(crate) fn rels(xml: &str) -> HashMap<String, String> {
-    relationships(xml).into_iter().map(|r| (r.id, r.target)).collect()
+    relationships(xml)
+        .into_iter()
+        .map(|r| (r.id, r.target))
+        .collect()
 }
 
 /// How a piece of a paragraph is written.
@@ -277,7 +334,15 @@ impl Walk {
                 Event::Eof => break,
                 // (what a newer program wrote twice, the second time for older ones; and
                 // what a paragraph or a run was before a change that is tracked)
-                Event::Start(e) if self.skip > 0 || matches!(e.name().as_ref(), "mc:Fallback" | "w:pPrChange" | "w:rPrChange") => self.skip += 1,
+                Event::Start(e)
+                    if self.skip > 0
+                        || matches!(
+                            e.name().as_ref(),
+                            "mc:Fallback" | "w:pPrChange" | "w:rPrChange"
+                        ) =>
+                {
+                    self.skip += 1
+                }
                 Event::End(_) if self.skip > 0 => self.skip -= 1,
                 _ if self.skip > 0 => {}
                 Event::Start(e) => self.start(&e, false),
@@ -329,11 +394,19 @@ impl Walk {
                 }
             }
             "w:ilvl" if self.in_ppr => {
-                if let (Some(p), Some(l)) = (self.paras.last_mut(), val().and_then(|v| v.parse::<u8>().ok())) {
+                if let (Some(p), Some(l)) = (
+                    self.paras.last_mut(),
+                    val().and_then(|v| v.parse::<u8>().ok()),
+                ) {
                     p.item = Some((p.item.take().map(|i| i.0).unwrap_or_default(), l));
                 }
             }
-            "w:r" if !empty => self.fmt = Fmt { link: self.fmt.link.clone(), ..Fmt::default() },
+            "w:r" if !empty => {
+                self.fmt = Fmt {
+                    link: self.fmt.link.clone(),
+                    ..Fmt::default()
+                }
+            }
             "w:rPr" if !empty && !self.in_ppr => self.in_rpr = true,
             "w:b" if self.in_rpr => self.fmt.bold = on(e),
             "w:i" if self.in_rpr => self.fmt.italic = on(e),
@@ -345,7 +418,9 @@ impl Walk {
             "w:noBreakHyphen" => self.text("-"),
             "w:hyperlink" if !empty => {
                 // (an address of the web or of mail; a place in the document itself is no link here)
-                self.fmt.link = attr(e, "r:id").and_then(|id| self.rels.get(&id).cloned()).filter(|u| !u.is_empty());
+                self.fmt.link = attr(e, "r:id")
+                    .and_then(|id| self.rels.get(&id).cloned())
+                    .filter(|u| !u.is_empty());
             }
             "wp:docPr" => self.alt = attr(e, "descr").unwrap_or_default(),
             "a:blip" => self.picture(attr(e, "r:embed")),
@@ -357,7 +432,9 @@ impl Walk {
 
     /// The picture the document refers to by `id` stands here.
     fn picture(&mut self, id: Option<String>) {
-        let Some(target) = id.and_then(|id| self.rels.get(&id).cloned()) else { return };
+        let Some(target) = id.and_then(|id| self.rels.get(&id).cloned()) else {
+            return;
+        };
         let name = target.rsplit('/').next().unwrap_or(&target).to_string();
         let alt = std::mem::take(&mut self.alt).replace(['\n', '\r', '[', ']'], " ");
         let line = if crate::kind(&name) == crate::Kind::Image {
@@ -367,7 +444,14 @@ impl Walk {
             format!("![{}]({name})", alt.trim())
         } else {
             // (a drawing in a format no view shows: named, so that it is not lost without a word)
-            format!("*(picture: {})*", if alt.trim().is_empty() { name.as_str() } else { alt.trim() })
+            format!(
+                "*(picture: {})*",
+                if alt.trim().is_empty() {
+                    name.as_str()
+                } else {
+                    alt.trim()
+                }
+            )
         };
         if let Some(p) = self.paras.last_mut() {
             p.pictures.push(line);
@@ -402,7 +486,12 @@ impl Walk {
                 let Some(g) = self.grids.pop() else { return };
                 match self.grids.last_mut() {
                     // (a table in a cell of a table: its text, row by row)
-                    Some(outer) => outer.cell.extend(g.rows.iter().map(|r| r.join(" · ")).filter(|r| !r.trim().is_empty())),
+                    Some(outer) => outer.cell.extend(
+                        g.rows
+                            .iter()
+                            .map(|r| r.join(" · "))
+                            .filter(|r| !r.trim().is_empty()),
+                    ),
                     None => {
                         if let Some(t) = table(&g.rows) {
                             self.out.push((t, false));
@@ -422,18 +511,36 @@ impl Walk {
         if let Some(g) = self.grids.last_mut() {
             // (in a cell: one line, a bar would end the cell)
             let line = text.replace('\n', "<br>").replace('|', "\\|");
-            g.cell.extend([line].into_iter().chain(p.pictures).filter(|l| !l.trim().is_empty()));
+            g.cell.extend(
+                [line]
+                    .into_iter()
+                    .chain(p.pictures)
+                    .filter(|l| !l.trim().is_empty()),
+            );
             return;
         }
         let item = p.item.filter(|(id, _)| !id.is_empty());
         let block = match (style, &item) {
             _ if text.trim().is_empty() => None,
-            (Some(Style::Heading(n)), _) => Some((format!("{} {}", "#".repeat(n as usize), text.replace('\n', " ")), false)),
+            (Some(Style::Heading(n)), _) => Some((
+                format!("{} {}", "#".repeat(n as usize), text.replace('\n', " ")),
+                false,
+            )),
             (_, Some((id, level))) => {
-                let counted = self.lists.get(&(id.clone(), *level)).copied().unwrap_or(false);
+                let counted = self
+                    .lists
+                    .get(&(id.clone(), *level))
+                    .copied()
+                    .unwrap_or(false);
                 let indent = "  ".repeat(*level as usize);
                 let marker = if counted { "1." } else { "-" };
-                Some((format!("{indent}{marker} {}", text.replace('\n', &format!("\n{indent}  "))), true))
+                Some((
+                    format!(
+                        "{indent}{marker} {}",
+                        text.replace('\n', &format!("\n{indent}  "))
+                    ),
+                    true,
+                ))
             }
             (Some(Style::Quote), _) => Some((format!("> {}", text.replace('\n', "\n> ")), false)),
             _ => Some((text, false)),
@@ -476,7 +583,12 @@ pub(crate) fn inline(pieces: &[(String, Fmt)], plain: bool) -> String {
         let mut part = String::new();
         while j < pieces.len() && pieces[j].1.link == *link {
             let (text, f) = &pieces[j];
-            let mark = format!("{}{}{}", if f.strike { "~~" } else { "" }, if f.bold && !plain { "**" } else { "" }, if f.italic { "*" } else { "" });
+            let mark = format!(
+                "{}{}{}",
+                if f.strike { "~~" } else { "" },
+                if f.bold && !plain { "**" } else { "" },
+                if f.italic { "*" } else { "" }
+            );
             // (the marks close in the order opposite to the one they open in)
             let (open, close) = (mark.clone(), mark.chars().rev().collect::<String>());
             let inner = text.trim();
@@ -485,8 +597,20 @@ pub(crate) fn inline(pieces: &[(String, Fmt)], plain: bool) -> String {
             } else {
                 // (what stands around a text is written right at it: `**bold** `, never
                 // `**bold **`; and line by line: a mark does not reach over a line break)
-                let (lead, trail) = (&text[..text.len() - text.trim_start().len()], &text[text.trim_end().len()..]);
-                let marked: Vec<String> = inner.split('\n').map(|l| if l.trim().is_empty() { l.to_string() } else { format!("{open}{}{close}", l.trim()) }).collect();
+                let (lead, trail) = (
+                    &text[..text.len() - text.trim_start().len()],
+                    &text[text.trim_end().len()..],
+                );
+                let marked: Vec<String> = inner
+                    .split('\n')
+                    .map(|l| {
+                        if l.trim().is_empty() {
+                            l.to_string()
+                        } else {
+                            format!("{open}{}{close}", l.trim())
+                        }
+                    })
+                    .collect();
                 part.push_str(&format!("{lead}{}{trail}", marked.join("\n")));
             }
             j += 1;
@@ -494,9 +618,19 @@ pub(crate) fn inline(pieces: &[(String, Fmt)], plain: bool) -> String {
         match link {
             Some(url) if !part.trim().is_empty() => {
                 let shown = part.trim().replace('\n', " ");
-                let (lead, trail) = (&part[..part.len() - part.trim_start().len()], &part[part.trim_end().len()..]);
+                let (lead, trail) = (
+                    &part[..part.len() - part.trim_start().len()],
+                    &part[part.trim_end().len()..],
+                );
                 // (an address as its own text needs no brackets)
-                if shown == *url { out.push_str(&format!("{lead}<{url}>{trail}")) } else { out.push_str(&format!("{lead}[{shown}]({}){trail}", url.replace(' ', "%20").replace(')', "%29"))) }
+                if shown == *url {
+                    out.push_str(&format!("{lead}<{url}>{trail}"))
+                } else {
+                    out.push_str(&format!(
+                        "{lead}[{shown}]({}){trail}",
+                        url.replace(' ', "%20").replace(')', "%29")
+                    ))
+                }
             }
             _ => out.push_str(&part),
         }
@@ -511,7 +645,15 @@ pub(crate) fn table(rows: &[Vec<String>]) -> Option<String> {
     if cols == 0 || rows.iter().all(|r| r.iter().all(|c| c.trim().is_empty())) {
         return None;
     }
-    let line = |row: &[String]| format!("| {} |", (0..cols).map(|i| row.get(i).map(String::as_str).unwrap_or_default()).collect::<Vec<_>>().join(" | "));
+    let line = |row: &[String]| {
+        format!(
+            "| {} |",
+            (0..cols)
+                .map(|i| row.get(i).map(String::as_str).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        )
+    };
     let mut out = vec![line(&rows[0]), format!("|{}", " --- |".repeat(cols))];
     out.extend(rows[1..].iter().map(|r| line(r)));
     Some(out.join("\n"))
@@ -536,14 +678,34 @@ pub mod fixture {
         const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         const PKG: &str = "http://schemas.openxmlformats.org/package/2006";
         let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
-        let ns = format!("xmlns:w=\"{W}\" xmlns:r=\"{R}\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"");
+        let ns = format!(
+            "xmlns:w=\"{W}\" xmlns:r=\"{R}\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\""
+        );
         let document = format!("{head}<w:document {ns}><w:body>{body}</w:body></w:document>");
-        let style = |id: &str, name: &str| format!("<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/></w:style>");
-        let styles = format!("{head}<w:styles xmlns:w=\"{W}\">{}{}{}{}</w:styles>", style("Heading1", "heading 1"), style("Heading2", "heading 2"), style("Title", "Title"), style("Quote", "Quote"));
-        let numbering = format!("{head}<w:numbering xmlns:w=\"{W}\"><w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/></w:lvl><w:lvl w:ilvl=\"1\"><w:numFmt w:val=\"bullet\"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId=\"1\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"decimal\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num></w:numbering>");
-        let rels = format!("{head}<Relationships xmlns=\"{PKG}/relationships\"><Relationship Id=\"rId1\" Type=\"{R}/hyperlink\" Target=\"https://example.org/a b\" TargetMode=\"External\"/><Relationship Id=\"rId2\" Type=\"{R}/image\" Target=\"media/image1.png\"/><Relationship Id=\"rId3\" Type=\"{R}/image\" Target=\"media/chart.emf\"/></Relationships>");
-        let root = format!("{head}<Relationships xmlns=\"{PKG}/relationships\"><Relationship Id=\"rId1\" Type=\"{R}/officeDocument\" Target=\"word/document.xml\"/></Relationships>");
-        let types = format!("{head}<Types xmlns=\"{PKG}/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>");
+        let style = |id: &str, name: &str| {
+            format!(
+                "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/></w:style>"
+            )
+        };
+        let styles = format!(
+            "{head}<w:styles xmlns:w=\"{W}\">{}{}{}{}</w:styles>",
+            style("Heading1", "heading 1"),
+            style("Heading2", "heading 2"),
+            style("Title", "Title"),
+            style("Quote", "Quote")
+        );
+        let numbering = format!(
+            "{head}<w:numbering xmlns:w=\"{W}\"><w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/></w:lvl><w:lvl w:ilvl=\"1\"><w:numFmt w:val=\"bullet\"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId=\"1\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"decimal\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num></w:numbering>"
+        );
+        let rels = format!(
+            "{head}<Relationships xmlns=\"{PKG}/relationships\"><Relationship Id=\"rId1\" Type=\"{R}/hyperlink\" Target=\"https://example.org/a b\" TargetMode=\"External\"/><Relationship Id=\"rId2\" Type=\"{R}/image\" Target=\"media/image1.png\"/><Relationship Id=\"rId3\" Type=\"{R}/image\" Target=\"media/chart.emf\"/></Relationships>"
+        );
+        let root = format!(
+            "{head}<Relationships xmlns=\"{PKG}/relationships\"><Relationship Id=\"rId1\" Type=\"{R}/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
+        );
+        let types = format!(
+            "{head}<Types xmlns=\"{PKG}/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"
+        );
         zip(&[
             ("[Content_Types].xml", types.as_bytes()),
             ("_rels/.rels", root.as_bytes()),
@@ -558,13 +720,21 @@ pub mod fixture {
 
     /// A paragraph of `text` in the style `style` (empty: none).
     pub fn para(style: &str, text: &str) -> String {
-        let pr = if style.is_empty() { String::new() } else { format!("<w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>") };
+        let pr = if style.is_empty() {
+            String::new()
+        } else {
+            format!("<w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>")
+        };
         format!("<w:p>{pr}<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
     }
 
     /// A short document with a heading, a paragraph, a list, a table and a picture.
     pub fn sample() -> Vec<u8> {
-        let item = |text: &str| format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let item = |text: &str| {
+            format!(
+                "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+            )
+        };
         let cell = |text: &str| format!("<w:tc>{}</w:tc>", para("", text));
         let body = [
             para("Heading1", "Report"),
@@ -587,11 +757,28 @@ mod tests {
     #[test]
     fn a_document_is_read_as_markdown() {
         let doc = open(sample()).unwrap();
-        assert_eq!(doc.markdown, "# Report\n\nFruit is **good**.\n\n- Apple\n- Pear\n\n| Fruit | Count |\n| --- | --- |\n| Apple | 3 |\n\n![A red dot](image1.png)\n");
-        assert_eq!(doc.pictures, [Picture { name: "image1.png".into(), bytes: png() }]);
-        assert!(doc.without_pictures().ends_with("| Apple | 3 |\n\n*(picture: A red dot)*\n"));
+        assert_eq!(
+            doc.markdown,
+            "# Report\n\nFruit is **good**.\n\n- Apple\n- Pear\n\n| Fruit | Count |\n| --- | --- |\n| Apple | 3 |\n\n![A red dot](image1.png)\n"
+        );
+        assert_eq!(
+            doc.pictures,
+            [Picture {
+                name: "image1.png".into(),
+                bytes: png()
+            }]
+        );
+        assert!(
+            doc.without_pictures()
+                .ends_with("| Apple | 3 |\n\n*(picture: A red dot)*\n")
+        );
         // what is no document is none, and no panic
-        for not in [&b""[..], b"plain", &crate::sheets::fixture::zip(&[("a.txt", b"x")]), &crate::sheets::fixture::zip(&[("word/document.xml", b"<w:p><w:r></w:p>")])] {
+        for not in [
+            &b""[..],
+            b"plain",
+            &crate::sheets::fixture::zip(&[("a.txt", b"x")]),
+            &crate::sheets::fixture::zip(&[("word/document.xml", b"<w:p><w:r></w:p>")]),
+        ] {
             assert_eq!(open(not.to_vec()), None);
         }
         assert_eq!(open(docx("")).unwrap(), Converted::default());
@@ -601,8 +788,14 @@ mod tests {
     /// remembers (deleted text, an older form of itself) does not.
     #[test]
     fn styles_marks_links_and_lists_come_over() {
-        let run = |pr: &str, text: &str| format!("<w:r><w:rPr>{pr}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
-        let item = |list: u8, level: u8, text: &str| format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{list}\"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let run = |pr: &str, text: &str| {
+            format!("<w:r><w:rPr>{pr}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
+        };
+        let item = |list: u8, level: u8, text: &str| {
+            format!(
+                "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{list}\"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+            )
+        };
         let body = [
             para("Title", "Plan &amp; more"),
             para("Heading2", "Part &#228;"),

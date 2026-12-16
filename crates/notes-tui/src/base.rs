@@ -3,16 +3,16 @@
 //! summaries), drawn as a table of text. In a base's tab the columns are as wide as their
 //! cells up to a cap and scroll sideways (`first`); embedded in a note they are made
 //! narrower until all of them fit. Read-only: what is edited in a base is edited in the window.
+use crate::read::cols;
 use crate::theme::Theme;
 use notes_core::bases::expr::Index;
 use notes_core::bases::table::{Look, Table};
 use notes_core::clock::Seen;
 use notes_core::i18n::tr;
+use ratatui::buffer::CellWidth;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::path::PathBuf;
-use ratatui::buffer::CellWidth;
-use crate::read::cols;
 
 /// The widest a column is shown in a base's tab.
 pub const CAP: usize = 30;
@@ -28,14 +28,28 @@ pub struct Made {
 
 /// The view of the base `yaml` asked for (in its tab the view by its place, embedded the
 /// one named, else the first), for the note `this` it is embedded in, if any.
-pub fn make(yaml: &str, view: Result<usize, Option<&str>>, ix: &Index, this: Option<usize>, embedded: bool) -> Made {
+pub fn make(
+    yaml: &str,
+    view: Result<usize, Option<&str>>,
+    ix: &Index,
+    this: Option<usize>,
+    embedded: bool,
+) -> Made {
     #[cfg(test)]
     MAKES.with(|n| n.set(n.get() + 1));
     let b = notes_core::bases::Base::parse(yaml);
-    let vi = view.unwrap_or_else(|name| name.and_then(|v| b.views.iter().position(|x| x.name == v)).unwrap_or(0));
-    let (table, seen) = notes_core::clock::seen(|| notes_core::bases::table::table(&b, vi, ix, this, embedded));
+    let vi = view.unwrap_or_else(|name| {
+        name.and_then(|v| b.views.iter().position(|x| x.name == v))
+            .unwrap_or(0)
+    });
+    let (table, seen) =
+        notes_core::clock::seen(|| notes_core::bases::table::table(&b, vi, ix, this, embedded));
     let layout = Layout::of(&table);
-    Made { table, layout, seen }
+    Made {
+        table,
+        layout,
+        seen,
+    }
 }
 
 /// A line under the headings: the label of a group, a row (its group, its place there, its
@@ -61,7 +75,11 @@ impl Layout {
     fn of(t: &Table) -> Layout {
         let ncols = t.heads.len();
         if ncols == 0 {
-            return Layout { natural: vec![], body: vec![], rows: vec![] };
+            return Layout {
+                natural: vec![],
+                body: vec![],
+                rows: vec![],
+            };
         }
         // the width each column needs: its heading, its cells, its summaries
         let mut natural: Vec<usize> = t.heads.iter().map(|h| cols(&shown(h)).max(1)).collect();
@@ -87,7 +105,11 @@ impl Layout {
         if t.total == 0 {
             body.push(Body::Empty);
         }
-        Layout { natural, body, rows }
+        Layout {
+            natural,
+            body,
+            rows,
+        }
     }
 
     /// How many rows the view has, and how many lines under its headings (with the labels
@@ -116,9 +138,19 @@ impl Layout {
     /// under a view that got shorter.
     pub fn top_for(&self, top: usize, sel: usize, body: usize) -> usize {
         let top = top.min(self.body.len().saturating_sub(body));
-        let Some(&line) = self.rows.get(sel).filter(|_| body > 0) else { return top };
-        let lo = if line > 0 && matches!(self.body[line - 1], Body::Label(_)) { line - 1 } else { line };
-        let hi = if matches!(self.body.get(line + 1), Some(Body::Sums(_))) { line + 1 } else { line };
+        let Some(&line) = self.rows.get(sel).filter(|_| body > 0) else {
+            return top;
+        };
+        let lo = if line > 0 && matches!(self.body[line - 1], Body::Label(_)) {
+            line - 1
+        } else {
+            line
+        };
+        let hi = if matches!(self.body.get(line + 1), Some(Body::Sums(_))) {
+            line + 1
+        } else {
+            line
+        };
         let (lo, hi) = if hi - lo < body {
             (lo, hi)
         } else if line - lo < body {
@@ -157,7 +189,9 @@ pub struct Drawn {
 
 /// `s` cut to `w` columns, an ellipsis where it was cut.
 pub fn cut(s: &str, w: usize) -> String {
-    if w == 0 { return String::new(); }
+    if w == 0 {
+        return String::new();
+    }
     let mut used = 0;
     // (what is drawn of `s`, glyph by glyph: control characters are not, so their bytes
     // cannot be counted to cut `s` itself)
@@ -167,7 +201,9 @@ pub fn cut(s: &str, w: usize) -> String {
         if used > w {
             return format!("{kept}…");
         }
-        if used < w { kept.push_str(glyph.symbol); }
+        if used < w {
+            kept.push_str(glyph.symbol);
+        }
     }
     s.to_owned()
 }
@@ -179,7 +215,9 @@ fn pad(s: String, w: usize) -> String {
 
 /// What a cell shows: a control character is a blank (it would move the cursor).
 fn shown(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 // How many views were computed (in a base's tab and embedded): the tests count what a view
@@ -244,11 +282,18 @@ pub fn frame(m: &Made, th: Theme, width: usize, first: usize, fit: bool) -> Fram
         if i > 0 {
             views.push(Span::styled(" · ", th.dim()));
         }
-        views.push(if i == t.view { Span::styled(format!(" {} ", shown(v)), th.bar().patch(th.bold())) } else { Span::styled(shown(v), th.dim()) });
+        views.push(if i == t.view {
+            Span::styled(format!(" {} ", shown(v)), th.bar().patch(th.bold()))
+        } else {
+            Span::styled(shown(v), th.dim())
+        });
     }
     lines.push(cut_line(views, width));
     let note = match t.kind.as_str() {
-        "map" => Some((tr("▢ Map view: the map is not shown in the terminal. Its rows:"), th.placeholder())),
+        "map" => Some((
+            tr("▢ Map view: the map is not shown in the terminal. Its rows:"),
+            th.placeholder(),
+        )),
         "cards" => Some((tr("Cards view, shown as a table."), th.dim())),
         "list" => Some((tr("List view, shown as a table."), th.dim())),
         "kanban" => Some((tr("Kanban view, shown as a table by its groups."), th.dim())),
@@ -258,11 +303,20 @@ pub fn frame(m: &Made, th: Theme, width: usize, first: usize, fit: bool) -> Fram
         lines.push(Line::styled(cut(n, width), st));
     }
     for e in t.errors.iter().take(3) {
-        lines.push(Line::styled(cut(&format!("⚠ {}", shown(e)), width), th.error()));
+        lines.push(Line::styled(
+            cut(&format!("⚠ {}", shown(e)), width),
+            th.error(),
+        ));
     }
     let ncols = t.heads.len();
     if ncols == 0 {
-        return Frame { head: lines, cols: (0, 0, 0), shown: vec![], widths: vec![], width };
+        return Frame {
+            head: lines,
+            cols: (0, 0, 0),
+            shown: vec![],
+            widths: vec![],
+            width,
+        };
     }
     let natural = &m.layout.natural;
     let sep = 3; // " │ "
@@ -270,7 +324,12 @@ pub fn frame(m: &Made, th: Theme, width: usize, first: usize, fit: bool) -> Fram
         let mut w: Vec<usize> = natural.iter().map(|w| (*w).min(CAP)).collect();
         let avail = width.saturating_sub(sep * (ncols - 1)).max(ncols * 3);
         while w.iter().sum::<usize>() > avail {
-            let (i, m) = w.iter().enumerate().max_by_key(|(_, w)| **w).map(|(i, w)| (i, *w)).unwrap();
+            let (i, m) = w
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, w)| **w)
+                .map(|(i, w)| (i, *w))
+                .unwrap();
             if m <= 3 {
                 break;
             }
@@ -297,10 +356,29 @@ pub fn frame(m: &Made, th: Theme, width: usize, first: usize, fit: bool) -> Fram
         (cols, ws)
     };
     let last = shown_cols.last().map_or(0, |c| c + 1);
-    let mut f = Frame { head: lines, cols: (shown_cols.first().copied().unwrap_or(0), last, ncols), shown: shown_cols, widths, width };
-    let heads = f.row_line(f.shown.iter().map(|&c| (shown(&t.heads[c]), th.dim().add_modifier(Modifier::BOLD))).collect(), th);
+    let mut f = Frame {
+        head: lines,
+        cols: (shown_cols.first().copied().unwrap_or(0), last, ncols),
+        shown: shown_cols,
+        widths,
+        width,
+    };
+    let heads = f.row_line(
+        f.shown
+            .iter()
+            .map(|&c| (shown(&t.heads[c]), th.dim().add_modifier(Modifier::BOLD)))
+            .collect(),
+        th,
+    );
     f.head.push(heads);
-    f.head.push(Line::styled(f.widths.iter().map(|w| "─".repeat(*w)).collect::<Vec<_>>().join("─┼─"), th.dim()));
+    f.head.push(Line::styled(
+        f.widths
+            .iter()
+            .map(|w| "─".repeat(*w))
+            .collect::<Vec<_>>()
+            .join("─┼─"),
+        th.dim(),
+    ));
     f
 }
 
@@ -318,7 +396,14 @@ impl Frame {
 
     /// The lines `from..to` under the headings (as far as there are any), the row `sel`
     /// selected: only the cells of these lines are read.
-    pub fn lines(&self, m: &Made, th: Theme, from: usize, to: usize, sel: Option<usize>) -> Vec<Line<'static>> {
+    pub fn lines(
+        &self,
+        m: &Made,
+        th: Theme,
+        from: usize,
+        to: usize,
+        sel: Option<usize>,
+    ) -> Vec<Line<'static>> {
         let t = &m.table;
         let body = &m.layout.body;
         let to = to.min(body.len());
@@ -328,7 +413,13 @@ impl Frame {
                 Body::Label(p) => {
                     let p = &t.parts[p];
                     let sums: Vec<String> = p.summaries.iter().flatten().cloned().collect();
-                    let mut spans = vec![Span::styled(format!("▾ {}", shown(p.label.as_deref().unwrap_or_default())), th.bold()), Span::styled(format!("  {}", p.rows.len()), th.dim())];
+                    let mut spans = vec![
+                        Span::styled(
+                            format!("▾ {}", shown(p.label.as_deref().unwrap_or_default())),
+                            th.bold(),
+                        ),
+                        Span::styled(format!("  {}", p.rows.len()), th.dim()),
+                    ];
                     if !sums.is_empty() {
                         spans.push(Span::styled(format!("  {}", sums.join("  ")), th.dim()));
                     }
@@ -336,10 +427,33 @@ impl Frame {
                 }
                 Body::Row(p, r, i) => {
                     let r = &t.parts[p].rows[r];
-                    let line = self.row_line(self.shown.iter().map(|&c| cell(&r.cells[c], th)).collect(), th);
-                    if sel == Some(i) { line.patch_style(th.selected()) } else { line }
+                    let line = self.row_line(
+                        self.shown.iter().map(|&c| cell(&r.cells[c], th)).collect(),
+                        th,
+                    );
+                    if sel == Some(i) {
+                        line.patch_style(th.selected())
+                    } else {
+                        line
+                    }
                 }
-                Body::Sums(p) => self.row_line(self.shown.iter().map(|&c| (t.parts[p].summaries.get(c).cloned().flatten().unwrap_or_default(), th.dim())).collect(), th),
+                Body::Sums(p) => self.row_line(
+                    self.shown
+                        .iter()
+                        .map(|&c| {
+                            (
+                                t.parts[p]
+                                    .summaries
+                                    .get(c)
+                                    .cloned()
+                                    .flatten()
+                                    .unwrap_or_default(),
+                                th.dim(),
+                            )
+                        })
+                        .collect(),
+                    th,
+                ),
                 Body::Empty => Line::styled(tr("No results"), th.dim()),
             });
         }
@@ -353,7 +467,14 @@ impl Frame {
 pub fn embedded(m: &Made, th: Theme, width: usize) -> Drawn {
     let f = frame(m, th, width, 0, true);
     let head = f.head.len();
-    let rows = (0..m.layout.rows()).filter_map(|i| Some((head + m.layout.line(i)?, m.layout.file(&m.table, i)?.clone()))).collect();
+    let rows = (0..m.layout.rows())
+        .filter_map(|i| {
+            Some((
+                head + m.layout.line(i)?,
+                m.layout.file(&m.table, i)?.clone(),
+            ))
+        })
+        .collect();
     let mut lines = f.head.clone();
     lines.extend(f.lines(m, th, 0, m.layout.lines(), None));
     Drawn { lines, rows }

@@ -149,7 +149,27 @@ impl Run {
     /// A run that could not be started: `why`.
     pub(crate) fn failed(rel: PathBuf, why: String) -> Run {
         let now = Instant::now();
-        Run { rel, active: None, raw: String::new(), shown: 0, rev: 1, state: State::Failed(why), started: now, ended: Some(now), last_out: now, first: None, child: None, stdin: None, rx: None, stderr: vec![], gate: Gate::Script, allowed: false, held: None, asking: None, calls: 0 }
+        Run {
+            rel,
+            active: None,
+            raw: String::new(),
+            shown: 0,
+            rev: 1,
+            state: State::Failed(why),
+            started: now,
+            ended: Some(now),
+            last_out: now,
+            first: None,
+            child: None,
+            stdin: None,
+            rx: None,
+            stderr: vec![],
+            gate: Gate::Script,
+            allowed: false,
+            held: None,
+            asking: None,
+            calls: 0,
+        }
     }
 
     /// Start the runner `worker` on `source`, the script at `rel` in the vault folder
@@ -159,62 +179,100 @@ impl Run {
     /// (a system that looks at every program before it runs it), and the caller is the thread
     /// the app is drawn on. The run is there at once, running; the program follows
     /// (`Event::Spawned`), and is told its script then.
-    pub fn start(worker: &Path, rel: PathBuf, source: String, vault: &Path, limits: Limits, wake: fn()) -> Run {
+    pub fn start(
+        worker: &Path,
+        rel: PathBuf,
+        source: String,
+        vault: &Path,
+        limits: Limits,
+        wake: fn(),
+    ) -> Run {
         let (tx, rx) = channel();
         let now = Instant::now();
-        let first = ToWorker::Start { path: notes_core::paths::rel_str(&rel), source, vault: vault.to_string_lossy().into_owned(), limits };
-        let mut run = Run { rel, active: None, raw: String::new(), shown: 0, rev: 1, state: State::Running, started: now, ended: None, last_out: now, first: Some(first), child: None, stdin: None, rx: Some(rx), stderr: vec![], gate: Gate::Script, allowed: false, held: None, asking: None, calls: 0 };
+        let first = ToWorker::Start {
+            path: notes_core::paths::rel_str(&rel),
+            source,
+            vault: vault.to_string_lossy().into_owned(),
+            limits,
+        };
+        let mut run = Run {
+            rel,
+            active: None,
+            raw: String::new(),
+            shown: 0,
+            rev: 1,
+            state: State::Running,
+            started: now,
+            ended: None,
+            last_out: now,
+            first: Some(first),
+            child: None,
+            stdin: None,
+            rx: Some(rx),
+            stderr: vec![],
+            gate: Gate::Script,
+            allowed: false,
+            held: None,
+            asking: None,
+            calls: 0,
+        };
         let worker = worker.to_path_buf();
-        let started = std::thread::Builder::new().name("notes-script-run".into()).spawn(move || {
-            let mut cmd = Command::new(&worker);
-            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt as _;
-                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up beside the window
-            }
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = tx.send(Event::Unstarted(format!("“{}” ({e})", worker.display())));
-                    return wake();
+        let started = std::thread::Builder::new()
+            .name("notes-script-run".into())
+            .spawn(move || {
+                let mut cmd = Command::new(&worker);
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt as _;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up beside the window
                 }
-            };
-            let (out, err) = (child.stdout.take(), child.stderr.take());
-            let Some(stdin) = child.stdin.take() else {
-                reap(child);
-                let _ = tx.send(Event::Unstarted(format!("“{}”", worker.display())));
-                return wake();
-            };
-            // (nobody waits for it any more: the run was stopped or let go meanwhile)
-            if let Err(std::sync::mpsc::SendError(Event::Spawned(child, _))) = tx.send(Event::Spawned(child, stdin)) {
-                return reap(child);
-            }
-            wake();
-            if let Some(err) = err {
-                let tx = tx.clone();
-                std::thread::spawn(move || {
-                    for line in BufReader::new(err).lines().map_while(Result::ok) {
-                        if tx.send(Event::Stderr(line)).is_err() {
-                            return;
-                        }
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = tx.send(Event::Unstarted(format!("“{}” ({e})", worker.display())));
+                        return wake();
                     }
-                });
-            }
-            for line in out.into_iter().flat_map(|out| BufReader::new(out).lines()) {
-                let Ok(line) = line else { break };
-                let event = match serde_json::from_str::<FromWorker>(&line) {
-                    Ok(m) => Event::Msg(m),
-                    Err(_) => Event::Stderr(line), // (nothing the runner says: shown as what it is)
                 };
-                if tx.send(event).is_err() {
-                    return;
+                let (out, err) = (child.stdout.take(), child.stderr.take());
+                let Some(stdin) = child.stdin.take() else {
+                    reap(child);
+                    let _ = tx.send(Event::Unstarted(format!("“{}”", worker.display())));
+                    return wake();
+                };
+                // (nobody waits for it any more: the run was stopped or let go meanwhile)
+                if let Err(std::sync::mpsc::SendError(Event::Spawned(child, _))) =
+                    tx.send(Event::Spawned(child, stdin))
+                {
+                    return reap(child);
                 }
                 wake();
-            }
-            let _ = tx.send(Event::Eof);
-            wake();
-        });
+                if let Some(err) = err {
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(err).lines().map_while(Result::ok) {
+                            if tx.send(Event::Stderr(line)).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+                for line in out.into_iter().flat_map(|out| BufReader::new(out).lines()) {
+                    let Ok(line) = line else { break };
+                    let event = match serde_json::from_str::<FromWorker>(&line) {
+                        Ok(m) => Event::Msg(m),
+                        Err(_) => Event::Stderr(line), // (nothing the runner says: shown as what it is)
+                    };
+                    if tx.send(event).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+                let _ = tx.send(Event::Eof);
+                wake();
+            });
         if let Err(e) = started {
             run.unstarted(e.to_string());
         }
@@ -227,18 +285,27 @@ impl Run {
         if let Some(first) = self.first.take()
             && !self.tell(&first)
         {
-            self.end(State::Failed(notes_core::i18n::tr("The script runner ended before the script was run.").to_string()));
+            self.end(State::Failed(
+                notes_core::i18n::tr("The script runner ended before the script was run.")
+                    .to_string(),
+            ));
         }
     }
 
     /// The runner could not be started: `why`.
     pub(crate) fn unstarted(&mut self, why: String) {
-        self.end(State::Failed(format!("{} {why}", notes_core::i18n::tr("The script runner could not be started:"))));
+        self.end(State::Failed(format!(
+            "{} {why}",
+            notes_core::i18n::tr("The script runner could not be started:")
+        )));
     }
 
     /// The script still runs (or waits for the user's word or answer).
     pub fn active(&self) -> bool {
-        matches!(self.state, State::Running | State::Asking(_) | State::Input(_))
+        matches!(
+            self.state,
+            State::Running | State::Asking(_) | State::Input(_)
+        )
     }
 
     /// What is shown of its output, as Markdown.
@@ -248,7 +315,9 @@ impl Run {
 
     /// How long it ran, or has been running.
     pub fn elapsed(&self) -> Duration {
-        self.ended.unwrap_or_else(Instant::now).duration_since(self.started)
+        self.ended
+            .unwrap_or_else(Instant::now)
+            .duration_since(self.started)
     }
 
     /// One line that says how the run stands, in the language of the interface.
@@ -268,10 +337,17 @@ impl Run {
 
     /// Send one message to the runner; false where it takes none any more.
     pub(crate) fn tell(&mut self, m: &ToWorker) -> bool {
-        let Some(stdin) = &mut self.stdin else { return false };
-        let Ok(mut line) = serde_json::to_string(m) else { return false };
+        let Some(stdin) = &mut self.stdin else {
+            return false;
+        };
+        let Ok(mut line) = serde_json::to_string(m) else {
+            return false;
+        };
         line.push('\n');
-        stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).is_ok()
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| stdin.flush())
+            .is_ok()
     }
 
     /// The next thing the runner told, if any is there; within `wait` where it is given (an
@@ -294,7 +370,10 @@ impl Run {
         self.last_out = Instant::now();
         if self.raw.len() > MAX_OUTPUT {
             self.raw.push_str("\n\n");
-            self.end(State::Failed(notes_core::i18n::tr("Stopped: the script printed more than the output tab shows.").to_string()));
+            self.end(State::Failed(
+                notes_core::i18n::tr("Stopped: the script printed more than the output tab shows.")
+                    .to_string(),
+            ));
             return false;
         }
         true
@@ -311,7 +390,10 @@ impl Run {
     pub(crate) fn count_call(&mut self) -> bool {
         self.calls += 1;
         if self.calls > MAX_CALLS {
-            self.end(State::Failed(notes_core::i18n::tr("Stopped: the script asked more of the app than a run may.").to_string()));
+            self.end(State::Failed(
+                notes_core::i18n::tr("Stopped: the script asked more of the app than a run may.")
+                    .to_string(),
+            ));
             return false;
         }
         true
@@ -348,7 +430,8 @@ impl Run {
                     self.raw.push('\n');
                 }
                 let fence = if trace.contains("```") { "~~~~" } else { "```" };
-                self.raw.push_str(&format!("\n{fence}\n{}\n{fence}\n", trace.trim_end()));
+                self.raw
+                    .push_str(&format!("\n{fence}\n{}\n{fence}\n", trace.trim_end()));
                 self.end(State::Failed(String::new()));
             }
         }
@@ -359,11 +442,18 @@ impl Run {
         if !self.active() {
             return;
         }
-        let code = self.child.as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code());
+        let code = self
+            .child
+            .as_mut()
+            .and_then(|c| c.wait().ok())
+            .and_then(|s| s.code());
         let tr = notes_core::i18n::tr;
         let mut why = match code {
-            Some(OOM_EXIT) => tr("Stopped: the script used more memory than a run may.").to_string(),
-            Some(c) => tr("The script runner ended unexpectedly (exit code {}).").replace("{}", &c.to_string()),
+            Some(OOM_EXIT) => {
+                tr("Stopped: the script used more memory than a run may.").to_string()
+            }
+            Some(c) => tr("The script runner ended unexpectedly (exit code {}).")
+                .replace("{}", &c.to_string()),
             None => tr("The script runner ended unexpectedly.").to_string(),
         };
         if code != Some(OOM_EXIT) && !self.stderr.is_empty() {
@@ -462,9 +552,11 @@ impl Drop for Run {
 /// for a program to be gone can take a moment, and the caller draws the app.
 fn reap(mut child: Child) {
     let _ = child.kill();
-    let waited = std::thread::Builder::new().name("notes-script-end".into()).spawn(move || {
-        let _ = child.wait();
-    });
+    let waited = std::thread::Builder::new()
+        .name("notes-script-end".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
     // (no thread to be had: the system takes note of it when the app ends)
     let _ = waited;
 }
@@ -530,5 +622,7 @@ pub fn worker_path() -> Option<PathBuf> {
     let dir = exe.parent()?;
     let name = format!("{WORKER}{}", std::env::consts::EXE_SUFFIX);
     // (a test or an example is built one folder below the programs)
-    [dir.join(&name), dir.parent()?.join(&name)].into_iter().find(|p| p.is_file())
+    [dir.join(&name), dir.parent()?.join(&name)]
+        .into_iter()
+        .find(|p| p.is_file())
 }

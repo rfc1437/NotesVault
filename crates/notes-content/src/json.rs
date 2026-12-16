@@ -55,7 +55,11 @@ fn lex(text: &str) -> Vec<(usize, usize, Tok)> {
                 i += 1;
                 // (to its closing quote; one that is not closed ends with its line)
                 while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
-                    i += if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] != b'\n' { 2 } else { 1 };
+                    i += if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] != b'\n' {
+                        2
+                    } else {
+                        1
+                    };
                 }
                 if i < b.len() && b[i] == b'"' {
                     i += 1;
@@ -129,7 +133,13 @@ pub fn format(text: &str) -> String {
         let before = k.checked_sub(1).map(|p| toks[p].2);
         // a value that begins after one that ended, at the top: the next document
         let value = !matches!(tok, Tok::Close | Tok::Comma | Tok::Colon);
-        if value && depth == 0 && matches!(before, Some(Tok::Close | Tok::Str | Tok::Num | Tok::Word | Tok::Junk)) {
+        if value
+            && depth == 0
+            && matches!(
+                before,
+                Some(Tok::Close | Tok::Str | Tok::Num | Tok::Word | Tok::Junk)
+            )
+        {
             out.push('\n');
         }
         match tok {
@@ -173,16 +183,38 @@ mod tests {
     use super::*;
 
     fn told(text: &str) -> Vec<(&str, Token)> {
-        spans(text).into_iter().map(|(a, b, k)| (&text[a..b], k)).collect()
+        spans(text)
+            .into_iter()
+            .map(|(a, b, k)| (&text[a..b], k))
+            .collect()
     }
 
     /// Keys, strings, numbers and the three words are told apart; signs are plain.
     #[test]
     fn the_parts_of_json_are_told_apart() {
         use Token::*;
-        assert_eq!(told("{\"a\": [1, -2.5e3, \"x\\\"y\", true, null], \"b\" : {}}"), [("\"a\"", Name), ("1", Number), ("-2.5e3", Number), ("\"x\\\"y\"", String), ("true", Keyword), ("null", Keyword), ("\"b\"", Name)]);
+        assert_eq!(
+            told("{\"a\": [1, -2.5e3, \"x\\\"y\", true, null], \"b\" : {}}"),
+            [
+                ("\"a\"", Name),
+                ("1", Number),
+                ("-2.5e3", Number),
+                ("\"x\\\"y\"", String),
+                ("true", Keyword),
+                ("null", Keyword),
+                ("\"b\"", Name)
+            ]
+        );
         // broken: a string that is not closed ends with its line, what is no JSON is plain
-        assert_eq!(told("{\"a\": \"open\n\"b\": nope, // why\n}"), [("\"a\"", Name), ("\"open", String), ("\"b\"", Name), ("// why", Comment)]);
+        assert_eq!(
+            told("{\"a\": \"open\n\"b\": nope, // why\n}"),
+            [
+                ("\"a\"", Name),
+                ("\"open", String),
+                ("\"b\"", Name),
+                ("// why", Comment)
+            ]
+        );
         assert_eq!(told(""), []);
     }
 
@@ -191,12 +223,20 @@ mod tests {
     #[test]
     fn json_is_indented_and_nothing_else_changes() {
         let text = "{\"b\":1.50,\"a\":[1,2,{\"x\":\"é \\u00e9\"}],\"e\":{},\"l\":[ ]}";
-        assert_eq!(format(text), "{\n  \"b\": 1.50,\n  \"a\": [\n    1,\n    2,\n    {\n      \"x\": \"é \\u00e9\"\n    }\n  ],\n  \"e\": {},\n  \"l\": []\n}\n");
+        assert_eq!(
+            format(text),
+            "{\n  \"b\": 1.50,\n  \"a\": [\n    1,\n    2,\n    {\n      \"x\": \"é \\u00e9\"\n    }\n  ],\n  \"e\": {},\n  \"l\": []\n}\n"
+        );
         // what is formatted already stays as it is
         let done = format(text);
         assert_eq!(format(&done), done);
         // the tokens are the same ones, in the same order
-        let bare = |t: &str| lex(t).into_iter().map(|(a, b, _)| t[a..b].to_string()).collect::<Vec<_>>();
+        let bare = |t: &str| {
+            lex(t)
+                .into_iter()
+                .map(|(a, b, _)| t[a..b].to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(bare(&done), bare(text));
     }
 
@@ -204,7 +244,10 @@ mod tests {
     /// out as far as it goes and never panics.
     #[test]
     fn several_values_and_broken_json_are_formatted() {
-        assert_eq!(format("{\"a\":1}\n{\"a\":2}\n"), "{\n  \"a\": 1\n}\n{\n  \"a\": 2\n}\n");
+        assert_eq!(
+            format("{\"a\":1}\n{\"a\":2}\n"),
+            "{\n  \"a\": 1\n}\n{\n  \"a\": 2\n}\n"
+        );
         assert_eq!(format("1 2"), "1\n2\n");
         assert_eq!(format("]}{\"a\":"), "]\n}\n{\n  \"a\": \n");
         assert_eq!(format("[1, // one\n2]"), "[\n  1,\n  // one\n  2\n]\n");

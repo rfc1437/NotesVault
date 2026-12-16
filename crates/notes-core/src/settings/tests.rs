@@ -21,15 +21,26 @@ impl Drop for Dir {
 
 fn sample() -> Settings {
     let mut s = Settings {
-        vaults: vec![PathBuf::from("/home/me/Notes"), PathBuf::from("/srv/team wiki")],
+        vaults: vec![
+            PathBuf::from("/home/me/Notes"),
+            PathBuf::from("/srv/team wiki"),
+        ],
         vault: Some(PathBuf::from("/srv/team wiki")),
         ..Default::default()
     };
-    s.sessions.insert(PathBuf::from("/home/me/Notes"), "1\nlive\ta.md\nreading\tsub/b.md".into());
-    s.sessions.insert(PathBuf::from("/gone/vault"), "0\nsource\tx.md".into());
-    s.recent = vec![PathBuf::from("/srv/team wiki"), PathBuf::from("/home/me/Notes")];
+    s.sessions.insert(
+        PathBuf::from("/home/me/Notes"),
+        "1\nlive\ta.md\nreading\tsub/b.md".into(),
+    );
+    s.sessions
+        .insert(PathBuf::from("/gone/vault"), "0\nsource\tx.md".into());
+    s.recent = vec![
+        PathBuf::from("/srv/team wiki"),
+        PathBuf::from("/home/me/Notes"),
+    ];
     s.bookmarks = vec![(PathBuf::from("/home/me/Notes"), PathBuf::from("sub/b.md"))];
-    s.workspaces.insert("Writing".into(), "{\"panes\":2}".into());
+    s.workspaces
+        .insert("Writing".into(), "{\"panes\":2}".into());
     s.dark = false;
     s.theme = 3;
     s.accent = Some([0x12, 0xab, 0xff, 0x80]);
@@ -62,7 +73,10 @@ fn round_trip() {
     assert_eq!(origin, Origin::File);
     assert_eq!(back, s);
     // a path that is no text of its own (a tab in it) comes back exactly as well
-    let mut odd = Settings { vaults: vec![PathBuf::from("/a\tb"), PathBuf::from("C:\\x")], ..Default::default() };
+    let mut odd = Settings {
+        vaults: vec![PathBuf::from("/a\tb"), PathBuf::from("C:\\x")],
+        ..Default::default()
+    };
     odd.sessions.insert(PathBuf::from("/a\tb"), "0".into());
     Store::at(&d.0).save(&odd).unwrap();
     assert_eq!(Store::at(&d.0).load().0, odd);
@@ -78,13 +92,36 @@ fn the_web_settings_are_kept() {
     assert_eq!(s.engine().name, "DuckDuckGo");
     s.agent_web = true;
     s.web_engine = "Mine".into();
-    s.web_engines = vec![crate::web::Engine { name: "Mine".into(), url: "https://searx.example/search?q={}".into() }, crate::web::Engine { name: "Bing".into(), url: "https://www.bing.com/search?q={}".into() }];
+    s.web_engines = vec![
+        crate::web::Engine {
+            name: "Mine".into(),
+            url: "https://searx.example/search?q={}".into(),
+        },
+        crate::web::Engine {
+            name: "Bing".into(),
+            url: "https://www.bing.com/search?q={}".into(),
+        },
+    ];
     assert!(Store::at(&d.0).save(&s).unwrap());
     let m = object(&fs::read(d.0.join(FILE)).unwrap()).unwrap();
-    assert_eq!((&m["agent_web"], &m["web_engine"], &m["web_engines"][0]["url"]), (&Value::Bool(true), &Value::from("Mine"), &Value::from("https://searx.example/search?q={}")));
+    assert_eq!(
+        (
+            &m["agent_web"],
+            &m["web_engine"],
+            &m["web_engines"][0]["url"]
+        ),
+        (
+            &Value::Bool(true),
+            &Value::from("Mine"),
+            &Value::from("https://searx.example/search?q={}")
+        )
+    );
     let (back, origin) = Store::at(&d.0).load();
     assert_eq!((origin, &back), (Origin::File, &s));
-    assert_eq!((back.engine().name.as_str(), back.engines().len()), ("Mine", 2));
+    assert_eq!(
+        (back.engine().name.as_str(), back.engines().len()),
+        ("Mine", 2)
+    );
 }
 
 #[test]
@@ -117,12 +154,25 @@ fn no_file_gives_the_defaults_of_before() {
 #[test]
 fn unknown_keys_are_kept_and_missing_ones_are_defaults() {
     let d = Dir::new("unknown");
-    fs::write(d.0.join(FILE), r#"{"vaults": ["/v"], "tui_keys": {"quit": "q"}, "later": 3}"#).unwrap();
+    fs::write(
+        d.0.join(FILE),
+        r#"{"vaults": ["/v"], "tui_keys": {"quit": "q"}, "later": 3}"#,
+    )
+    .unwrap();
     let mut store = Store::at(&d.0);
     let (mut s, origin) = store.load();
     assert_eq!(origin, Origin::File);
     assert_eq!(s.vaults, vec![PathBuf::from("/v")]);
-    assert_eq!(Settings { vaults: vec![], ..s.clone() }, Settings { unknown: s.unknown.clone(), ..Settings::default() });
+    assert_eq!(
+        Settings {
+            vaults: vec![],
+            ..s.clone()
+        },
+        Settings {
+            unknown: s.unknown.clone(),
+            ..Settings::default()
+        }
+    );
     s.dark = false;
     store.save(&s).unwrap();
     let text = fs::read_to_string(d.0.join(FILE)).unwrap();
@@ -206,15 +256,32 @@ fn the_settings_of_app_ron_are_taken_over_once() {
 fn app_ron_as_eframe_writes_it() {
     // eframe's own writer, as `FileStorage` calls it, with text that needs escapes
     let mut map = HashMap::new();
-    map.insert("vaults".to_string(), "/a \"quoted\" \\ vault\n/ü/日本".to_string());
-    map.insert("session:/ü/日本".to_string(), "0\nlive\tnote\u{1}.md".to_string());
+    map.insert(
+        "vaults".to_string(),
+        "/a \"quoted\" \\ vault\n/ü/日本".to_string(),
+    );
+    map.insert(
+        "session:/ü/日本".to_string(),
+        "0\nlive\tnote\u{1}.md".to_string(),
+    );
     map.insert("templates".to_string(), "T\r\n".to_string());
     let d = Dir::new("ron");
-    let text = ron::Options::default().to_string_pretty(&map, Default::default()).unwrap();
+    let text = ron::Options::default()
+        .to_string_pretty(&map, Default::default())
+        .unwrap();
     fs::write(d.0.join(LEGACY), text).unwrap();
     let (s, _) = Store::at(&d.0).load();
-    assert_eq!(s.vaults, vec![PathBuf::from("/a \"quoted\" \\ vault"), PathBuf::from("/ü/日本")]);
-    assert_eq!(s.sessions[&PathBuf::from("/ü/日本")], "0\nlive\tnote\u{1}.md");
+    assert_eq!(
+        s.vaults,
+        vec![
+            PathBuf::from("/a \"quoted\" \\ vault"),
+            PathBuf::from("/ü/日本")
+        ]
+    );
+    assert_eq!(
+        s.sessions[&PathBuf::from("/ü/日本")],
+        "0\nlive\tnote\u{1}.md"
+    );
     assert_eq!(s.template_folder, "T\r\n");
     // an app.ron that does not parse is no settings: the defaults
     let d = Dir::new("ron-bad");
@@ -224,10 +291,24 @@ fn app_ron_as_eframe_writes_it() {
 
 #[test]
 fn values_that_did_not_parse_before_are_read_as_before() {
-    let map: HashMap<String, String> = [("dark", "yes"), ("font", "big"), ("theme", "-1"), ("snap_minutes", ""), ("accent", "red"), ("ribbon", "1"), ("source", "TRUE")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let map: HashMap<String, String> = [
+        ("dark", "yes"),
+        ("font", "big"),
+        ("theme", "-1"),
+        ("snap_minutes", ""),
+        ("accent", "red"),
+        ("ribbon", "1"),
+        ("source", "TRUE"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
     let s = Settings::from_legacy(&map);
     assert!(!s.dark && !s.ribbon && !s.source_mode);
-    assert_eq!((s.font_size, s.theme, s.snapshot_minutes, s.accent), (16.0, 0, 5, None));
+    assert_eq!(
+        (s.font_size, s.theme, s.snapshot_minutes, s.accent),
+        (16.0, 0, 5, None)
+    );
 }
 
 #[test]
@@ -248,7 +329,9 @@ fn writers_at_the_same_time_leave_one_whole_file() {
     let writers: Vec<Settings> = (0..4)
         .map(|i| {
             let mut s = sample();
-            s.vaults = (0..200).map(|k| PathBuf::from(format!("/writer{i}/vault{k}"))).collect();
+            s.vaults = (0..200)
+                .map(|k| PathBuf::from(format!("/writer{i}/vault{k}")))
+                .collect();
             s.language = i;
             s
         })
@@ -267,18 +350,31 @@ fn writers_at_the_same_time_leave_one_whole_file() {
         // a reader meanwhile sees one writer's file, whole
         for _ in 0..100 {
             if let (s, Origin::File) = Store::at(&d.0).load() {
-                assert!(writers.iter().any(|w| w.vaults == s.vaults && w.language == s.language));
+                assert!(
+                    writers
+                        .iter()
+                        .any(|w| w.vaults == s.vaults && w.language == s.language)
+                );
             }
         }
     });
     let (s, origin) = Store::at(&d.0).load();
     assert_eq!(origin, Origin::File);
-    assert!(writers.iter().any(|w| Settings { snapshot_days: w.snapshot_days, ..s.clone() } == *w));
+    assert!(writers.iter().any(|w| Settings {
+        snapshot_days: w.snapshot_days,
+        ..s.clone()
+    } == *w));
     assert_eq!(s.snapshot_days, 39);
     // no file of a writer is left behind
-    let names: Vec<_> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let names: Vec<_> = fs::read_dir(&d.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(names.len(), 2, "{names:?}");
-    assert!(names.contains(&FILE.into()) && names.contains(&LOCK.into()), "{names:?}");
+    assert!(
+        names.contains(&FILE.into()) && names.contains(&LOCK.into()),
+        "{names:?}"
+    );
 }
 
 #[test]
@@ -314,26 +410,48 @@ fn the_data_folder_is_the_shells_roaming_folder_whatever_appdata_says() {
     let roaming = roaming_appdata().expect("the shell names the folder");
     assert!(roaming.is_absolute(), "{roaming:?}");
     assert_eq!(storage_dir(APP_ID), Some(roaming.join(APP_ID).join("data")));
-    assert_eq!(storage_dir(OLD_APP_ID), Some(roaming.join(OLD_APP_ID).join("data")));
+    assert_eq!(
+        storage_dir(OLD_APP_ID),
+        Some(roaming.join(OLD_APP_ID).join("data"))
+    );
     // a child with another `%APPDATA%` (and one with none) finds the same folder: this very
     // test, run again, compares its folder with the one handed down
     const WANT: &str = "NV_TEST_ROAMING_WANTED";
     if let Some(want) = std::env::var_os(WANT) {
-        assert_eq!(roaming.as_os_str(), want, "APPDATA={:?}", std::env::var_os("APPDATA"));
+        assert_eq!(
+            roaming.as_os_str(),
+            want,
+            "APPDATA={:?}",
+            std::env::var_os("APPDATA")
+        );
         return;
     }
     let elsewhere = std::env::temp_dir().join("nv-settings-not-the-roaming-folder");
     assert_ne!(elsewhere, roaming);
     for appdata in [Some(&elsewhere), None] {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "settings::tests::the_data_folder_is_the_shells_roaming_folder_whatever_appdata_says", "--test-threads=1"]).env(WANT, &roaming);
+        cmd.args([
+            "--exact",
+            "settings::tests::the_data_folder_is_the_shells_roaming_folder_whatever_appdata_says",
+            "--test-threads=1",
+        ])
+        .env(WANT, &roaming);
         match appdata {
             Some(dir) => cmd.env("APPDATA", dir),
             None => cmd.env_remove("APPDATA"),
         };
         let out = cmd.output().unwrap();
-        assert!(out.status.success(), "{appdata:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(
+            out.status.success(),
+            "{appdata:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 }
 
@@ -341,11 +459,19 @@ fn the_data_folder_is_the_shells_roaming_folder_whatever_appdata_says() {
 fn the_data_folder_is_where_eframe_keeps_it() {
     // (the GUI's tests compare it with eframe's own function)
     let d = storage_dir(APP_ID);
-    if cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows")) && std::env::home_dir().is_some() {
+    if cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    )) && std::env::home_dir().is_some()
+    {
         let d = d.unwrap();
         assert!(d.is_absolute());
         let last = d.iter().next_back().unwrap().to_string_lossy().into_owned();
-        assert!(["notesvault", "NotesVault", "data"].contains(&last.as_str()), "{d:?}");
+        assert!(
+            ["notesvault", "NotesVault", "data"].contains(&last.as_str()),
+            "{d:?}"
+        );
     }
 }
 
@@ -354,32 +480,50 @@ fn the_data_folder_is_where_eframe_keeps_it() {
 fn a_save_keeps_what_another_program_saved_meanwhile() {
     let d = Dir::new("merge");
     let mut first = sample();
-    first.unknown.insert("tui_keys".into(), serde_json::json!({"quit": "q"}));
+    first
+        .unknown
+        .insert("tui_keys".into(), serde_json::json!({"quit": "q"}));
     Store::at(&d.0).save(&first).unwrap();
     let (mut a, mut b) = (Store::at(&d.0), Store::at(&d.0));
     let (mut sa, mut sb) = (a.load().0, b.load().0);
     assert_eq!((&sa, &sb), (&first, &first));
     // A adds a layout, a session, a bookmark and a vault, and drops a session
-    sa.workspaces.insert("Review".into(), "{\"panes\":3}".into());
-    sa.sessions.insert(PathBuf::from("/a/vault"), "0\nlive\ta.md".into());
+    sa.workspaces
+        .insert("Review".into(), "{\"panes\":3}".into());
+    sa.sessions
+        .insert(PathBuf::from("/a/vault"), "0\nlive\ta.md".into());
     sa.sessions.remove(&PathBuf::from("/gone/vault"));
-    sa.bookmarks.push((PathBuf::from("/a/vault"), PathBuf::from("a.md")));
+    sa.bookmarks
+        .push((PathBuf::from("/a/vault"), PathBuf::from("a.md")));
     sa.vaults.push(PathBuf::from("/a/vault"));
     assert!(a.save(&sa).unwrap());
     // B, which saw none of it, switches smart quotes off and has tabs and a bookmark of its own
     sb.smart_quotes = false;
-    sb.sessions.insert(PathBuf::from("/b/vault"), "0\nsource\tb.md".into());
+    sb.sessions
+        .insert(PathBuf::from("/b/vault"), "0\nsource\tb.md".into());
     sb.bookmarks.remove(0);
-    sb.bookmarks.push((PathBuf::from("/b/vault"), PathBuf::from("b.md")));
+    sb.bookmarks
+        .push((PathBuf::from("/b/vault"), PathBuf::from("b.md")));
     sb.vaults.insert(0, PathBuf::from("/b/vault"));
     assert!(b.save(&sb).unwrap());
     let mut both = first.clone();
-    both.workspaces.insert("Review".into(), "{\"panes\":3}".into());
-    both.sessions.insert(PathBuf::from("/a/vault"), "0\nlive\ta.md".into());
-    both.sessions.insert(PathBuf::from("/b/vault"), "0\nsource\tb.md".into());
+    both.workspaces
+        .insert("Review".into(), "{\"panes\":3}".into());
+    both.sessions
+        .insert(PathBuf::from("/a/vault"), "0\nlive\ta.md".into());
+    both.sessions
+        .insert(PathBuf::from("/b/vault"), "0\nsource\tb.md".into());
     both.sessions.remove(&PathBuf::from("/gone/vault"));
-    both.bookmarks = vec![(PathBuf::from("/b/vault"), PathBuf::from("b.md")), (PathBuf::from("/a/vault"), PathBuf::from("a.md"))];
-    both.vaults = vec![PathBuf::from("/b/vault"), PathBuf::from("/home/me/Notes"), PathBuf::from("/srv/team wiki"), PathBuf::from("/a/vault")];
+    both.bookmarks = vec![
+        (PathBuf::from("/b/vault"), PathBuf::from("b.md")),
+        (PathBuf::from("/a/vault"), PathBuf::from("a.md")),
+    ];
+    both.vaults = vec![
+        PathBuf::from("/b/vault"),
+        PathBuf::from("/home/me/Notes"),
+        PathBuf::from("/srv/team wiki"),
+        PathBuf::from("/a/vault"),
+    ];
     both.smart_quotes = false;
     assert_eq!(Store::at(&d.0).load(), (both.clone(), Origin::File));
     // both run on, each with its own picture: a later save of A undoes nothing of B's,
@@ -414,12 +558,19 @@ fn a_save_keeps_keys_and_files_that_came_after_the_load() {
     let mut fresh = Store::at(&d.0);
     let (mut s, origin) = fresh.load();
     assert_eq!(origin, Origin::Fresh);
-    fs::write(d.0.join(FILE), r#"{"vaults": ["/v"], "smart_dashes": true, "later": {"a": 1}}"#).unwrap();
+    fs::write(
+        d.0.join(FILE),
+        r#"{"vaults": ["/v"], "smart_dashes": true, "later": {"a": 1}}"#,
+    )
+    .unwrap();
     s.dark = false;
     assert!(fresh.save(&s).unwrap());
     let (back, origin) = Store::at(&d.0).load();
     assert_eq!(origin, Origin::File);
-    assert_eq!((back.vaults.clone(), back.smart_dashes, back.dark), (vec![PathBuf::from("/v")], true, false));
+    assert_eq!(
+        (back.vaults.clone(), back.smart_dashes, back.dark),
+        (vec![PathBuf::from("/v")], true, false)
+    );
     assert_eq!(back.unknown["later"]["a"], 1);
     // a settings.json another program made while this one took over app.ron stays
     let d = Dir::new("merge-legacy");
@@ -435,7 +586,10 @@ fn a_save_keeps_keys_and_files_that_came_after_the_load() {
 
 /// A save waits for the lock another program holds, and is whole once it has it.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn a_save_waits_for_the_lock() {
     let d = Dir::new("lock");
     Store::at(&d.0).save(&sample()).unwrap();
@@ -451,7 +605,10 @@ fn a_save_waits_for_the_lock() {
             done.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         std::thread::sleep(std::time::Duration::from_millis(150));
-        assert!(!done.load(std::sync::atomic::Ordering::SeqCst), "the save went on without the lock");
+        assert!(
+            !done.load(std::sync::atomic::Ordering::SeqCst),
+            "the save went on without the lock"
+        );
         assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
         drop(held);
     });
@@ -468,9 +625,14 @@ fn run_program(dir: &Path, name: &str, mut each: impl FnMut(&mut Settings, usize
     let (mut s, origin) = store.load();
     assert_eq!(origin, Origin::File);
     for k in 0..ROUNDS {
-        s.workspaces.insert(format!("{name}-{k}"), format!("{{\"n\":{k}}}"));
-        s.sessions.insert(PathBuf::from(format!("/{name}/vault{k}")), format!("{k}"));
-        s.bookmarks.push((PathBuf::from(format!("/{name}")), PathBuf::from(format!("{k}.md"))));
+        s.workspaces
+            .insert(format!("{name}-{k}"), format!("{{\"n\":{k}}}"));
+        s.sessions
+            .insert(PathBuf::from(format!("/{name}/vault{k}")), format!("{k}"));
+        s.bookmarks.push((
+            PathBuf::from(format!("/{name}")),
+            PathBuf::from(format!("{k}.md")),
+        ));
         each(&mut s, k);
         assert!(store.save(&s).unwrap());
     }
@@ -480,7 +642,9 @@ fn run_program(dir: &Path, name: &str, mut each: impl FnMut(&mut Settings, usize
 /// again with `CHILD` naming the folder); as a test of its own it does nothing.
 #[test]
 fn a_second_process_saves() {
-    let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
+    let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
+        return;
+    };
     fs::write(dir.join("ready"), "").unwrap();
     // (the first save waits for the lock the test holds until all are at the start)
     run_program(&dir, "child", |s, _| s.smart_quotes = false);
@@ -489,7 +653,10 @@ fn a_second_process_saves() {
 /// A second process and two more stores in this one, each loaded once and saving again and
 /// again against the others: at the end every change of every one of them is in the file.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn programs_at_the_same_time_lose_no_change() {
     let d = Dir::new("processes");
     let mut first = sample();
@@ -497,11 +664,22 @@ fn programs_at_the_same_time_lose_no_change() {
     Store::at(&d.0).save(&first).unwrap();
     let held = lock(&d.0).unwrap();
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", "settings::tests::a_second_process_saves", "--test-threads=1"]).env(CHILD, &d.0).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.args([
+        "--exact",
+        "settings::tests::a_second_process_saves",
+        "--test-threads=1",
+    ])
+    .env(CHILD, &d.0)
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
     let mut child = cmd.spawn().unwrap();
     let start = std::time::Instant::now();
     while !d.0.join("ready").exists() {
-        assert!(start.elapsed() < std::time::Duration::from_secs(60) && child.try_wait().unwrap().is_none(), "the other process did not start");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60)
+                && child.try_wait().unwrap().is_none(),
+            "the other process did not start"
+        );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     fs::remove_file(d.0.join("ready")).unwrap();
@@ -518,15 +696,42 @@ fn programs_at_the_same_time_lose_no_change() {
     assert_eq!(origin, Origin::File);
     for name in ["child", "gui", "tui"] {
         for k in 0..ROUNDS {
-            assert_eq!(s.workspaces.get(&format!("{name}-{k}")), Some(&format!("{{\"n\":{k}}}")), "{name} {k}");
-            assert_eq!(s.sessions.get(&PathBuf::from(format!("/{name}/vault{k}"))), Some(&format!("{k}")), "{name} {k}");
-            assert!(s.bookmarks.contains(&(PathBuf::from(format!("/{name}")), PathBuf::from(format!("{k}.md")))), "{name} {k}");
+            assert_eq!(
+                s.workspaces.get(&format!("{name}-{k}")),
+                Some(&format!("{{\"n\":{k}}}")),
+                "{name} {k}"
+            );
+            assert_eq!(
+                s.sessions.get(&PathBuf::from(format!("/{name}/vault{k}"))),
+                Some(&format!("{k}")),
+                "{name} {k}"
+            );
+            assert!(
+                s.bookmarks.contains(&(
+                    PathBuf::from(format!("/{name}")),
+                    PathBuf::from(format!("{k}.md"))
+                )),
+                "{name} {k}"
+            );
         }
     }
-    assert_eq!((s.workspaces.len(), s.sessions.len(), s.bookmarks.len()), (first.workspaces.len() + 3 * ROUNDS, first.sessions.len() + 3 * ROUNDS, first.bookmarks.len() + 3 * ROUNDS));
-    assert_eq!((s.smart_quotes, s.font_size, s.snapshot_days), (false, 10.0 + (ROUNDS - 1) as f32, 100 + (ROUNDS - 1) as u32));
+    assert_eq!(
+        (s.workspaces.len(), s.sessions.len(), s.bookmarks.len()),
+        (
+            first.workspaces.len() + 3 * ROUNDS,
+            first.sessions.len() + 3 * ROUNDS,
+            first.bookmarks.len() + 3 * ROUNDS
+        )
+    );
+    assert_eq!(
+        (s.smart_quotes, s.font_size, s.snapshot_days),
+        (false, 10.0 + (ROUNDS - 1) as f32, 100 + (ROUNDS - 1) as u32)
+    );
     // what none of them touched is as it was
-    assert_eq!((s.vaults, s.hotkeys, s.unknown), (first.vaults, first.hotkeys, first.unknown));
+    assert_eq!(
+        (s.vaults, s.hotkeys, s.unknown),
+        (first.vaults, first.hotkeys, first.unknown)
+    );
 }
 
 /// Without the lock no file is replaced: the save fails, and goes through once it can be had.
@@ -549,7 +754,10 @@ fn a_save_without_the_lock_replaces_nothing() {
     // nor by a store that never loaded, nor is a damaged file kept or replaced
     assert!(Store::at(&d.0).save(&Settings::default()).is_err());
     assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
-    let names: Vec<_> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let names: Vec<_> = fs::read_dir(&d.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     fs::remove_dir(d.0.join(LOCK)).unwrap();
     assert!(store.save(&s).unwrap());
@@ -575,18 +783,27 @@ fn recent_files_of_two_programs_are_the_newest_of_both() {
     open(&mut sb, "Y");
     a.save(&sa).unwrap();
     b.save(&sb).unwrap();
-    assert_eq!(Store::at(&d.0).load().0.recent, files(&["Y", "X", "0", "1", "2", "3", "4", "5", "6", "7"]));
+    assert_eq!(
+        Store::at(&d.0).load().0.recent,
+        files(&["Y", "X", "0", "1", "2", "3", "4", "5", "6", "7"])
+    );
     // A opens one of its list again and a new one: both go to the front, B's Y stays
     open(&mut sa, "5");
     open(&mut sa, "Z");
     a.save(&sa).unwrap();
-    assert_eq!(Store::at(&d.0).load().0.recent, files(&["Z", "5", "Y", "X", "0", "1", "2", "3", "4", "6"]));
+    assert_eq!(
+        Store::at(&d.0).load().0.recent,
+        files(&["Z", "5", "Y", "X", "0", "1", "2", "3", "4", "6"])
+    );
     // B opens the file its full list had dropped: it is back, in front
     open(&mut sb, "W");
     b.save(&sb).unwrap();
     open(&mut sb, "9");
     b.save(&sb).unwrap();
-    assert_eq!(Store::at(&d.0).load().0.recent, files(&["9", "W", "Z", "5", "Y", "X", "0", "1", "2", "3"]));
+    assert_eq!(
+        Store::at(&d.0).load().0.recent,
+        files(&["9", "W", "Z", "5", "Y", "X", "0", "1", "2", "3"])
+    );
     // a list one of them cleared has what the other opened since, and nothing of before
     let d = Dir::new("recent-clear");
     Store::at(&d.0).save(&first).unwrap();
@@ -601,7 +818,10 @@ fn recent_files_of_two_programs_are_the_newest_of_both() {
 
 /// The names in the folder `dir`, sorted.
 fn names(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
     v.sort();
     v
 }
@@ -619,7 +839,10 @@ fn settings_unreadable_at_the_start_are_kept_and_changes_told_as_unsaved() {
     fs::write(file.join("theirs"), "kept").unwrap();
     let mut store = Store::at(&d.0);
     let (mut s, origin) = store.load();
-    assert!(matches!(origin, Origin::Unreadable(_)) && origin.warning().is_some(), "{origin:?}");
+    assert!(
+        matches!(origin, Origin::Unreadable(_)) && origin.warning().is_some(),
+        "{origin:?}"
+    );
     assert_eq!(s, Settings::default());
     // nothing changed: nothing to save, and nothing to say
     assert!(!store.save(&s).unwrap());
@@ -627,11 +850,21 @@ fn settings_unreadable_at_the_start_are_kept_and_changes_told_as_unsaved() {
     s.dark = !s.dark;
     s.vaults.push(PathBuf::from("/home/me/New"));
     for _ in 0..2 {
-        let e = store.save(&s).expect_err("settings that were not written were told as saved");
-        assert!(e.to_string().contains("settings.json could not be read") && e.to_string().contains("left as it is"), "{e}");
+        let e = store
+            .save(&s)
+            .expect_err("settings that were not written were told as saved");
+        assert!(
+            e.to_string().contains("settings.json could not be read")
+                && e.to_string().contains("left as it is"),
+            "{e}"
+        );
         assert_eq!(fs::read_to_string(file.join("theirs")).unwrap(), "kept");
     }
-    assert_eq!(names(&d.0), [FILE, LOCK], "nothing was kept aside or written");
+    assert_eq!(
+        names(&d.0),
+        [FILE, LOCK],
+        "nothing was kept aside or written"
+    );
     // the file can be read again: it holds what another program has there
     fs::remove_file(file.join("theirs")).unwrap();
     fs::remove_dir(&file).unwrap();
@@ -642,7 +875,10 @@ fn settings_unreadable_at_the_start_are_kept_and_changes_told_as_unsaved() {
     let mut want = sample();
     want.dark = s.dark;
     want.vaults.insert(0, PathBuf::from("/home/me/New"));
-    assert_eq!(now, want, "the file took what was changed here, and kept the rest");
+    assert_eq!(
+        now, want,
+        "the file took what was changed here, and kept the rest"
+    );
     // saved now: the same settings again are nothing new
     assert!(!store.save(&s).unwrap());
 }
@@ -690,7 +926,11 @@ fn settings_that_hold_the_agents_key_are_their_owners_alone() {
     s.dark = true;
     store.save(&s).unwrap();
     assert_eq!(mode(&dir), 0o600, "and stays so");
-    assert!(fs::read_to_string(dir.0.join(FILE)).unwrap().contains("sk-secret"));
+    assert!(
+        fs::read_to_string(dir.0.join(FILE))
+            .unwrap()
+            .contains("sk-secret")
+    );
     // no file yet: made for its owner alone
     let fresh = Dir::new("key-fresh");
     Store::at(&fresh.0).save(&s).unwrap();
@@ -705,19 +945,36 @@ fn settings_that_hold_the_agents_key_are_their_owners_alone() {
 fn secrets_in_the_settings_are_read_by_nobody_else() {
     use std::os::unix::fs::PermissionsExt as _;
     let d = Dir::new("aside-private");
-    let mut s = Settings { agent_key: "sk-s3ntinel".into(), ..Settings::default() };
-    s.git_secrets.insert("git:example.invalid".into(), "ann\ns3ntinel-t0ken".into());
+    let mut s = Settings {
+        agent_key: "sk-s3ntinel".into(),
+        ..Settings::default()
+    };
+    s.git_secrets
+        .insert("git:example.invalid".into(), "ann\ns3ntinel-t0ken".into());
     s.git_signins.insert("example.invalid".into(), false);
     let shown = format!("{s:?}");
-    assert!(shown.contains("example.invalid") && !shown.contains("s3ntinel"), "{shown}");
+    assert!(
+        shown.contains("example.invalid") && !shown.contains("s3ntinel"),
+        "{shown}"
+    );
     // a file with those secrets and a field that cannot be read, readable by others
-    let torn = s.to_json().replacen("\"theme\":", "\"theme\": \"no number\", \"was\":", 1);
+    let torn = s
+        .to_json()
+        .replacen("\"theme\":", "\"theme\": \"no number\", \"was\":", 1);
     assert!(torn.contains("s3ntinel-t0ken") && torn.contains("no number"));
     fs::write(d.0.join(FILE), &torn).unwrap();
     fs::set_permissions(d.0.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
-    let Origin::Damaged { kept: Some(kept), .. } = Store::at(&d.0).load().1 else { panic!() };
+    let Origin::Damaged {
+        kept: Some(kept), ..
+    } = Store::at(&d.0).load().1
+    else {
+        panic!()
+    };
     assert_eq!(fs::read_to_string(&kept).unwrap(), torn);
-    assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 
     // written and read back: both secrets are as they were, and the store that read them
     // prints neither
@@ -727,20 +984,42 @@ fn secrets_in_the_settings_are_read_by_nobody_else() {
     assert!(!format!("{store:?}").contains("s3ntinel"), "{store:?}");
     let mut store = Store::at(&d.0);
     let (read, origin) = store.load();
-    assert_eq!((read.agent_key.expose(), read.git_secrets.get("git:example.invalid").map(|kept| kept.expose()), read.git_signins.get("example.invalid")), ("sk-s3ntinel", Some("ann\ns3ntinel-t0ken"), Some(&false)), "{origin:?}");
-    assert!(read == s && !format!("{store:?} {read:?}").contains("s3ntinel"), "{store:?}");
+    assert_eq!(
+        (
+            read.agent_key.expose(),
+            read.git_secrets
+                .get("git:example.invalid")
+                .map(|kept| kept.expose()),
+            read.git_signins.get("example.invalid")
+        ),
+        ("sk-s3ntinel", Some("ann\ns3ntinel-t0ken"), Some(&false)),
+        "{origin:?}"
+    );
+    assert!(
+        read == s && !format!("{store:?} {read:?}").contains("s3ntinel"),
+        "{store:?}"
+    );
 }
 
 /// One value of another kind than it is written as, and the file is no settings: it is kept
 /// aside as it was, and the defaults are used.
 #[test]
 fn a_value_that_cannot_be_read_makes_the_file_damaged() {
-    for text in [r#"{"vaults": ["/a", 7, "/b"], "font_size": 18}"#, r#"{"dark": "yes"}"#, r#"{"bookmarks": [["/a"]]}"#] {
+    for text in [
+        r#"{"vaults": ["/a", 7, "/b"], "font_size": 18}"#,
+        r#"{"dark": "yes"}"#,
+        r#"{"bookmarks": [["/a"]]}"#,
+    ] {
         let d = Dir::new("badkey");
         fs::write(d.0.join(FILE), text).unwrap();
         let (s, origin) = Store::at(&d.0).load();
         assert_eq!(s, Settings::default(), "{text}");
-        assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)) });
+        assert_eq!(
+            origin,
+            Origin::Damaged {
+                kept: Some(d.0.join(DAMAGED))
+            }
+        );
         assert!(origin.warning().unwrap().contains("it is kept as"));
         assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), text);
         assert!(!d.0.join(FILE).exists());
@@ -757,7 +1036,12 @@ fn a_damaged_file_is_kept_and_the_old_settings_are_taken() {
     let mut store = Store::at(&d.0);
     let (mut s, origin) = store.load();
     assert_eq!(s, Settings::default());
-    assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)) });
+    assert_eq!(
+        origin,
+        Origin::Damaged {
+            kept: Some(d.0.join(DAMAGED))
+        }
+    );
     assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
     // the next save writes a new file
     s.dark = false;
@@ -769,7 +1053,12 @@ fn a_damaged_file_is_kept_and_the_old_settings_are_taken() {
     fs::write(d.0.join(LEGACY), "{\n    \"vaults\": \"/old\",\n}").unwrap();
     let (s, origin) = Store::at(&d.0).load();
     assert_eq!(s.vaults, vec![PathBuf::from("/old")]);
-    assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)) });
+    assert_eq!(
+        origin,
+        Origin::Damaged {
+            kept: Some(d.0.join(DAMAGED))
+        }
+    );
     assert_eq!(fs::read(d.0.join(DAMAGED)).unwrap(), b"\xff\xfe{}");
 }
 
@@ -784,10 +1073,18 @@ fn a_damaged_file_that_cannot_be_kept_is_replaced() {
     let mut store = Store::at(&d.0);
     let (s, origin) = store.load();
     assert_eq!(origin, Origin::Damaged { kept: None });
-    assert!(origin.warning().unwrap().contains("could not be kept aside"));
+    assert!(
+        origin
+            .warning()
+            .unwrap()
+            .contains("could not be kept aside")
+    );
     assert!(store.save(&s).unwrap());
     assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
-    assert_eq!(fs::read_to_string(d.0.join(DAMAGED).join("theirs")).unwrap(), "kept");
+    assert_eq!(
+        fs::read_to_string(d.0.join(DAMAGED).join("theirs")).unwrap(),
+        "kept"
+    );
 }
 
 /// Another program leaves half a file after the load: the next save keeps it aside and
@@ -811,7 +1108,10 @@ fn a_file_damaged_after_the_load_is_kept_and_replaced() {
 /// longer than it waits: it fails, and has done nothing. Once the lock is free the same
 /// save writes.
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn a_save_does_nothing_without_the_lock() {
     use crate::test_hooks::Peer;
     let d = Dir::new("lock-no-wait");
@@ -825,10 +1125,17 @@ fn a_save_does_nothing_without_the_lock() {
     let from = std::time::Instant::now();
     for wait in [std::time::Duration::ZERO, LOCK_MOMENT] {
         let e = store.save_within(&s, wait).unwrap_err();
-        assert!(e.kind() == std::io::ErrorKind::TimedOut && e.to_string() == BUSY, "{e}");
+        assert!(
+            e.kind() == std::io::ErrorKind::TimedOut && e.to_string() == BUSY,
+            "{e}"
+        );
     }
     assert!(from.elapsed() < LOCK_WAIT / 5, "{:?}", from.elapsed());
-    assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before, "written without the lock");
+    assert_eq!(
+        fs::read(d.0.join(FILE)).unwrap(),
+        before,
+        "written without the lock"
+    );
     peer.release("");
     assert!(store.save_within(&s, std::time::Duration::ZERO).unwrap());
     assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
@@ -840,15 +1147,25 @@ fn a_save_does_nothing_without_the_lock() {
 fn a_later_format_keeps_its_number_and_its_keys() {
     let d = Dir::new("newer");
     let file = d.0.join(FILE);
-    fs::write(&file, r#"{"version": 2, "future": {"kept": true}, "dark": false, "vaults": ["/home/me/Notes"]}"#).unwrap();
+    fs::write(
+        &file,
+        r#"{"version": 2, "future": {"kept": true}, "dark": false, "vaults": ["/home/me/Notes"]}"#,
+    )
+    .unwrap();
     let mut store = Store::at(&d.0);
     let (mut s, origin) = store.load();
     assert_eq!(origin, Origin::File);
-    assert!(!s.dark && s.vaults == [PathBuf::from("/home/me/Notes")], "{s:?}");
+    assert!(
+        !s.dark && s.vaults == [PathBuf::from("/home/me/Notes")],
+        "{s:?}"
+    );
     s.theme = 1;
     assert!(store.save(&s).unwrap());
     let m = object(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!((&m["version"], &m["future"]["kept"], &m["theme"]), (&Value::from(2), &Value::Bool(true), &Value::from(1)));
+    assert_eq!(
+        (&m["version"], &m["future"]["kept"], &m["theme"]),
+        (&Value::from(2), &Value::Bool(true), &Value::from(1))
+    );
 }
 
 /// What the release before a base folder could be named wrote for `sample_with_paths`
@@ -861,10 +1178,20 @@ const WITHOUT_BASE: &str = include_str!("without_base.json");
 fn sample_with_paths(home: &Path, outside: &Path) -> Settings {
     let at = |dir: &Path, rest: &str| PathBuf::from(format!("{}/{rest}", dir.display()));
     let (notes, wiki, far) = (at(home, "Notes"), at(home, "Team/Wiki"), at(outside, "Far"));
-    let mut s = Settings { vaults: vec![far.clone(), notes.clone(), wiki.clone()], vault: Some(wiki.clone()), ..sample() };
-    s.sessions = BTreeMap::from([(notes.clone(), "0\nlive\ta.md".to_string()), (far.clone(), "0\nsource\tx.md".to_string())]);
+    let mut s = Settings {
+        vaults: vec![far.clone(), notes.clone(), wiki.clone()],
+        vault: Some(wiki.clone()),
+        ..sample()
+    };
+    s.sessions = BTreeMap::from([
+        (notes.clone(), "0\nlive\ta.md".to_string()),
+        (far.clone(), "0\nsource\tx.md".to_string()),
+    ]);
     s.recent = vec![at(&wiki, "sub/b.md"), at(&far, "x.md"), at(&notes, "a.md")];
-    s.bookmarks = vec![(notes.clone(), PathBuf::from("sub/b.md")), (far.clone(), PathBuf::from("x.md"))];
+    s.bookmarks = vec![
+        (notes.clone(), PathBuf::from("sub/b.md")),
+        (far.clone(), PathBuf::from("x.md")),
+    ];
     s.set_vault_folder(&wiki, VaultFolder::Template, "Meta");
     s.set_vault_folder(&far, VaultFolder::Unique, "Zettel");
     s
@@ -877,7 +1204,11 @@ fn a_named_data_folder_is_the_data_folder() {
     assert_eq!(data_dir(), Some(named.clone()));
     assert_ne!(data_dir(), storage_dir(APP_ID));
     // and what is kept in the data folder is kept there
-    assert!(crate::vaults::kept_of(Path::new("/home/me/Notes")).unwrap().starts_with(&named));
+    assert!(
+        crate::vaults::kept_of(Path::new("/home/me/Notes"))
+            .unwrap()
+            .starts_with(&named)
+    );
     crate::test_hooks::DATA_DIR.set(None);
 }
 
@@ -890,8 +1221,14 @@ fn without_a_base_the_file_is_what_it_was() {
     // (but for what was added to the settings since: the scroll speed of a trackpad, and
     // the web of the agent with its search engines)
     let now = was.replace("  \"sessions\"", "  \"scroll_speed\": 1.5,\n  \"sessions\"");
-    let now = now.replace("  \"attachment_folder\"", "  \"agent_web\": false,\n  \"attachment_folder\"");
-    let now = now.replace("  \"web_links\"", "  \"web_engine\": \"\",\n  \"web_engines\": [],\n  \"web_links\"");
+    let now = now.replace(
+        "  \"attachment_folder\"",
+        "  \"agent_web\": false,\n  \"attachment_folder\"",
+    );
+    let now = now.replace(
+        "  \"web_links\"",
+        "  \"web_engine\": \"\",\n  \"web_engines\": [],\n  \"web_links\"",
+    );
     assert_ne!(now, was);
     assert_eq!(s.to_json(), now);
     assert!(Store::at(&d.0).save(&s).unwrap());
@@ -905,7 +1242,11 @@ fn without_a_base_the_file_is_what_it_was() {
 fn paths_below_the_base_follow_it_to_where_it_moved() {
     let d = Dir::new("base");
     let temp = crate::test_hooks::temp_dir();
-    let (old, new, outside) = (temp.join("nv-settings-home-before").join("Documents"), temp.join("nv-settings-home-after").join("Documents"), temp.join("nv-settings-outside"));
+    let (old, new, outside) = (
+        temp.join("nv-settings-home-before").join("Documents"),
+        temp.join("nv-settings-home-after").join("Documents"),
+        temp.join("nv-settings-outside"),
+    );
     name_base(old.clone());
     let s = sample_with_paths(&old, &outside);
     let snapshots = crate::vaults::kept_of(&s.vaults[1]).unwrap();
@@ -914,10 +1255,28 @@ fn paths_below_the_base_follow_it_to_where_it_moved() {
     let text = fs::read_to_string(d.0.join(FILE)).unwrap();
     assert!(!text.contains("nv-settings-home-before"), "{text}");
     let written: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(written["vaults"], serde_json::json!([format!("{}/Far", outside.display()), "Notes", "Team/Wiki"]));
-    assert_eq!(written["recent"], serde_json::json!(["Team/Wiki/sub/b.md", format!("{}/Far/x.md", outside.display()), "Notes/a.md"]));
-    assert_eq!(written["bookmarks"][0], serde_json::json!(["Notes", "sub/b.md"]));
-    assert!(written["sessions"]["Notes"].is_string() && written["vault_prefs"]["Team/Wiki"].is_object() && written["vault"] == "Team/Wiki", "{text}");
+    assert_eq!(
+        written["vaults"],
+        serde_json::json!([format!("{}/Far", outside.display()), "Notes", "Team/Wiki"])
+    );
+    assert_eq!(
+        written["recent"],
+        serde_json::json!([
+            "Team/Wiki/sub/b.md",
+            format!("{}/Far/x.md", outside.display()),
+            "Notes/a.md"
+        ])
+    );
+    assert_eq!(
+        written["bookmarks"][0],
+        serde_json::json!(["Notes", "sub/b.md"])
+    );
+    assert!(
+        written["sessions"]["Notes"].is_string()
+            && written["vault_prefs"]["Team/Wiki"].is_object()
+            && written["vault"] == "Team/Wiki",
+        "{text}"
+    );
     assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
 
     // the base is another folder at the next start: all that was below it is below that
@@ -930,7 +1289,10 @@ fn paths_below_the_base_follow_it_to_where_it_moved() {
     assert_eq!(moved.recent, want.recent);
     assert_eq!(moved.bookmarks, want.bookmarks);
     assert_eq!(moved.vault_prefs, want.vault_prefs);
-    assert_eq!(moved.vault_folder(want.vault.as_ref().unwrap(), VaultFolder::Template), "Meta");
+    assert_eq!(
+        moved.vault_folder(want.vault.as_ref().unwrap(), VaultFolder::Template),
+        "Meta"
+    );
     assert_eq!(moved, want);
     // so are the snapshots of a vault below it, and a load and a save change nothing of the file
     assert_eq!(crate::vaults::kept_of(&want.vaults[1]), Some(snapshots));
@@ -938,7 +1300,14 @@ fn paths_below_the_base_follow_it_to_where_it_moved() {
     assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), text);
 
     // a file with whole paths (written before a base was named) is read as it is
-    fs::write(d.0.join(FILE), want.to_json().replace("\"Notes\"", &serde_json::to_string(&path_text(&want.vaults[1])).unwrap())).unwrap();
+    fs::write(
+        d.0.join(FILE),
+        want.to_json().replace(
+            "\"Notes\"",
+            &serde_json::to_string(&path_text(&want.vaults[1])).unwrap(),
+        ),
+    )
+    .unwrap();
     assert_eq!(Store::at(&d.0).load().0, want);
     crate::test_hooks::BASE_DIR.set(None);
 }
@@ -950,25 +1319,55 @@ fn paths_below_the_base_follow_it_to_where_it_moved() {
 fn a_vault_spelled_through_a_link_is_below_the_base() {
     let (d, home) = (Dir::new("base-link"), Dir::new("base-link-home"));
     let home_real = crate::vaults::real(&home.0).unwrap();
-    let (before, after, link) = (home_real.join("before"), home_real.join("after"), home_real.join("link"));
+    let (before, after, link) = (
+        home_real.join("before"),
+        home_real.join("after"),
+        home_real.join("link"),
+    );
     fs::create_dir_all(before.join("Documents").join("Notes")).unwrap();
     fs::write(before.join("Documents").join("Notes").join("a.md"), "a").unwrap();
     std::os::unix::fs::symlink(&before, &link).unwrap();
     // the frontend names the base through the link, and the vault is opened through it
     name_base(link.join("Documents"));
     let spelled = link.join("Documents").join("Notes");
-    let mut s = Settings { vaults: vec![spelled.clone()], vault: Some(spelled.clone()), recent: vec![spelled.join("a.md"), spelled.join("gone.md")], ..Default::default() };
+    let mut s = Settings {
+        vaults: vec![spelled.clone()],
+        vault: Some(spelled.clone()),
+        recent: vec![spelled.join("a.md"), spelled.join("gone.md")],
+        ..Default::default()
+    };
     s.sessions.insert(spelled.clone(), "0\nlive\ta.md".into());
     s.bookmarks = vec![(spelled.clone(), PathBuf::from("a.md"))];
     s.set_vault_folder(&spelled, VaultFolder::Template, "Meta");
     let snapshots = crate::vaults::kept_of(&spelled).unwrap();
-    assert_eq!(crate::vaults::kept_of(&before.join("Documents").join("Notes")), Some(snapshots.clone()));
+    assert_eq!(
+        crate::vaults::kept_of(&before.join("Documents").join("Notes")),
+        Some(snapshots.clone())
+    );
     assert!(Store::at(&d.0).save(&s).unwrap());
-    let written: Value = serde_json::from_str(&fs::read_to_string(d.0.join(FILE)).unwrap()).unwrap();
-    assert_eq!((&written["vaults"], &written["vault"], &written["bookmarks"][0][0]), (&serde_json::json!(["Notes"]), &serde_json::json!("Notes"), &serde_json::json!("Notes")));
-    assert!(written["sessions"]["Notes"].is_string() && written["vault_prefs"]["Notes"].is_object(), "{written}");
+    let written: Value =
+        serde_json::from_str(&fs::read_to_string(d.0.join(FILE)).unwrap()).unwrap();
+    assert_eq!(
+        (
+            &written["vaults"],
+            &written["vault"],
+            &written["bookmarks"][0][0]
+        ),
+        (
+            &serde_json::json!(["Notes"]),
+            &serde_json::json!("Notes"),
+            &serde_json::json!("Notes")
+        )
+    );
+    assert!(
+        written["sessions"]["Notes"].is_string() && written["vault_prefs"]["Notes"].is_object(),
+        "{written}"
+    );
     // (a file that is gone cannot be asked where it is: it keeps its spelling)
-    assert_eq!(written["recent"], serde_json::json!(["Notes/a.md", path_text(&spelled.join("gone.md"))]));
+    assert_eq!(
+        written["recent"],
+        serde_json::json!(["Notes/a.md", path_text(&spelled.join("gone.md"))])
+    );
 
     // the home has moved, and the link with it: all of it is below the base as it is now
     fs::remove_file(&link).unwrap();
@@ -976,8 +1375,21 @@ fn a_vault_spelled_through_a_link_is_below_the_base() {
     name_base(after.join("Documents"));
     let now = after.join("Documents").join("Notes");
     let (moved, _) = Store::at(&d.0).load();
-    assert_eq!((&moved.vaults, &moved.vault, moved.recent.first()), (&vec![now.clone()], &Some(now.clone()), Some(&now.join("a.md"))));
-    assert_eq!((moved.sessions.keys().collect::<Vec<_>>(), &moved.bookmarks[0].0), (vec![&now], &now));
+    assert_eq!(
+        (&moved.vaults, &moved.vault, moved.recent.first()),
+        (
+            &vec![now.clone()],
+            &Some(now.clone()),
+            Some(&now.join("a.md"))
+        )
+    );
+    assert_eq!(
+        (
+            moved.sessions.keys().collect::<Vec<_>>(),
+            &moved.bookmarks[0].0
+        ),
+        (vec![&now], &now)
+    );
     assert_eq!(moved.vault_folder(&now, VaultFolder::Template), "Meta");
     assert_eq!(crate::vaults::kept_of(&now), Some(snapshots));
     crate::test_hooks::BASE_DIR.set(None);

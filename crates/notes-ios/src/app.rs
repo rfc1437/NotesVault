@@ -3,15 +3,18 @@
 //! short, as the same calls are on the UI thread of the window; what takes long is a
 //! worker's, and tells of itself through the listener.
 use crate::base::{self, BaseOp, BaseView};
-use crate::canvas::{self, CanvasView, CanvasOp, Point};
+use crate::canvas::{self, CanvasOp, CanvasView, Point};
 use crate::command::{Command, rel as path};
 use crate::content::{self, Picture, TextFile};
+use crate::data::{
+    self, Candidate, Note, NoteEmbed, PaletteRow, Pool, Prefs, SearchHit, Shortcut, Snapshot,
+    SourceMark, Tabs, TagCount, TreeRow, VaultRow,
+};
+use crate::edit::{self, EditOp, Edited, Key, Offer};
 use crate::git::{self, GitConflicts, GitDiff, GitLog, GitProgress, GitSignIn, GitView};
 use crate::graph::{self, Graph};
-use notes_core::command::Command as CoreCommand;
-use crate::data::{self, Candidate, Note, NoteEmbed, PaletteRow, Pool, SearchHit, Prefs, Shortcut, Snapshot, SourceMark, TagCount, Tabs, TreeRow, VaultRow};
-use crate::edit::{self, EditOp, Edited, Key, Offer};
 use crate::thread::{self, Host, Listener, Msg, turn};
+use notes_core::command::Command as CoreCommand;
 use notes_core::md::{doc, fold_end, foldable};
 use notes_core::paths::rel_str;
 use notes_core::workspace::{Tab, tab_title};
@@ -46,7 +49,10 @@ pub struct NotesApp {
 impl NotesApp {
     /// `f` on the core's thread, with the core; its answer, once the turn is over
     /// (`thread::turn`: the tick made, the listener told).
-    pub(crate) fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Host) -> R + Send + 'static) -> R {
+    pub(crate) fn call<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Host) -> R + Send + 'static,
+    ) -> R {
         // (from inside the listener: this is the core's thread, and the core is free)
         if std::thread::current().id() == self.core {
             return turn(f);
@@ -72,17 +78,37 @@ impl NotesApp {
     ///
     /// One app per program: the folders are named once (`settings::name_data_dir`).
     #[uniffi::constructor]
-    pub fn new(data_dir: String, documents_dir: String, listener: Box<dyn Listener>) -> Arc<NotesApp> {
+    pub fn new(
+        data_dir: String,
+        documents_dir: String,
+        listener: Box<dyn Listener>,
+    ) -> Arc<NotesApp> {
         // (before the core's thread, and with it the first that could use libgit2)
         crate::start();
         let (tx, rx) = mpsc::channel();
         let (started, start) = mpsc::channel();
         let wakes = tx.clone();
-        let thread = std::thread::Builder::new().name("notes-core".into()).spawn(move || thread::run(data_dir.into(), documents_dir.into(), listener, wakes, rx, started)).expect("the core's thread starts");
+        let thread = std::thread::Builder::new()
+            .name("notes-core".into())
+            .spawn(move || {
+                thread::run(
+                    data_dir.into(),
+                    documents_dir.into(),
+                    listener,
+                    wakes,
+                    rx,
+                    started,
+                )
+            })
+            .expect("the core's thread starts");
         if start.recv().is_err() {
             panic!("{GONE}");
         }
-        Arc::new(NotesApp { tx, core: thread.thread().id(), thread: Some(thread) })
+        Arc::new(NotesApp {
+            tx,
+            core: thread.thread().id(),
+            thread: Some(thread),
+        })
     }
 
     /// Run a command. What came of it is told to the listener, before this returns.
@@ -138,7 +164,16 @@ impl NotesApp {
     /// The bookmarked files of the open vault, in the order they were marked
     /// (`Command::ToggleBookmark`): each by the name a tab shows it under, and the file.
     pub fn bookmarks(&self) -> Vec<Candidate> {
-        self.call(|host| host.core.marks().into_iter().map(|p| Candidate { name: tab_title(&Tab::of_file(p.clone())), rel: rel_str(&p) }).collect())
+        self.call(|host| {
+            host.core
+                .marks()
+                .into_iter()
+                .map(|p| Candidate {
+                    name: tab_title(&Tab::of_file(p.clone())),
+                    rel: rel_str(&p),
+                })
+                .collect()
+        })
     }
 
     /// The command palette's list for what was typed, the best match first.
@@ -233,7 +268,10 @@ impl NotesApp {
             // (a callout is closed and opened by a fold on its line as well)
             let can = host.core.vault.note(&rel).is_some_and(|n| {
                 let lines: Vec<&str> = n.text.split('\n').collect();
-                fold_end(&lines, line) > line + 1 || doc::parse(&lines, 0).iter().any(|b| b.line == line && matches!(b.kind, doc::Kind::Callout { .. }))
+                fold_end(&lines, line) > line + 1
+                    || doc::parse(&lines, 0)
+                        .iter()
+                        .any(|b| b.line == line && matches!(b.kind, doc::Kind::Callout { .. }))
             });
             let folds = host.folds.entry(rel).or_default();
             match folds.iter().position(|l| *l == line) {
@@ -250,7 +288,13 @@ impl NotesApp {
     pub fn fold_all(&self, rel: String, folded: bool) {
         self.call(move |host| {
             let rel = path(&rel);
-            let all = host.core.vault.note(&rel).filter(|_| folded).map(|n| foldable(&n.text.split('\n').collect::<Vec<_>>())).unwrap_or_default();
+            let all = host
+                .core
+                .vault
+                .note(&rel)
+                .filter(|_| folded)
+                .map(|n| foldable(&n.text.split('\n').collect::<Vec<_>>()))
+                .unwrap_or_default();
             host.folds.insert(rel, all);
         });
     }
@@ -258,14 +302,24 @@ impl NotesApp {
     /// The files that changed on disk and here at once, in the order they were noticed
     /// (`Effect::Conflict`): each waits for its answer, and is not saved before.
     pub fn conflicts(&self) -> Vec<String> {
-        self.call(|host| host.core.vault.conflicts().iter().map(|p| rel_str(p)).collect())
+        self.call(|host| {
+            host.core
+                .vault
+                .conflicts()
+                .iter()
+                .map(|p| rel_str(p))
+                .collect()
+        })
     }
 
     /// The answer to the conflict about `rel`: take what the file holds now (`reload`), or
     /// keep what was typed here and write it over the file.
     pub fn answer_conflict(&self, rel: String, reload: bool) {
         self.call(move |host| {
-            let fx = host.core.vault.answer_conflict(&path(&rel), reload, &mut host.docs);
+            let fx = host
+                .core
+                .vault
+                .answer_conflict(&path(&rel), reload, &mut host.docs);
             let fx = host.core.settle(fx, &mut host.docs);
             host.take_in(fx);
         });
@@ -308,7 +362,13 @@ impl NotesApp {
 
     /// The id of the arrow that passes this place of the board no further away than
     /// `within`, on a board shown at `zoom`: of several the one drawn last.
-    pub fn canvas_arrow_at(&self, rel: String, at: Point, zoom: f32, within: f32) -> Option<String> {
+    pub fn canvas_arrow_at(
+        &self,
+        rel: String,
+        at: Point,
+        zoom: f32,
+        within: f32,
+    ) -> Option<String> {
         self.call(move |host| canvas::arrow_at(host, &path(&rel), at, zoom, within))
     }
 
@@ -340,7 +400,13 @@ impl NotesApp {
     /// `doc_text` of the base file an embed names): its view named `view` (none, or no
     /// such name: the first), with `search` looked for in its rows. Read only: its files
     /// open, nothing is edited.
-    pub fn embedded_base(&self, note: String, source: String, view: Option<String>, search: String) -> BaseView {
+    pub fn embedded_base(
+        &self,
+        note: String,
+        source: String,
+        view: Option<String>,
+        search: String,
+    ) -> BaseView {
         self.call(move |host| base::embedded(host, &path(&note), &source, view.as_deref(), &search))
     }
 
@@ -350,8 +416,12 @@ impl NotesApp {
     pub fn doc_text(&self, rel: String) -> Option<String> {
         self.call(move |host| {
             let rel = path(&rel);
-            let pending = host.core.vault.dirty().contains_key(&rel) && !canvas::unreadable(host, &rel);
-            pending.then(|| notes_core::vault::Docs::text(&host.docs, &rel)).flatten().or_else(|| host.core.vault.doc_text(&rel))
+            let pending =
+                host.core.vault.dirty().contains_key(&rel) && !canvas::unreadable(host, &rel);
+            pending
+                .then(|| notes_core::vault::Docs::text(&host.docs, &rel))
+                .flatten()
+                .or_else(|| host.core.vault.doc_text(&rel))
         })
     }
 
@@ -368,7 +438,8 @@ impl NotesApp {
     /// `rel` leads out of the vault as it is written, or through a link in it. Asked for
     /// when the file is shown, not kept: the folder of the app is another after a restore.
     pub fn file_path(&self, rel: String) -> Option<String> {
-        self.call(move |host| content::at(host, &path(&rel))).and_then(|at| at.to_str().map(str::to_owned))
+        self.call(move |host| content::at(host, &path(&rel)))
+            .and_then(|at| at.to_str().map(str::to_owned))
     }
 
     /// The text or data file `rel` (`FileKind::Text`) as it is shown: formatted or as a
@@ -469,7 +540,9 @@ impl NotesApp {
         self.call(move |host| {
             let rel = path(&rel);
             if host.core.git_log_due(&rel) {
-                let fx = host.core.run(CoreCommand::GitLog(rel.clone()), &mut host.docs);
+                let fx = host
+                    .core
+                    .run(CoreCommand::GitLog(rel.clone()), &mut host.docs);
                 host.take_in(fx);
             }
             git::log(host, &rel)
@@ -485,7 +558,13 @@ impl NotesApp {
         self.call(move |host| {
             let rel = path(&rel);
             if host.core.git_diff_due(&rel, rev.as_deref()) {
-                let fx = host.core.run(CoreCommand::GitDiff { rel: rel.clone(), rev: rev.clone() }, &mut host.docs);
+                let fx = host.core.run(
+                    CoreCommand::GitDiff {
+                        rel: rel.clone(),
+                        rev: rev.clone(),
+                    },
+                    &mut host.docs,
+                );
                 host.take_in(fx);
             }
             git::diff(host, &rel, rev.as_deref())
@@ -518,7 +597,11 @@ impl NotesApp {
     pub fn typed(&self, text: String, cursor: u32) -> Option<Edited> {
         self.call(move |host| {
             let s = &host.core.stored;
-            edit::typed(text, cursor, (s.smart_quotes, s.smart_dashes, s.text_replace))
+            edit::typed(
+                text,
+                cursor,
+                (s.smart_quotes, s.smart_dashes, s.text_replace),
+            )
         })
     }
 
@@ -532,12 +615,21 @@ impl NotesApp {
     /// What can be completed at the cursor: a link after `[[`, a slash command after a `/`,
     /// a tag of the vault after a `#`.
     pub fn offer(&self, text: String, cursor: u32) -> Option<Offer> {
-        self.call(move |host| edit::offer(&text, cursor, &host.core.vault.link_names(), || host.core.vault.tag_names()).map(|(_, shown)| shown))
+        self.call(move |host| {
+            edit::offer(&text, cursor, &host.core.vault.link_names(), || {
+                host.core.vault.tag_names()
+            })
+            .map(|(_, shown)| shown)
+        })
     }
 
     /// Take entry `index` of what `offer` lists for this text and cursor.
     pub fn take(&self, text: String, cursor: u32, index: u32) -> Option<Edited> {
-        self.call(move |host| edit::take(text, cursor, index, &host.core.vault.link_names(), || host.core.vault.tag_names()))
+        self.call(move |host| {
+            edit::take(text, cursor, index, &host.core.vault.link_names(), || {
+                host.core.vault.tag_names()
+            })
+        })
     }
 
     /// A Format or Insert action on what is selected (`start` to `end`). A plain

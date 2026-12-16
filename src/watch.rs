@@ -50,13 +50,25 @@ impl Docs for OpenDocs<'_> {
     }
     /// Also a cell of a base that holds typed text.
     fn busy(&self, rel: &Path) -> bool {
-        self.unsaved(rel) || self.bases.get(rel).is_some_and(|(_, st)| st.edit.is_some() || st.draft.is_some())
+        self.unsaved(rel)
+            || self
+                .bases
+                .get(rel)
+                .is_some_and(|(_, st)| st.edit.is_some() || st.draft.is_some())
     }
     fn paths(&self) -> Vec<PathBuf> {
-        self.canvases.keys().chain(self.bases.keys()).chain(self.scripts.paths()).cloned().collect()
+        self.canvases
+            .keys()
+            .chain(self.bases.keys())
+            .chain(self.scripts.paths())
+            .cloned()
+            .collect()
     }
     fn hand_over(&mut self) -> Vec<PathBuf> {
-        self.canvases.iter_mut().filter_map(|(rel, view)| std::mem::take(&mut view.dirty).then(|| rel.clone())).collect()
+        self.canvases
+            .iter_mut()
+            .filter_map(|(rel, view)| std::mem::take(&mut view.dirty).then(|| rel.clone()))
+            .collect()
     }
     fn reload(&mut self, rel: &Path, text: &str) {
         if let Some(view) = self.canvases.get_mut(rel) {
@@ -95,7 +107,10 @@ impl Docs for OpenDocs<'_> {
         // what the open bases hold of the notes (undo, an open cell, the selection) goes along
         self.bases.values_mut().for_each(|(_, st)| st.moved(remap));
     }
-    fn recard(&mut self, follow: &dyn Fn(&Path, &mut notes_core::canvas::Doc) -> bool) -> Vec<PathBuf> {
+    fn recard(
+        &mut self,
+        follow: &dyn Fn(&Path, &mut notes_core::canvas::Doc) -> bool,
+    ) -> Vec<PathBuf> {
         let mut cards = vec![];
         for (rel, view) in self.canvases.iter_mut() {
             if follow(rel, &mut view.doc) {
@@ -111,31 +126,50 @@ impl Docs for OpenDocs<'_> {
         self.canvases.insert(rel.to_path_buf(), view);
     }
     fn show_canvas(&mut self, rel: &Path, doc: notes_core::canvas::Doc) {
-        self.canvases.insert(rel.to_path_buf(), canvas::View::new(doc));
+        self.canvases
+            .insert(rel.to_path_buf(), canvas::View::new(doc));
     }
     fn show_base(&mut self, rel: &Path, base: bases::Base) {
-        self.bases.insert(rel.to_path_buf(), (base, bases::ui::BaseUi::default()));
+        self.bases
+            .insert(rel.to_path_buf(), (base, bases::ui::BaseUi::default()));
     }
     fn show_script(&mut self, rel: &Path, text: &str) {
         self.scripts.show(rel, text);
     }
     fn shown_elsewhere(&self) -> Option<Vec<PathBuf>> {
-        self.elsewhere.map(|(panes, popouts)| panes::shown_elsewhere(panes, popouts))
+        self.elsewhere
+            .map(|(panes, popouts)| panes::shown_elsewhere(panes, popouts))
     }
 }
 
 impl App {
     /// A call of the core, with what the window holds of the open canvases and bases and
     /// shows in its other panes and windows.
-    pub(crate) fn with_core<R>(&mut self, call: impl FnOnce(&mut notes_core::app::Core, &mut dyn Docs) -> R) -> R {
+    pub(crate) fn with_core<R>(
+        &mut self,
+        call: impl FnOnce(&mut notes_core::app::Core, &mut dyn Docs) -> R,
+    ) -> R {
         // (none while a pop-out is drawn: the main pane and the other pop-outs are off `App`)
-        let elsewhere = (self.pane_key != panes::POPOUT_PANE).then_some((&self.panes[..], &self.popouts[..]));
-        call(&mut self.core, &mut OpenDocs { canvases: &mut self.canvases, bases: &mut self.bases, scripts: &mut self.scripts, elsewhere })
+        let elsewhere =
+            (self.pane_key != panes::POPOUT_PANE).then_some((&self.panes[..], &self.popouts[..]));
+        call(
+            &mut self.core,
+            &mut OpenDocs {
+                canvases: &mut self.canvases,
+                bases: &mut self.bases,
+                scripts: &mut self.scripts,
+                elsewhere,
+            },
+        )
     }
 
     /// The same, and what came of it taken in (`take_in`). `ctx`: the frame's, where the call
     /// has one.
-    pub(crate) fn core_call<R>(&mut self, call: impl FnOnce(&mut notes_core::app::Core, &mut dyn Docs) -> (R, Vec<Effect>), ctx: Option<&egui::Context>) -> R {
+    pub(crate) fn core_call<R>(
+        &mut self,
+        call: impl FnOnce(&mut notes_core::app::Core, &mut dyn Docs) -> (R, Vec<Effect>),
+        ctx: Option<&egui::Context>,
+    ) -> R {
         let (r, fx) = self.with_core(call);
         self.take_in(fx, ctx);
         r
@@ -147,12 +181,18 @@ impl App {
     }
 
     /// A call of the vault, with what the window holds of the open canvases and bases.
-    pub(crate) fn with_docs<R>(&mut self, call: impl FnOnce(&mut notes_core::vault::Vault, &mut dyn Docs) -> R) -> R {
+    pub(crate) fn with_docs<R>(
+        &mut self,
+        call: impl FnOnce(&mut notes_core::vault::Vault, &mut dyn Docs) -> R,
+    ) -> R {
         self.with_core(|c, d| call(&mut c.vault, d))
     }
 
     /// The same, and what came of it taken in.
-    pub(crate) fn run(&mut self, call: impl FnOnce(&mut notes_core::vault::Vault, &mut dyn Docs) -> Vec<Effect>) {
+    pub(crate) fn run(
+        &mut self,
+        call: impl FnOnce(&mut notes_core::vault::Vault, &mut dyn Docs) -> Vec<Effect>,
+    ) {
         let fx = self.with_docs(call);
         self.apply_effects(fx, None);
     }
@@ -172,7 +212,9 @@ impl App {
             match e {
                 Effect::Error { msg, file } => self.error = Some((msg, file)),
                 // (shown once no other dialog is: `problem_ui`. The last one there was.)
-                Effect::GitProblem { title, detail } => self.git_ui.problem_due = Some((title, detail)),
+                Effect::GitProblem { title, detail } => {
+                    self.git_ui.problem_due = Some((title, detail))
+                }
                 Effect::GitConflicts => self.git_ui.conflicts_due = true,
                 // (what waits to be pulled: said in a notice once no other dialog is,
                 // `incoming_ui` — with what is known of the repository then)
@@ -182,7 +224,11 @@ impl App {
                     self.error = Some((msg, None));
                 }
                 Effect::Written(rel) => {
-                    if self.error.as_ref().is_some_and(|(_, p)| p.as_deref() == Some(rel.as_path())) {
+                    if self
+                        .error
+                        .as_ref()
+                        .is_some_and(|(_, p)| p.as_deref() == Some(rel.as_path()))
+                    {
                         self.error = None; // the save that failed went through now
                     }
                 }
@@ -190,19 +236,23 @@ impl App {
                     // (its own message only, as it was told, whatever the language is now:
                     // another message that took its place meanwhile stays)
                     if let Some(told) = self.settings_told.take()
-                        && self.error.as_ref().is_some_and(|(msg, p)| p.is_none() && *msg == told)
+                        && self
+                            .error
+                            .as_ref()
+                            .is_some_and(|(msg, p)| p.is_none() && *msg == told)
                     {
                         self.error = None; // the settings are written now
                     }
                 }
                 Effect::NoteSaved(_) => {} // (its snapshot was taken: `Vault::snapshot`)
-                Effect::Conflict(_) => {} // `conflict_ui` asks, in the order of `Vault::conflicts`
+                Effect::Conflict(_) => {}  // `conflict_ui` asks, in the order of `Vault::conflicts`
                 Effect::NoteReloaded(rel) => {
                     // The block being edited in Live Preview follows its text when that moved.
                     if self.live_edit.as_ref().is_some_and(|(r, ..)| *r == rel)
-                        && let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) {
-                            self.follow_edit(&rel, &text);
-                        }
+                        && let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone())
+                    {
+                        self.follow_edit(&rel, &text);
+                    }
                 }
                 // the open canvas or base was told at once (`OpenDocs`)
                 Effect::DocReloaded(_) | Effect::Gone(_) | Effect::Released(_) => {}
@@ -241,14 +291,22 @@ impl App {
                 Effect::Moved { from, to } => self.moved(&from, &to),
                 // Undo in a base must not reach a file that stands at this path from now on:
                 // that is another note.
-                Effect::Trashed(rel) => self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| p.starts_with(&rel))),
+                Effect::Trashed(rel) => self
+                    .bases
+                    .values_mut()
+                    .for_each(|(_, st)| st.gone(&|p| p.starts_with(&rel))),
                 Effect::StopEditing => self.live_edit = None,
                 // the core shows them
                 Effect::Created(_) | Effect::Open { .. } => {}
                 Effect::Opened { .. } => self.opened(),
                 Effect::ShowLine { rel, line } => {
                     // what is folded over the line opens
-                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self
+                        .core
+                        .vault
+                        .note(&rel)
+                        .map(|n| n.text.clone())
+                        .unwrap_or_default();
                     let lines: Vec<&str> = text.split('\n').collect();
                     if let Some(f) = self.folds.get_mut(&rel) {
                         md::unfold_over(&lines, f, line);
@@ -268,14 +326,30 @@ impl App {
     /// (undo, an open cell, the selection): a note made at its path later is another one. So
     /// with what is folded in it and with its editors (their undo history, their selection).
     fn rescanned(&mut self) {
-        let (mut folds, mut doc_ids) = (std::mem::take(&mut self.folds), std::mem::take(&mut self.doc_ids));
+        let (mut folds, mut doc_ids) = (
+            std::mem::take(&mut self.folds),
+            std::mem::take(&mut self.doc_ids),
+        );
         folds.retain(|rel, _| self.core.vault.note(rel).is_some());
         doc_ids.retain(|rel, _| self.core.vault.note(rel).is_some());
         (self.folds, self.doc_ids) = (folds, doc_ids);
         let vault = &self.core.vault;
-        self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| vault.note_at(p).is_none() && vault.files.binary_search_by(|f| f.as_path().cmp(p)).is_err()));
+        self.bases.values_mut().for_each(|(_, st)| {
+            st.gone(&|p| {
+                vault.note_at(p).is_none()
+                    && vault
+                        .files
+                        .binary_search_by(|f| f.as_path().cmp(p))
+                        .is_err()
+            })
+        });
         // the block being edited follows what the note holds now
-        if let Some(text) = self.live_edit.as_ref().and_then(|(r, ..)| self.core.vault.note(r)).map(|n| n.text.clone()) {
+        if let Some(text) = self
+            .live_edit
+            .as_ref()
+            .and_then(|(r, ..)| self.core.vault.note(r))
+            .map(|n| n.text.clone())
+        {
             let rel = self.live_edit.as_ref().unwrap().0.clone();
             self.follow_edit(&rel, &text);
         }
@@ -285,10 +359,12 @@ impl App {
         // A folder, a pipe or a device that took the place of a file is no file to show.)
         let vault = std::mem::take(&mut self.core.vault);
         self.each_other_shown_tab(&mut |tab| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) = tab
-                && vault.lost(p) {
-                    *tab = Tab::Empty;
-                }
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) =
+                tab
+                && vault.lost(p)
+            {
+                *tab = Tab::Empty;
+            }
         });
         self.core.vault = vault;
     }
@@ -299,10 +375,17 @@ impl App {
     fn moved(&mut self, from: &Path, to: &Path) {
         let remap = |p: &Path| notes_core::paths::moved(p, from, to);
         self.each_other_tab(&mut |t| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) | Tab::Output(p) | Tab::Diff { rel: p, rev: None } = t
-                && let Some(n) = remap(p) {
-                    *p = n;
-                }
+            if let Tab::Note(p)
+            | Tab::Canvas(p)
+            | Tab::Base(p)
+            | Tab::File(p)
+            | Tab::Script(p)
+            | Tab::Output(p)
+            | Tab::Diff { rel: p, rev: None } = t
+                && let Some(n) = remap(p)
+            {
+                *p = n;
+            }
         });
         rekey(&mut self.folds, &remap);
         rekey(&mut self.doc_ids, &remap);
@@ -349,22 +432,35 @@ impl App {
     /// Whatever failed (a save, a move, creating a note), until the user has seen it. Then,
     /// in its turn, that the vault is not watched: no other message takes its place.
     pub(crate) fn error_ui(&mut self, ctx: &egui::Context, p: &Pal) {
-        let Some(msg) = self.shown_error() else { return };
-        egui::Area::new(Id::unique("error")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.accent)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                ui.set_max_width(380.0);
-                ui.label(msg);
-                ui.add_space(6.0);
-                if ui.button("OK").clicked() {
-                    self.dismiss_error();
-                }
+        let Some(msg) = self.shown_error() else {
+            return;
+        };
+        egui::Area::new(Id::unique("error"))
+            .anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.side)
+                    .stroke(Stroke::new(1.0, p.accent))
+                    .corner_radius(8.0)
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.set_max_width(380.0);
+                        ui.label(msg);
+                        ui.add_space(6.0);
+                        if ui.button("OK").clicked() {
+                            self.dismiss_error();
+                        }
+                    });
             });
-        });
     }
 
     /// The message `error_ui` shows now.
     pub(crate) fn shown_error(&self) -> Option<String> {
-        self.error.as_ref().map(|(msg, _)| msg.clone()).or_else(|| self.core.vault.watch_error().map(str::to_string))
+        self.error
+            .as_ref()
+            .map(|(msg, _)| msg.clone())
+            .or_else(|| self.core.vault.watch_error().map(str::to_string))
     }
 
     /// The user has seen the message that is shown.
@@ -394,7 +490,9 @@ impl App {
     /// The block being edited in Live Preview follows its text into `text`, the new text of
     /// the note at `rel`: to the lines it moved to, else it shows what stands in its place.
     pub(crate) fn follow_edit(&mut self, rel: &Path, text: &str) {
-        let Some((r, s, c)) = self.live_edit.clone().filter(|(r, ..)| r == rel) else { return };
+        let Some((r, s, c)) = self.live_edit.clone().filter(|(r, ..)| r == rel) else {
+            return;
+        };
         match md::live::Edit::new(s, c).follow(&self.edit_buf, text) {
             md::live::Follow::Moved(e) => self.live_edit = Some((r, e.start, e.count)),
             md::live::Follow::Shows(buf) => self.edit_buf = buf,
@@ -427,11 +525,12 @@ impl App {
         self.apply_effects(fx, None);
     }
 
-
     /// The dialog for a file changed on disk and in the app at the same time. With several
     /// such files it asks about one after the other.
     pub(crate) fn conflict_ui(&mut self, ctx: &egui::Context, p: &Pal) {
-        let Some(rel) = self.core.vault.conflicts().first().cloned() else { return };
+        let Some(rel) = self.core.vault.conflicts().first().cloned() else {
+            return;
+        };
         let tr = crate::i18n::tr;
         let mut choice = None;
         egui::Modal::new(Id::unique("conflict")).show(ctx, |ui| {
@@ -459,10 +558,9 @@ impl App {
 
     /// The user's choice for one conflict; the others keep waiting for theirs.
     fn answer_conflict(&mut self, rel: &Path, reload: bool) {
-        if !reload
-            && let Some(view) = self.canvases.get_mut(rel) {
-                view.dirty = false; // what is shown here is written over the version on disk
-            }
+        if !reload && let Some(view) = self.canvases.get_mut(rel) {
+            view.dirty = false; // what is shown here is written over the version on disk
+        }
         let fx = self.with_docs(|v, d| v.answer_conflict(rel, reload, d));
         self.apply_effects(fx, None);
     }
@@ -529,7 +627,9 @@ impl App {
 
 /// What the question before quitting says of a session of the agent that could not be kept.
 fn said_lost() -> &'static str {
-    crate::i18n::tr("What was said to the agent since its session was last kept could not be saved. Quitting now loses it.")
+    crate::i18n::tr(
+        "What was said to the agent since its session was last kept could not be saved. Quitting now loses it.",
+    )
 }
 
 #[cfg(test)]
@@ -558,7 +658,10 @@ mod tests {
         let ctx = egui::Context::default();
         assert!(!app.outside_change(Path::new("A.md"), &ctx));
         assert!(app.core.vault.conflicts().is_empty());
-        assert_eq!(app.core.vault.note(Path::new("A.md")).unwrap().text, "zero\none\ntwo\nthree");
+        assert_eq!(
+            app.core.vault.note(Path::new("A.md")).unwrap().text,
+            "zero\none\ntwo\nthree"
+        );
         assert_eq!(app.live_edit, Some((PathBuf::from("A.md"), 2, 1)));
         assert_eq!(app.edit_buf, "two");
         let _ = fs::remove_dir_all(dir);
@@ -595,7 +698,10 @@ mod tests {
             assert!(app.outside_change(Path::new("B.md"), &ctx));
             app.rescan();
             assert_eq!(app.core.vault.note(rel).unwrap().text, "saved here");
-            assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "saved elsewhere");
+            assert_eq!(
+                fs::read_to_string(dir.join(rel)).unwrap(),
+                "saved elsewhere"
+            );
             if overwrite {
                 app.core.vault.conflicts_mut().clear();
                 app.keep_mine(rel);
@@ -603,8 +709,14 @@ mod tests {
                 assert!(app.core.vault.dirty().is_empty());
             } else {
                 assert!(app.stash_draft());
-                assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "saved elsewhere");
-                assert_eq!(fs::read_to_string(dir.join("A (unsaved draft).md")).unwrap(), "saved here");
+                assert_eq!(
+                    fs::read_to_string(dir.join(rel)).unwrap(),
+                    "saved elsewhere"
+                );
+                assert_eq!(
+                    fs::read_to_string(dir.join("A (unsaved draft).md")).unwrap(),
+                    "saved here"
+                );
             }
             let _ = fs::remove_dir_all(dir);
         }
@@ -657,7 +769,10 @@ mod tests {
         assert!(app.error.take().is_some());
 
         assert_eq!(app.core.vault.note(rel).unwrap().text, "typed");
-        assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "one\ntwo\nthree");
+        assert_eq!(
+            fs::read_to_string(dir.join(rel)).unwrap(),
+            "one\ntwo\nthree"
+        );
         read_only(&dir.join(rel), false);
         app.flush();
         assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "typed");
@@ -676,7 +791,11 @@ mod tests {
     #[test]
     fn open_file_that_becomes_unreadable_is_left_untouched() {
         let (dir, mut app) = vault("turns-bad");
-        let (note, canvas, ctx) = (Path::new("A.md"), Path::new("C.canvas"), egui::Context::default());
+        let (note, canvas, ctx) = (
+            Path::new("A.md"),
+            Path::new("C.canvas"),
+            egui::Context::default(),
+        );
         fs::write(dir.join(canvas), "{}").unwrap();
         app.rescan();
         app.show_tab(Tab::Canvas(canvas.to_path_buf()), true, true);
@@ -719,7 +838,10 @@ mod tests {
         assert_eq!(app.core.vault.note(rel).unwrap().text, "mine");
         app.stash_draft();
         assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "theirs");
-        assert_eq!(fs::read_to_string(dir.join("A (unsaved draft).md")).unwrap(), "mine");
+        assert_eq!(
+            fs::read_to_string(dir.join("A (unsaved draft).md")).unwrap(),
+            "mine"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -757,7 +879,10 @@ mod tests {
         app.show_tab(Tab::Canvas("C.canvas".into()), true, true);
         assert!(!app.write_vault(Path::new("C.canvas"), "{}"));
         assert_eq!(fs::read(dir.join(rel)).unwrap(), [0xff, 0xfe, b'x']);
-        assert_eq!(fs::read_to_string(dir.join("C.canvas")).unwrap(), "{ not json");
+        assert_eq!(
+            fs::read_to_string(dir.join("C.canvas")).unwrap(),
+            "{ not json"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -772,8 +897,14 @@ mod tests {
         assert!(!out.exists() && app.error.take().is_some());
         fs::create_dir(dir.join(".trash")).unwrap();
         fs::write(dir.join(".trash/Old.md"), "kept").unwrap();
-        app.apply(Act::OpenLink(".trash/Old".into()), &egui::Context::default());
-        assert_eq!(fs::read_to_string(dir.join(".trash/Old.md")).unwrap(), "kept");
+        app.apply(
+            Act::OpenLink(".trash/Old".into()),
+            &egui::Context::default(),
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(".trash/Old.md")).unwrap(),
+            "kept"
+        );
         app.apply(Act::OpenLink("Sub/New".into()), &egui::Context::default());
         assert!(dir.join("Sub/New.md").exists());
         let _ = fs::remove_dir_all(dir);
@@ -786,8 +917,16 @@ mod tests {
         let b = a.with_extension("b");
         let _ = fs::remove_dir_all(&b);
         fs::create_dir_all(&b).unwrap();
-        fs::write(a.join("List.base"), "views:\n  - type: table\n    name: FromA\n").unwrap();
-        fs::write(b.join("List.base"), "views:\n  - type: table\n    name: FromB\n").unwrap();
+        fs::write(
+            a.join("List.base"),
+            "views:\n  - type: table\n    name: FromA\n",
+        )
+        .unwrap();
+        fs::write(
+            b.join("List.base"),
+            "views:\n  - type: table\n    name: FromB\n",
+        )
+        .unwrap();
         app.show_tab(Tab::Base("List.base".into()), true, true);
         app.open_vault(b.clone());
         *app.core.vault.watch_mut() = None;
@@ -802,7 +941,11 @@ mod tests {
     #[test]
     fn every_conflict_waits_for_its_own_answer() {
         let (dir, mut app) = vault("two-conflicts");
-        let (a, b, ctx) = (Path::new("A.md"), Path::new("B.md"), egui::Context::default());
+        let (a, b, ctx) = (
+            Path::new("A.md"),
+            Path::new("B.md"),
+            egui::Context::default(),
+        );
         fs::write(dir.join(b), "b").unwrap();
         app.rescan();
         app.set_text(a, "mine a".into());
@@ -816,8 +959,17 @@ mod tests {
         app.flush();
         app.rescan();
         let disk = |f: &Path| fs::read_to_string(dir.join(f)).unwrap();
-        assert_eq!((disk(a).as_str(), disk(b).as_str()), ("theirs a", "theirs b"));
-        assert_eq!((app.core.vault.note(a).unwrap().text.as_str(), app.core.vault.note(b).unwrap().text.as_str()), ("mine a", "mine b"));
+        assert_eq!(
+            (disk(a).as_str(), disk(b).as_str()),
+            ("theirs a", "theirs b")
+        );
+        assert_eq!(
+            (
+                app.core.vault.note(a).unwrap().text.as_str(),
+                app.core.vault.note(b).unwrap().text.as_str()
+            ),
+            ("mine a", "mine b")
+        );
 
         app.answer_conflict(a, false); // Overwrite
         assert_eq!(app.core.vault.conflicts(), [b]);
@@ -845,7 +997,10 @@ mod tests {
         app.outside_change(a, &ctx);
         app.rename(PathBuf::from("B.md"), "C".into());
         assert!(dir.join("C.md").is_file());
-        assert_eq!(fs::read_to_string(dir.join(a)).unwrap(), "see [[B]], theirs");
+        assert_eq!(
+            fs::read_to_string(dir.join(a)).unwrap(),
+            "see [[B]], theirs"
+        );
         assert_eq!(app.core.vault.note(a).unwrap().text, "see [[C]], mine");
         assert_eq!(app.core.vault.conflicts(), [a]);
         app.answer_conflict(a, false);
@@ -858,7 +1013,11 @@ mod tests {
     #[test]
     fn failed_canvas_and_base_saves_stay_pending() {
         for access_returns in [true, false] {
-            let (dir, mut app) = vault(if access_returns { "cb-retry" } else { "cb-draft" });
+            let (dir, mut app) = vault(if access_returns {
+                "cb-retry"
+            } else {
+                "cb-draft"
+            });
             let (c, b) = (Path::new("C.canvas"), Path::new("L.base"));
             fs::write(dir.join(c), "{\"nodes\":[],\"edges\":[]}").unwrap();
             fs::write(dir.join(b), "views:\n  - type: table\n    name: T\n").unwrap();
@@ -871,26 +1030,39 @@ mod tests {
             read_only(&dir.join(b), true);
 
             let view = app.canvases.get_mut(c).unwrap();
-            view.doc.nodes.push(canvas::Node { text: Some("mine".into()), ..canvas::Node::new("text", Vec2::ZERO, Vec2::splat(50.0)) });
+            view.doc.nodes.push(canvas::Node {
+                text: Some("mine".into()),
+                ..canvas::Node::new("text", Vec2::ZERO, Vec2::splat(50.0))
+            });
             view.dirty = true;
             app.flush(); // what the canvas does when the pointer lets go
             app.bases.get_mut(b).unwrap().0.edit(|h| {
-                h.insert(yaml_rust2::Yaml::String("mine".into()), yaml_rust2::Yaml::Boolean(true));
+                h.insert(
+                    yaml_rust2::Yaml::String("mine".into()),
+                    yaml_rust2::Yaml::Boolean(true),
+                );
             });
             app.base_outs(vec![bases::ui::Out::Save], Some(b), &mut vec![]);
             assert!(app.error.take().is_some());
-            assert!(app.core.vault.dirty().contains_key(c) && app.core.vault.dirty().contains_key(b));
+            assert!(
+                app.core.vault.dirty().contains_key(c) && app.core.vault.dirty().contains_key(b)
+            );
             assert_eq!((disk(c), disk(b)), before);
             // reading the files again does not drop what is only here
             app.menu_command("reload", &egui::Context::default(), &mut vec![]);
-            assert!(app.core.vault.dirty().contains_key(c) && app.core.vault.dirty().contains_key(b));
+            assert!(
+                app.core.vault.dirty().contains_key(c) && app.core.vault.dirty().contains_key(b)
+            );
 
             if access_returns {
                 read_only(&dir.join(c), false);
                 read_only(&dir.join(b), false);
                 assert!(app.stash_draft()); // quitting, without another edit
                 assert!(disk(c).contains("mine") && disk(b).contains("mine"));
-                assert!(!dir.join("C (unsaved draft).canvas").exists() && !dir.join("L (unsaved draft).base").exists());
+                assert!(
+                    !dir.join("C (unsaved draft).canvas").exists()
+                        && !dir.join("L (unsaved draft).base").exists()
+                );
             } else {
                 let other = dir.with_extension("other");
                 let _ = fs::remove_dir_all(&other);
@@ -924,7 +1096,10 @@ mod tests {
             assert!(app.core.vault.unreadable().contains(&rel), "{f}");
             app.open(rel.clone(), false);
             assert_eq!(app.tab(), Tab::Canvas(rel.clone()));
-            app.apply(Act::CanvasAddNote(PathBuf::from("A.md")), &egui::Context::default());
+            app.apply(
+                Act::CanvasAddNote(PathBuf::from("A.md")),
+                &egui::Context::default(),
+            );
             app.flush();
             assert!(!app.write_vault(&rel, "{}"));
             assert_eq!(fs::read_to_string(dir.join(f)).unwrap(), "{ not json");
@@ -947,14 +1122,20 @@ mod tests {
         app.trash(rel.to_path_buf());
         assert!(app.error.take().is_some());
         assert!(!dir.join(".trash/A.md").exists());
-        assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "one\ntwo\nthree");
+        assert_eq!(
+            fs::read_to_string(dir.join(rel)).unwrap(),
+            "one\ntwo\nthree"
+        );
         assert_eq!(app.core.vault.note(rel).unwrap().text, "typed");
         assert!(app.core.vault.dirty().contains_key(rel));
         read_only(&dir.join(rel), false);
         app.flush();
         assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "typed");
         app.trash(rel.to_path_buf());
-        assert_eq!(fs::read_to_string(dir.join(".trash/A.md")).unwrap(), "typed");
+        assert_eq!(
+            fs::read_to_string(dir.join(".trash/A.md")).unwrap(),
+            "typed"
+        );
         assert!(app.core.vault.note(rel).is_none());
 
         // the same for a folder with such a note inside
@@ -962,7 +1143,9 @@ mod tests {
         read_only(&dir.join(n), true);
         app.set_text(n, "typed".into());
         app.trash(PathBuf::from("Sub"));
-        assert!(app.error.take().is_some() && dir.join(n).is_file() && !dir.join(".trash/Sub").exists());
+        assert!(
+            app.error.take().is_some() && dir.join(n).is_file() && !dir.join(".trash/Sub").exists()
+        );
         assert_eq!(app.core.vault.note(n).unwrap().text, "typed");
         read_only(&dir.join(n), false);
         let _ = fs::remove_dir_all(dir);
@@ -974,8 +1157,19 @@ mod tests {
     fn open_canvas_is_not_kept_past_its_file() {
         let (dir, mut app) = vault("stale");
         let (rel, ctx) = (Path::new("C.canvas"), egui::Context::default());
-        let card = |t: &str| format!("{{\"nodes\":[{{\"id\":\"1\",\"type\":\"text\",\"text\":\"{t}\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}}],\"edges\":[]}}");
-        let shown = |app: &App| app.canvases[rel].doc.nodes.iter().filter_map(|n| n.text.clone()).collect::<Vec<_>>();
+        let card = |t: &str| {
+            format!(
+                "{{\"nodes\":[{{\"id\":\"1\",\"type\":\"text\",\"text\":\"{t}\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}}],\"edges\":[]}}"
+            )
+        };
+        let shown = |app: &App| {
+            app.canvases[rel]
+                .doc
+                .nodes
+                .iter()
+                .filter_map(|n| n.text.clone())
+                .collect::<Vec<_>>()
+        };
         fs::write(dir.join(rel), card("old")).unwrap();
         app.rescan();
         app.open(rel.to_path_buf(), true);
@@ -1005,7 +1199,10 @@ mod tests {
     fn restored_bytes_end_the_lock() {
         let (dir, mut app) = vault("restored");
         let ctx = egui::Context::default();
-        let files = [("C.canvas", "{\"nodes\":[],\"edges\":[]}"), ("L.base", "views:\n  - type: table\n    name: T\n")];
+        let files = [
+            ("C.canvas", "{\"nodes\":[],\"edges\":[]}"),
+            ("L.base", "views:\n  - type: table\n    name: T\n"),
+        ];
         for (f, text) in files {
             fs::write(dir.join(f), text).unwrap();
         }
@@ -1016,31 +1213,57 @@ mod tests {
         for by_event in [true, false] {
             for (f, text) in files {
                 let rel = Path::new(f);
-                let seen = |app: &mut App| if by_event { app.outside_change(rel, &ctx); } else { app.rescan() };
+                let seen = |app: &mut App| {
+                    if by_event {
+                        app.outside_change(rel, &ctx);
+                    } else {
+                        app.rescan()
+                    }
+                };
                 fs::write(dir.join(f), [0xff, 0xfe, b'x']).unwrap();
                 seen(&mut app);
-                assert!(app.core.vault.unreadable().iter().any(|p| p == rel) && !app.write_vault(rel, text), "{f}");
+                assert!(
+                    app.core.vault.unreadable().iter().any(|p| p == rel)
+                        && !app.write_vault(rel, text),
+                    "{f}"
+                );
                 assert_eq!(fs::read(dir.join(f)).unwrap(), [0xff, 0xfe, b'x']);
                 fs::write(dir.join(f), text).unwrap();
                 seen(&mut app);
-                assert!(!app.core.vault.unreadable().iter().any(|p| p == rel), "{f} stays locked (event: {by_event})");
+                assert!(
+                    !app.core.vault.unreadable().iter().any(|p| p == rel),
+                    "{f} stays locked (event: {by_event})"
+                );
                 assert!(app.write_vault(rel, text));
             }
         }
         app.error = None;
 
-        for (f, bad, good) in [("Bad.canvas", "{ not json", "{\"nodes\":[],\"edges\":[]}"), ("Bad.base", "views: [a, \"b", "views:\n  - type: table\n    name: T\n")] {
+        for (f, bad, good) in [
+            ("Bad.canvas", "{ not json", "{\"nodes\":[],\"edges\":[]}"),
+            (
+                "Bad.base",
+                "views: [a, \"b",
+                "views:\n  - type: table\n    name: T\n",
+            ),
+        ] {
             let rel = Path::new(f);
             fs::write(dir.join(f), bad).unwrap();
             app.rescan();
             app.open(rel.to_path_buf(), true);
             app.outside_change(rel, &ctx);
             app.rescan();
-            assert!(app.core.vault.unreadable().iter().any(|p| p == rel) && !app.write_vault(rel, good), "{f}");
+            assert!(
+                app.core.vault.unreadable().iter().any(|p| p == rel) && !app.write_vault(rel, good),
+                "{f}"
+            );
             assert_eq!(fs::read_to_string(dir.join(f)).unwrap(), bad);
             fs::write(dir.join(f), good).unwrap();
             app.outside_change(rel, &ctx);
-            assert!(!app.core.vault.unreadable().iter().any(|p| p == rel) && app.write_vault(rel, good), "{f}");
+            assert!(
+                !app.core.vault.unreadable().iter().any(|p| p == rel) && app.write_vault(rel, good),
+                "{f}"
+            );
         }
         assert_eq!(app.bases[Path::new("Bad.base")].0.views[0].name, "T");
         let _ = fs::remove_dir_all(dir);
@@ -1104,7 +1327,8 @@ mod recovery_regressions {
         view.dirty = true;
         app.flush();
         assert!(app.core.vault.conflicts().is_empty() && !app.core.vault.dirty().contains_key(rel));
-        let saved: serde_json::Value = serde_json::from_slice(&fs::read(vault.0.join(rel)).unwrap()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(vault.0.join(rel)).unwrap()).unwrap();
         assert_eq!(saved["version"], "restored");
         assert_eq!(saved["next"], true);
     }
@@ -1116,7 +1340,9 @@ mod recovery_regressions {
         let rel = Path::new("List.base");
         app.open(rel.into(), false);
         let edit = |app: &mut App, name: &str| {
-            app.bases.get_mut(rel).unwrap().0.edit(|h| { h.insert(Yaml::String(name.into()), Yaml::Boolean(true)); });
+            app.bases.get_mut(rel).unwrap().0.edit(|h| {
+                h.insert(Yaml::String(name.into()), Yaml::Boolean(true));
+            });
             app.base_outs(vec![bases::ui::Out::Save], Some(rel), &mut vec![]);
         };
         edit(&mut app, "recent");
@@ -1124,7 +1350,9 @@ mod recovery_regressions {
         app.outside_change(rel, &egui::Context::default());
         edit(&mut app, "next");
         assert!(app.core.vault.conflicts().is_empty() && !app.core.vault.dirty().contains_key(rel));
-        let saved = yaml_rust2::YamlLoader::load_from_str(&fs::read_to_string(vault.0.join(rel)).unwrap()).unwrap();
+        let saved =
+            yaml_rust2::YamlLoader::load_from_str(&fs::read_to_string(vault.0.join(rel)).unwrap())
+                .unwrap();
         assert_eq!(saved[0]["restored"].as_bool(), Some(true));
         assert_eq!(saved[0]["next"].as_bool(), Some(true));
         assert!(saved[0]["recent"].is_badvalue());
@@ -1146,8 +1374,24 @@ mod reconcile_tests {
 
     #[test]
     fn a_changed_attachment_is_listed_by_bases_with_its_new_size() {
-        let (v, mut app) = Vault::open("attachment-row", &[("asset.png", b"1"), ("Board.canvas", b"{}"), ("Note.md", b"n")]);
-        let size = |app: &mut App, rel: &str| app.core.vault.base_index().rows.iter().find(|r| r.rel == Path::new(rel)).unwrap().size;
+        let (v, mut app) = Vault::open(
+            "attachment-row",
+            &[
+                ("asset.png", b"1"),
+                ("Board.canvas", b"{}"),
+                ("Note.md", b"n"),
+            ],
+        );
+        let size = |app: &mut App, rel: &str| {
+            app.core
+                .vault
+                .base_index()
+                .rows
+                .iter()
+                .find(|r| r.rel == Path::new(rel))
+                .unwrap()
+                .size
+        };
         for rel in ["asset.png", "Board.canvas"] {
             assert!(size(&mut app, rel) <= 2.0);
             fs::write(v.0.join(rel), b"{\n\n\n}").unwrap();
@@ -1155,10 +1399,24 @@ mod reconcile_tests {
             assert_eq!(size(&mut app, rel), 5.0, "{rel}");
         }
         // a note whose text is the same and whose time is not
-        let mtime = |app: &mut App| app.core.vault.base_index().rows.iter().find(|r| r.rel == Path::new("Note.md")).unwrap().mtime;
+        let mtime = |app: &mut App| {
+            app.core
+                .vault
+                .base_index()
+                .rows
+                .iter()
+                .find(|r| r.rel == Path::new("Note.md"))
+                .unwrap()
+                .mtime
+        };
         let before = mtime(&mut app);
         let later = SystemTime::now() + Duration::from_secs(3600);
-        fs::File::options().write(true).open(v.0.join("Note.md")).unwrap().set_modified(later).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(v.0.join("Note.md"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
         changed(&mut app, "Note.md");
         assert_ne!(mtime(&mut app), before);
     }
@@ -1174,25 +1432,44 @@ mod reconcile_tests {
             fs::remove_file(v.0.join(file)).unwrap();
             fs::create_dir(v.0.join(file)).unwrap();
             changed(&mut app, file);
-            assert!(app.core.vault.note(Path::new(file)).is_none() && !app.core.vault.files.contains(&file.into()), "{file}");
+            assert!(
+                app.core.vault.note(Path::new(file)).is_none()
+                    && !app.core.vault.files.contains(&file.into()),
+                "{file}"
+            );
             assert!(app.core.vault.folders.contains(&file.into()), "{file}");
         }
         assert_eq!(app.current(), None); // a folder is no note to show
         fs::remove_dir_all(v.0.join("Dir.md")).unwrap();
         fs::write(v.0.join("Dir.md"), "now a note").unwrap();
         changed(&mut app, "Dir.md");
-        assert_eq!(app.core.vault.note(Path::new("Dir.md")).unwrap().text, "now a note");
-        assert!(!app.core.vault.folders.contains(&"Dir.md".into()) && app.core.vault.note(Path::new("Dir.md/Inner.md")).is_none());
+        assert_eq!(
+            app.core.vault.note(Path::new("Dir.md")).unwrap().text,
+            "now a note"
+        );
+        assert!(
+            !app.core.vault.folders.contains(&"Dir.md".into())
+                && app.core.vault.note(Path::new("Dir.md/Inner.md")).is_none()
+        );
     }
 
     #[test]
     fn a_lapse_in_the_reports_reads_the_vault_again() {
         let (v, mut app) = Vault::open("lapse", &[("A.md", b"a"), ("Gone.md", b"gone")]);
         let ctx = egui::Context::default();
-        let size = |app: &mut App| app.core.vault.base_index().rows.iter().find(|r| r.rel == Path::new("pic.png")).map(|r| r.size);
+        let size = |app: &mut App| {
+            app.core
+                .vault
+                .base_index()
+                .rows
+                .iter()
+                .find(|r| r.rel == Path::new("pic.png"))
+                .map(|r| r.size)
+        };
         // by the flag (an error, a report without a path), and by a report of the vault folder itself
         for (round, by_root) in [false, true].into_iter().enumerate() {
-            *app.core.vault.watch_mut() = Some(Watch::new(&v.0, sys::wake).expect("the system watches a folder"));
+            *app.core.vault.watch_mut() =
+                Some(Watch::new(&v.0, sys::wake).expect("the system watches a folder"));
             assert_eq!(size(&mut app), (round > 0).then_some(1.0));
             fs::write(v.0.join("A.md"), format!("changed {round}")).unwrap();
             fs::write(v.0.join("pic.png"), "p".repeat(round + 1)).unwrap();
@@ -1206,10 +1483,21 @@ mod reconcile_tests {
                 w.rescan().store(true, Ordering::SeqCst);
             }
             app.take_fs_events(&ctx);
-            assert_eq!(app.core.vault.note(Path::new("A.md")).unwrap().text, format!("changed {round}"));
+            assert_eq!(
+                app.core.vault.note(Path::new("A.md")).unwrap().text,
+                format!("changed {round}")
+            );
             assert!(app.core.vault.note(Path::new("Gone.md")).is_none());
             assert_eq!(size(&mut app), Some(round as f64 + 1.0));
-            assert!(!app.core.vault.watch().as_ref().unwrap().rescan().load(Ordering::SeqCst));
+            assert!(
+                !app.core
+                    .vault
+                    .watch()
+                    .as_ref()
+                    .unwrap()
+                    .rescan()
+                    .load(Ordering::SeqCst)
+            );
         }
     }
 }
@@ -1231,13 +1519,23 @@ mod special_files_and_lapses {
             work();
             let _ = done.send(());
         });
-        wait.recv_timeout(Duration::from_secs(20)).expect("it failed (see above), or it waits for a pipe that no one writes to");
+        wait.recv_timeout(Duration::from_secs(20))
+            .expect("it failed (see above), or it waits for a pipe that no one writes to");
     }
 
     #[cfg(unix)]
     fn pipe(at: &Path) {
-        assert!(std::process::Command::new("mkfifo").arg(at).output().unwrap().status.success());
-        assert!(std::os::unix::fs::FileTypeExt::is_fifo(&fs::metadata(at).unwrap().file_type()));
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(at)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(
+            &fs::metadata(at).unwrap().file_type()
+        ));
     }
 
     /// The reports for `rels` arrive and settle, as from the watcher thread.
@@ -1246,16 +1544,36 @@ mod special_files_and_lapses {
     fn reported(app: &mut App, rels: &[&str]) {
         let ctx = egui::Context::default();
         let root = app.core.vault.root.clone().unwrap();
-        app.core.vault.watch().as_ref().unwrap().queue().lock().unwrap().extend(rels.iter().map(|r| root.join(r)));
+        app.core
+            .vault
+            .watch()
+            .as_ref()
+            .unwrap()
+            .queue()
+            .lock()
+            .unwrap()
+            .extend(rels.iter().map(|r| root.join(r)));
         app.take_fs_events(&ctx);
-        app.core.vault.watch_mut().as_mut().unwrap().pending_mut().values_mut().for_each(|at| *at -= SETTLE);
+        app.core
+            .vault
+            .watch_mut()
+            .as_mut()
+            .unwrap()
+            .pending_mut()
+            .values_mut()
+            .for_each(|at| *at -= SETTLE);
         app.take_fs_events(&ctx);
     }
 
     /// Put `text` into the file with the time `at`, as a sync tool that keeps times does.
     fn replace(file: &Path, text: &str, at: SystemTime) {
         fs::write(file, text).unwrap();
-        fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
     }
 
     #[cfg(unix)]
@@ -1263,7 +1581,8 @@ mod special_files_and_lapses {
     fn a_vault_with_pipes_and_devices_opens_and_lists_none_of_them() {
         within_seconds(|| {
             use std::os::unix::fs::{PermissionsExt as _, symlink};
-            let all = Vault(std::env::temp_dir().join(format!("nv-special-scan-{}", std::process::id())));
+            let all =
+                Vault(std::env::temp_dir().join(format!("nv-special-scan-{}", std::process::id())));
             let (v, out) = (all.0.join("vault"), all.0.join("outside"));
             fs::create_dir_all(out.join("Folder")).unwrap();
             fs::create_dir_all(v.join("Sub")).unwrap();
@@ -1293,27 +1612,82 @@ mod special_files_and_lapses {
 
             let mut app = App::new();
             assert!(app.open_vault(v.clone()));
-            let notes: Vec<String> = app.core.vault.notes().iter().map(|n| rel_str(&n.rel)).collect();
-            assert_eq!(notes, ["A.md", "bytes.md", "closed.md", "dangling.md", "Linked folder/Inner.md", "linked.md"]);
-            assert_eq!(app.core.vault.files, [PathBuf::from("linked.png"), "pic.png".into()]);
-            assert_eq!(app.core.vault.folders, [PathBuf::from("Linked folder"), "Sub".into()]);
-            assert_eq!(app.core.vault.note(Path::new("linked.md")).unwrap().text, "behind a link");
-            assert_eq!(app.core.vault.note(Path::new("Linked folder/Inner.md")).unwrap().text, "inner");
+            let notes: Vec<String> = app
+                .core
+                .vault
+                .notes()
+                .iter()
+                .map(|n| rel_str(&n.rel))
+                .collect();
+            assert_eq!(
+                notes,
+                [
+                    "A.md",
+                    "bytes.md",
+                    "closed.md",
+                    "dangling.md",
+                    "Linked folder/Inner.md",
+                    "linked.md"
+                ]
+            );
+            assert_eq!(
+                app.core.vault.files,
+                [PathBuf::from("linked.png"), "pic.png".into()]
+            );
+            assert_eq!(
+                app.core.vault.folders,
+                [PathBuf::from("Linked folder"), "Sub".into()]
+            );
+            assert_eq!(
+                app.core.vault.note(Path::new("linked.md")).unwrap().text,
+                "behind a link"
+            );
+            assert_eq!(
+                app.core
+                    .vault
+                    .note(Path::new("Linked folder/Inner.md"))
+                    .unwrap()
+                    .text,
+                "inner"
+            );
             let mut unreadable = app.core.vault.unreadable().to_vec();
             unreadable.sort();
-            let expected: Vec<PathBuf> = ["bytes.md", "closed.md", "dangling.md"].iter().filter(|n| closed || **n != "closed.md").map(PathBuf::from).collect();
+            let expected: Vec<PathBuf> = ["bytes.md", "closed.md", "dangling.md"]
+                .iter()
+                .filter(|n| closed || **n != "closed.md")
+                .map(PathBuf::from)
+                .collect();
             assert_eq!(unreadable, expected);
             assert_eq!(app.shown_error(), None);
             // read again, by the menu and after a lapse of the watcher: the same
             app.menu_command("reload", &egui::Context::default(), &mut vec![]);
-            app.core.vault.watch().as_ref().unwrap().rescan().store(true, Ordering::SeqCst);
+            app.core
+                .vault
+                .watch()
+                .as_ref()
+                .unwrap()
+                .rescan()
+                .store(true, Ordering::SeqCst);
             app.take_fs_events(&egui::Context::default());
-            assert_eq!(app.core.vault.notes().iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(), notes);
+            assert_eq!(
+                app.core
+                    .vault
+                    .notes()
+                    .iter()
+                    .map(|n| rel_str(&n.rel))
+                    .collect::<Vec<_>>(),
+                notes
+            );
             // a note behind a link is written through the link, as before
             app.set_text(Path::new("linked.md"), "edited".into());
             app.flush();
             assert_eq!(fs::read_to_string(out.join("target.md")).unwrap(), "edited");
-            assert!(fs::symlink_metadata(v.join("linked.md")).unwrap().is_symlink() && app.core.vault.dirty().is_empty());
+            assert!(
+                fs::symlink_metadata(v.join("linked.md"))
+                    .unwrap()
+                    .is_symlink()
+                    && app.core.vault.dirty().is_empty()
+            );
             fs::set_permissions(v.join("closed.md"), fs::Permissions::from_mode(0o600)).unwrap();
         });
     }
@@ -1322,14 +1696,22 @@ mod special_files_and_lapses {
     #[test]
     fn a_note_replaced_by_a_pipe_keeps_its_edit_and_is_never_read_or_written() {
         within_seconds(|| {
-            let (v, mut app) = Vault::open("special-swap", &[("A.md", b"a"), ("B.md", b"b"), ("C.canvas", b"{}")]);
+            let (v, mut app) = Vault::open(
+                "special-swap",
+                &[("A.md", b"a"), ("B.md", b"b"), ("C.canvas", b"{}")],
+            );
             let (a, b, c) = (Path::new("A.md"), Path::new("B.md"), Path::new("C.canvas"));
-            *app.core.vault.watch_mut() = Some(Watch::new(&v.0, sys::wake).expect("the system watches a folder"));
+            *app.core.vault.watch_mut() =
+                Some(Watch::new(&v.0, sys::wake).expect("the system watches a folder"));
             app.open(a.into(), false);
             app.open(b.into(), true);
             app.open(c.into(), true);
             app.set_text(a, "typed".into()); // not saved yet
-            let is_pipe = |name: &Path| std::os::unix::fs::FileTypeExt::is_fifo(&fs::metadata(v.0.join(name)).unwrap().file_type());
+            let is_pipe = |name: &Path| {
+                std::os::unix::fs::FileTypeExt::is_fifo(
+                    &fs::metadata(v.0.join(name)).unwrap().file_type(),
+                )
+            };
             for name in [a, b, c] {
                 fs::remove_file(v.0.join(name)).unwrap();
                 pipe(&v.0.join(name));
@@ -1339,14 +1721,43 @@ mod special_files_and_lapses {
             for round in 0..3 {
                 // the edit is held, with its tab, and the user is told why it is not saved
                 assert_eq!(app.core.vault.note(a).unwrap().text, "typed", "{round}");
-                assert!(app.core.vault.dirty().contains_key(a) && is_pipe(a) && app.core.ws.tabs.iter().any(|t| t.tab == Tab::Note(a.into())));
-                assert!(app.error.take().is_some_and(|(msg, at)| msg.contains("it is not a regular file") && at.as_deref() == Some(a)));
+                assert!(
+                    app.core.vault.dirty().contains_key(a)
+                        && is_pipe(a)
+                        && app
+                            .core
+                            .ws
+                            .tabs
+                            .iter()
+                            .any(|t| t.tab == Tab::Note(a.into()))
+                );
+                assert!(
+                    app.error
+                        .take()
+                        .is_some_and(|(msg, at)| msg.contains("it is not a regular file")
+                            && at.as_deref() == Some(a))
+                );
                 // the clean note and the canvas are no files of the vault any more
-                assert!(app.core.vault.note(b).is_none() && app.core.vault.files.is_empty() && is_pipe(b) && is_pipe(c));
-                assert!(!app.core.ws.tabs.iter().any(|t| matches!(&t.tab, Tab::Note(p) | Tab::Canvas(p) if p == b || p == c)));
+                assert!(
+                    app.core.vault.note(b).is_none()
+                        && app.core.vault.files.is_empty()
+                        && is_pipe(b)
+                        && is_pipe(c)
+                );
+                assert!(
+                    !app.core.ws.tabs.iter().any(
+                        |t| matches!(&t.tab, Tab::Note(p) | Tab::Canvas(p) if p == b || p == c)
+                    )
+                );
                 assert!(!app.canvases.contains_key(c) && !app.core.vault.known().contains_key(c));
                 if round == 0 {
-                    app.core.vault.watch().as_ref().unwrap().rescan().store(true, Ordering::SeqCst);
+                    app.core
+                        .vault
+                        .watch()
+                        .as_ref()
+                        .unwrap()
+                        .rescan()
+                        .store(true, Ordering::SeqCst);
                     app.take_fs_events(&egui::Context::default());
                 } else {
                     app.menu_command("reload", &egui::Context::default(), &mut vec![]);
@@ -1358,9 +1769,15 @@ mod special_files_and_lapses {
             assert!(app.core.vault.dirty().contains_key(a) && app.error.take().is_some());
             app.add_conflict(a);
             app.answer_conflict(a, true); // Reload: nothing to take
-            assert!(app.error.take().is_some() && app.core.vault.conflicts() == [a] && app.core.vault.note(a).unwrap().text == "typed");
+            assert!(
+                app.error.take().is_some()
+                    && app.core.vault.conflicts() == [a]
+                    && app.core.vault.note(a).unwrap().text == "typed"
+            );
             app.answer_conflict(a, false); // Overwrite: not over a pipe
-            assert!(app.error.take().is_some() && app.core.vault.dirty().contains_key(a) && is_pipe(a));
+            assert!(
+                app.error.take().is_some() && app.core.vault.dirty().contains_key(a) && is_pipe(a)
+            );
             assert_eq!(app.core.vault.note(a).unwrap().text, "typed");
             // once the pipe is gone the edit is saved; had the app been left, it was a draft
             fs::remove_file(v.0.join(a)).unwrap();
@@ -1371,7 +1788,10 @@ mod special_files_and_lapses {
             fs::remove_file(v.0.join(a)).unwrap();
             pipe(&v.0.join(a));
             assert!(app.stash_draft());
-            assert_eq!(fs::read_to_string(v.0.join("A (unsaved draft).md")).unwrap(), "typed more");
+            assert_eq!(
+                fs::read_to_string(v.0.join("A (unsaved draft).md")).unwrap(),
+                "typed more"
+            );
             assert!(is_pipe(a));
         });
     }
@@ -1386,20 +1806,40 @@ mod special_files_and_lapses {
         let at = SystemTime::now() - Duration::from_secs(3600);
         replace(&v.0.join(a), "see [[B]] #one", at);
         app.rescan();
-        assert_eq!(app.core.vault.note(a).unwrap().stamp, Some((at, 14)), "the note is remembered by time and length");
-        let linked = |app: &App, to: &str| app.core.vault.backlinks(Path::new(to)).iter().any(|n| n.rel == a);
+        assert_eq!(
+            app.core.vault.note(a).unwrap().stamp,
+            Some((at, 14)),
+            "the note is remembered by time and length"
+        );
+        let linked = |app: &App, to: &str| {
+            app.core
+                .vault
+                .backlinks(Path::new(to))
+                .iter()
+                .any(|n| n.rel == a)
+        };
         assert!(linked(&app, "B.md") && !linked(&app, "C.md"));
-        *app.core.vault.watch_mut() = Some(Watch::new(&v.0, sys::wake).expect("the system watches a folder"));
+        *app.core.vault.watch_mut() =
+            Some(Watch::new(&v.0, sys::wake).expect("the system watches a folder"));
         let lapses: [&dyn Fn() -> notify::Result<Event>; 3] = [
             &|| Err(notify::Error::generic("the queue ran over")),
             &|| Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)),
             &|| Ok(Event::new(EventKind::Any).add_path(v.0.clone())),
         ];
         for (round, lapse) in lapses.into_iter().enumerate() {
-            let (to, other, tag) = if round % 2 == 0 { ("C.md", "B.md", "#two") } else { ("B.md", "C.md", "#one") };
+            let (to, other, tag) = if round % 2 == 0 {
+                ("C.md", "B.md", "#two")
+            } else {
+                ("B.md", "C.md", "#one")
+            };
             let text = format!("see [[{}]] {tag}", &to[..1]);
             replace(&v.0.join(a), &text, at);
-            assert_eq!(fs::metadata(v.0.join(a)).map(|m| (m.modified().unwrap(), m.len())).unwrap(), (at, 14));
+            assert_eq!(
+                fs::metadata(v.0.join(a))
+                    .map(|m| (m.modified().unwrap(), m.len()))
+                    .unwrap(),
+                (at, 14)
+            );
             // (this is what a scan that trusts its memory makes of it)
             app.rescan();
             assert_ne!(app.core.vault.note(a).unwrap().text, text, "{round}");
@@ -1409,9 +1849,22 @@ mod special_files_and_lapses {
             w.report(lapse());
             app.take_fs_events(&ctx);
             let n = app.core.vault.note(a).unwrap();
-            assert_eq!((n.text.as_str(), n.links.as_slice(), n.tags.as_slice()), (text.as_str(), &[to[..1].to_string()][..], &[tag.to_string()][..]), "{round}");
+            assert_eq!(
+                (n.text.as_str(), n.links.as_slice(), n.tags.as_slice()),
+                (
+                    text.as_str(),
+                    &[to[..1].to_string()][..],
+                    &[tag.to_string()][..]
+                ),
+                "{round}"
+            );
             assert!(linked(&app, to) && !linked(&app, other), "{round}");
-            assert!(app.core.vault.search_hits(&tag[1..]).len() == 1 && app.core.vault.conflicts().is_empty() && app.core.vault.dirty().is_empty(), "{round}");
+            assert!(
+                app.core.vault.search_hits(&tag[1..]).len() == 1
+                    && app.core.vault.conflicts().is_empty()
+                    && app.core.vault.dirty().is_empty(),
+                "{round}"
+            );
         }
     }
 
@@ -1420,7 +1873,10 @@ mod special_files_and_lapses {
     #[test]
     fn a_lapse_over_an_edit_is_a_conflict() {
         for saved in [false, true] {
-            let (v, mut app) = Vault::open(if saved { "lapse-saved" } else { "lapse-edit" }, &[("B.md", b"b")]);
+            let (v, mut app) = Vault::open(
+                if saved { "lapse-saved" } else { "lapse-edit" },
+                &[("B.md", b"b")],
+            );
             let (a, ctx) = (Path::new("A.md"), egui::Context::default());
             let at = SystemTime::now() - Duration::from_secs(3600);
             replace(&v.0.join(a), "first", at);
@@ -1434,7 +1890,8 @@ mod special_files_and_lapses {
             }
             let at = fs::metadata(v.0.join(a)).unwrap().modified().unwrap();
             replace(&v.0.join(a), "other", at);
-            *app.core.vault.watch_mut() = Some(Watch::new(&v.0, sys::wake).expect("the system watches a folder"));
+            *app.core.vault.watch_mut() =
+                Some(Watch::new(&v.0, sys::wake).expect("the system watches a folder"));
             let w = app.core.vault.watch_mut().as_mut().unwrap();
             w.queue().lock().unwrap().clear();
             w.rescan().store(true, Ordering::SeqCst);
@@ -1447,9 +1904,21 @@ mod special_files_and_lapses {
             assert_eq!(app.core.vault.note(a).unwrap().text, "mine!", "{saved}");
             assert_eq!(fs::read_to_string(v.0.join(a)).unwrap(), "other", "{saved}");
             // and it stays so over the next lapse, until there is an answer
-            app.core.vault.watch().as_ref().unwrap().rescan().store(true, Ordering::SeqCst);
+            app.core
+                .vault
+                .watch()
+                .as_ref()
+                .unwrap()
+                .rescan()
+                .store(true, Ordering::SeqCst);
             app.take_fs_events(&ctx);
-            assert_eq!((app.core.vault.note(a).unwrap().text.as_str(), fs::read_to_string(v.0.join(a)).unwrap().as_str()), ("mine!", "other"));
+            assert_eq!(
+                (
+                    app.core.vault.note(a).unwrap().text.as_str(),
+                    fs::read_to_string(v.0.join(a)).unwrap().as_str()
+                ),
+                ("mine!", "other")
+            );
             app.answer_conflict(a, true);
             assert_eq!(app.core.vault.note(a).unwrap().text, "other");
             assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty());
@@ -1459,7 +1928,8 @@ mod special_files_and_lapses {
     #[test]
     fn a_vault_that_cannot_be_watched_is_open_and_says_why() {
         // the reason is the system's own
-        let missing = std::env::temp_dir().join(format!("nv-no-such-folder-{}", std::process::id()));
+        let missing =
+            std::env::temp_dir().join(format!("nv-no-such-folder-{}", std::process::id()));
         assert!(Watch::new(&missing, sys::wake).is_err_and(|e| !e.to_string().is_empty()));
 
         let (v, mut app) = Vault::open("unwatched", &[("A.md", b"a")]);
@@ -1467,12 +1937,21 @@ mod special_files_and_lapses {
         fs::create_dir(&other.0).unwrap();
         fs::write(other.0.join("O.md"), "o").unwrap();
         let (a, ctx) = (Path::new("A.md"), egui::Context::default());
-        let told = |app: &App| app.shown_error().is_some_and(|msg| msg.contains("could not be watched (no watches left)") && msg.contains("View > Force Reload"));
+        let told = |app: &App| {
+            app.shown_error().is_some_and(|msg| {
+                msg.contains("could not be watched (no watches left)")
+                    && msg.contains("View > Force Reload")
+            })
+        };
         DENY_WATCH.set(true);
         // at the start and on a switch (both `switch_vault`), and on opening a vault
         for dir in [&other.0, &v.0, &other.0] {
             assert!(app.switch_vault(dir.clone()));
-            assert!(app.core.vault.watch().is_none() && told(&app) && !app.core.vault.notes().is_empty());
+            assert!(
+                app.core.vault.watch().is_none()
+                    && told(&app)
+                    && !app.core.vault.notes().is_empty()
+            );
         }
         assert!(app.open_vault(v.0.clone()));
         assert!(app.core.vault.watch().is_none() && told(&app));
@@ -1497,7 +1976,11 @@ mod special_files_and_lapses {
         app.core.vault.written_mut().clear(); // (the save above was a while ago)
         app.menu_command("reload", &ctx, &mut vec![]);
         assert_eq!(app.core.vault.note(a).unwrap().text, "outside");
-        assert!(app.core.vault.note(Path::new("New.md")).is_some() && app.core.vault.watch().is_none() && told(&app));
+        assert!(
+            app.core.vault.note(Path::new("New.md")).is_some()
+                && app.core.vault.watch().is_none()
+                && told(&app)
+        );
         // once the system allows it, Force Reload watches the vault, and the notice goes
         DENY_WATCH.set(false);
         app.menu_command("reload", &ctx, &mut vec![]);

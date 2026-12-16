@@ -1,6 +1,6 @@
 //! A task's own box, the presentation of the vault that is open, the body below a removed
 //! front matter, and what is typed into the property fields of several notes.
-use super::links_and_titles::{app_with, Dirs, Window};
+use super::links_and_titles::{Dirs, Window, app_with};
 use super::*;
 
 #[test]
@@ -8,34 +8,65 @@ fn a_task_click_changes_the_box_of_the_task_only() {
     for (was, now) in [
         ("- [ ] a", "- [x] a"),
         ("- [x] a", "- [ ] a"),
-        ("- [x] write `[ ]` for an open box", "- [ ] write `[ ]` for an open box"),
-        ("- [ ] the [x] marks what is done, [ ] what is not", "- [x] the [x] marks what is done, [ ] what is not"),
+        (
+            "- [x] write `[ ]` for an open box",
+            "- [ ] write `[ ]` for an open box",
+        ),
+        (
+            "- [ ] the [x] marks what is done, [ ] what is not",
+            "- [x] the [x] marks what is done, [ ] what is not",
+        ),
         ("  * [X] nested [x] [X]", "  * [ ] nested [x] [X]"),
         ("\t- [/] half [ ]\r", "\t- [ ] half [ ]\r"),
         ("- [ ]", "- [x]"),
     ] {
         assert_eq!(md::toggle_task(was).as_deref(), Some(now), "{was:?}");
     }
-    for no_task in ["see [ ] and [x]", "- [] a", "- [ä] a", "- [", "", "> - [ ] quoted [x]x"] {
+    for no_task in [
+        "see [ ] and [x]",
+        "- [] a",
+        "- [ä] a",
+        "- [",
+        "",
+        "> - [ ] quoted [x]x",
+    ] {
         assert_eq!(md::toggle_task(no_task), None, "{no_task:?}");
     }
 
     // the click itself, down to the file
     let src = "# List\n- [x] explain `[ ]`\n- [ ] plain\ntext [ ] stays\n";
-    let (vault, mut app) = Vault::open("task-box", &[("A.md", src.as_bytes()), ("Other.md", b"other\n- [x] untouched")]);
+    let (vault, mut app) = Vault::open(
+        "task-box",
+        &[
+            ("A.md", src.as_bytes()),
+            ("Other.md", b"other\n- [x] untouched"),
+        ],
+    );
     app.open("A.md".into(), false);
     let ctx = egui::Context::default();
     app.open("Other.md".into(), true); // the action identifies the note whose checkbox was clicked
     let read = || fs::read_to_string(vault.0.join("A.md")).unwrap();
     app.apply(Act::ToggleTask("A.md".into(), 1), &ctx);
-    assert_eq!(read(), "# List\n- [ ] explain `[ ]`\n- [ ] plain\ntext [ ] stays\n");
+    assert_eq!(
+        read(),
+        "# List\n- [ ] explain `[ ]`\n- [ ] plain\ntext [ ] stays\n"
+    );
     app.apply(Act::ToggleTask("A.md".into(), 1), &ctx);
     assert_eq!(read(), src);
     app.apply(Act::ToggleTask("A.md".into(), 2), &ctx);
-    assert_eq!(read(), "# List\n- [x] explain `[ ]`\n- [x] plain\ntext [ ] stays\n");
-    assert_eq!(fs::read(vault.0.join("Other.md")).unwrap(), b"other\n- [x] untouched");
+    assert_eq!(
+        read(),
+        "# List\n- [x] explain `[ ]`\n- [x] plain\ntext [ ] stays\n"
+    );
+    assert_eq!(
+        fs::read(vault.0.join("Other.md")).unwrap(),
+        b"other\n- [x] untouched"
+    );
     app.apply(Act::ToggleTask("A.md".into(), 3), &ctx); // no task: nothing to tick
-    assert_eq!(read(), "# List\n- [x] explain `[ ]`\n- [x] plain\ntext [ ] stays\n");
+    assert_eq!(
+        read(),
+        "# List\n- [x] explain `[ ]`\n- [x] plain\ntext [ ] stays\n"
+    );
 }
 
 #[test]
@@ -52,11 +83,17 @@ fn a_presentation_ends_with_its_vault() {
     app.apply(Act::Slides, &ctx);
     assert_eq!(app.slides, Some(("Plan.md".into(), 0)));
     let shown = win.run(&mut app, vec![]);
-    assert!(win.shows("slides") && shown.iter().any(|(t, _)| t == "in One"), "the presentation shows the note");
+    assert!(
+        win.shows("slides") && shown.iter().any(|(t, _)| t == "in One"),
+        "the presentation shows the note"
+    );
 
     assert!(app.switch_vault(two));
     *app.core.vault.watch_mut() = None;
-    assert_eq!(app.slides, None, "the other vault's Plan.md is not what was presented");
+    assert_eq!(
+        app.slides, None,
+        "the other vault's Plan.md is not what was presented"
+    );
     // (that a vault that could not be left keeps its presentation: draft_that_cannot_be_written_keeps_the_edit)
 }
 
@@ -64,18 +101,31 @@ fn a_presentation_ends_with_its_vault() {
 fn removing_the_last_property_leaves_the_body_as_it_is() {
     for (src, body) in [
         ("---\na: 1\n---\nbody", "body"),
-        ("---\na: 1\n---\n\n\n# Body\n\ntext\n", "\n\n# Body\n\ntext\n"),
+        (
+            "---\na: 1\n---\n\n\n# Body\n\ntext\n",
+            "\n\n# Body\n\ntext\n",
+        ),
         ("---\r\na: 1\r\n---\r\n\r\nbody\r\n", "\r\nbody\r\n"),
         ("---\na: 1\n---\n \n\tbody", " \n\tbody"),
         ("---\na: 1\n---\n", ""),
         ("---\na: 1\n---", ""),
-        ("---\ntags:\n  - x\n\n---\n\n---\nrule above", "\n---\nrule above"),
+        (
+            "---\ntags:\n  - x\n\n---\n\n---\nrule above",
+            "\n---\nrule above",
+        ),
         // a comment keeps the block it stands in, and the body below it is not touched either
         ("---\n# keep\na: 1\n---\n\nbody", "---\n# keep\n---\n\nbody"),
-        ("---\r\n# keep\r\na: 1\r\n---\r\n\r\nbody\r\n", "---\r\n# keep\r\n---\r\n\r\nbody\r\n"),
+        (
+            "---\r\n# keep\r\na: 1\r\n---\r\n\r\nbody\r\n",
+            "---\r\n# keep\r\n---\r\n\r\nbody\r\n",
+        ),
     ] {
         let (ps, _) = props::parse(src).unwrap();
-        assert_eq!(ps.iter().filter(|p| !p.key.is_empty()).count(), 1, "{src:?}");
+        assert_eq!(
+            ps.iter().filter(|p| !p.key.is_empty()).count(),
+            1,
+            "{src:?}"
+        );
         assert_eq!(props::replace(src, &[]), body, "{src:?}");
     }
     // one of two: the other stays, and so does the body
@@ -126,11 +176,22 @@ fn a_new_property_is_named_in_the_pane_that_asked() {
 
     win.click_text(&mut app, add.as_ref());
     let shown = win.run(&mut app, vec![]);
-    assert_eq!((count(&shown, name), count(&shown, add)), (1, 1), "one pane names a property, the other still offers to");
+    assert_eq!(
+        (count(&shown, name), count(&shown, add)),
+        (1, 1),
+        "one pane names a property, the other still offers to"
+    );
     win.type_over(&mut app, "status");
-    assert_eq!(text_of(&app, "Alpha.md"), TAGGED, "nothing is added while the name is typed");
+    assert_eq!(
+        text_of(&app, "Alpha.md"),
+        TAGGED,
+        "nothing is added while the name is typed"
+    );
     win.enter(&mut app);
-    assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\nstatus:\n---\nbody");
+    assert_eq!(
+        text_of(&app, "Alpha.md"),
+        "---\ntags:\n  - one\nstatus:\n---\nbody"
+    );
     let shown = win.run(&mut app, vec![]);
     assert_eq!((count(&shown, name), count(&shown, add)), (0, 2));
     assert!(app.props.new_key.is_none());
@@ -153,10 +214,18 @@ fn add_property_command_names_it_in_the_focused_pane() {
         app.apply(Act::AddProperty, &ctx);
         win.run(&mut app, vec![]);
         let shown = win.run(&mut app, vec![]);
-        assert_eq!(count(&shown, i18n::tr("Property name")), 1, "same note: {same_note}");
+        assert_eq!(
+            count(&shown, i18n::tr("Property name")),
+            1,
+            "same note: {same_note}"
+        );
         win.type_over(&mut app, "kind");
         win.enter(&mut app);
-        assert_eq!(text_of(&app, target), "---\ntags:\n  - one\nkind:\n---\nbody", "same note: {same_note}");
+        assert_eq!(
+            text_of(&app, target),
+            "---\ntags:\n  - one\nkind:\n---\nbody",
+            "same note: {same_note}"
+        );
         if !same_note {
             assert_eq!(text_of(&app, "Alpha.md"), TAGGED);
         }
@@ -183,21 +252,38 @@ fn a_tag_draft_stays_with_its_note() {
     win.click_text(&mut app, "Add tag");
     win.type_over(&mut app, "two");
     win.enter(&mut app);
-    assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\n  - two\n---\nbody");
-    assert!(app.props.adding.is_empty(), "an entered tag leaves no draft");
+    assert_eq!(
+        text_of(&app, "Alpha.md"),
+        "---\ntags:\n  - one\n  - two\n---\nbody"
+    );
+    assert!(
+        app.props.adding.is_empty(),
+        "an entered tag leaves no draft"
+    );
 
     win.click_text(&mut app, "Add tag");
     win.type_over(&mut app, "draft");
     app.apply(Act::SelectTab(1), &ctx);
     let shown = win.run(&mut app, vec![]);
-    assert_eq!((count(&shown, "draft"), count(&shown, "Add tag")), (0, 1), "Beta's field is empty");
+    assert_eq!(
+        (count(&shown, "draft"), count(&shown, "Add tag")),
+        (0, 1),
+        "Beta's field is empty"
+    );
     win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
     win.enter(&mut app);
     assert_eq!(text_of(&app, "Beta.md"), TAGGED);
-    assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\n  - two\n---\nbody");
+    assert_eq!(
+        text_of(&app, "Alpha.md"),
+        "---\ntags:\n  - one\n  - two\n---\nbody"
+    );
 
     app.apply(Act::SelectTab(0), &ctx);
-    assert_eq!(count(&win.run(&mut app, vec![]), "draft"), 1, "the draft waits in its own field");
+    assert_eq!(
+        count(&win.run(&mut app, vec![]), "draft"),
+        1,
+        "the draft waits in its own field"
+    );
 }
 
 /// The name field of a new property belongs to the note it was opened in.
@@ -220,11 +306,23 @@ fn a_property_name_draft_stays_with_its_note() {
         }
         app.apply(Act::SelectTab(1), &ctx);
         let shown = win.run(&mut app, vec![]);
-        let draft = if typed.is_empty() { 0 } else { count(&shown, typed) };
-        assert_eq!((count(&shown, name), draft, count(&shown, add)), (0, 0, 1), "Beta only offers to add one ({typed:?})");
+        let draft = if typed.is_empty() {
+            0
+        } else {
+            count(&shown, typed)
+        };
+        assert_eq!(
+            (count(&shown, name), draft, count(&shown, add)),
+            (0, 0, 1),
+            "Beta only offers to add one ({typed:?})"
+        );
         win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
         win.enter(&mut app);
-        assert_eq!((text_of(&app, "Alpha.md"), text_of(&app, "Beta.md")), (TAGGED.to_string(), TAGGED.to_string()), "{typed:?}");
+        assert_eq!(
+            (text_of(&app, "Alpha.md"), text_of(&app, "Beta.md")),
+            (TAGGED.to_string(), TAGGED.to_string()),
+            "{typed:?}"
+        );
 
         app.apply(Act::SelectTab(0), &ctx);
         win.run(&mut app, vec![]);
@@ -237,11 +335,17 @@ fn a_property_name_draft_stays_with_its_note() {
             // the name waits where it was typed, without taking the keyboard back
             assert_eq!(count(&shown, typed), 1);
             win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
-            assert_eq!(app.props.new_key.as_ref().map(|nk| nk.name.as_str()), Some(typed));
+            assert_eq!(
+                app.props.new_key.as_ref().map(|nk| nk.name.as_str()),
+                Some(typed)
+            );
             // and is entered as any other
             win.click_text(&mut app, typed);
             win.enter(&mut app);
-            assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\nsta:\n---\nbody");
+            assert_eq!(
+                text_of(&app, "Alpha.md"),
+                "---\ntags:\n  - one\nsta:\n---\nbody"
+            );
             app.set_text(Path::new("Alpha.md"), TAGGED.into());
             app.flush();
         }
@@ -260,7 +364,11 @@ fn property_drafts_end_with_their_vault() {
         assert!(app.switch_vault(one.clone()));
         *app.core.vault.watch_mut() = None;
         let mut win = Window::new();
-        let field = if new_property { i18n::tr("+  Add property") } else { "Add tag" };
+        let field = if new_property {
+            i18n::tr("+  Add property")
+        } else {
+            "Add tag"
+        };
         win.click_text(&mut app, field.as_ref());
         win.type_over(&mut app, "draft");
         assert_eq!(count(&win.run(&mut app, vec![]), "draft"), 1);
@@ -269,11 +377,22 @@ fn property_drafts_end_with_their_vault() {
         *app.core.vault.watch_mut() = None;
         assert!(app.props.adding.is_empty() && app.props.new_key.is_none());
         let shown = win.run(&mut app, vec![]);
-        assert_eq!((count(&shown, "draft"), count(&shown, i18n::tr("Property name"))), (0, 0), "new property: {new_property}");
+        assert_eq!(
+            (
+                count(&shown, "draft"),
+                count(&shown, i18n::tr("Property name"))
+            ),
+            (0, 0),
+            "new property: {new_property}"
+        );
         win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
         win.enter(&mut app);
         for v in [&one, &two] {
-            assert_eq!(fs::read_to_string(v.join("Plan.md")).unwrap(), TAGGED, "new property: {new_property}");
+            assert_eq!(
+                fs::read_to_string(v.join("Plan.md")).unwrap(),
+                TAGGED,
+                "new property: {new_property}"
+            );
         }
     }
 }
@@ -285,7 +404,11 @@ fn property_drafts_end_with_their_vault() {
 fn a_property_named_with_a_colon_is_added_edited_reopened_and_removed() {
     let dirs = Dirs::new("prop-colon");
     let dir = dirs.vault("Vault", &[]);
-    fs::write(dir.join("Alpha.md"), "---\n'it''s: here': 1 # kept\n---\nbody").unwrap();
+    fs::write(
+        dir.join("Alpha.md"),
+        "---\n'it''s: here': 1 # kept\n---\nbody",
+    )
+    .unwrap();
     let p = Path::new("Alpha.md");
     let disk = || fs::read_to_string(dir.join(p)).unwrap();
     let mut app = open_app(&dir);
@@ -295,28 +418,55 @@ fn a_property_named_with_a_colon_is_added_edited_reopened_and_removed() {
     win.type_over(&mut app, "order:status");
     win.enter(&mut app);
     app.flush();
-    assert_eq!(disk(), "---\n'it''s: here': 1 # kept\n\"order:status\":\n---\nbody");
+    assert_eq!(
+        disk(),
+        "---\n'it''s: here': 1 # kept\n\"order:status\":\n---\nbody"
+    );
     let shown = win.run(&mut app, vec![]);
-    assert_eq!((count(&shown, "order:status"), count(&shown, "it's: here")), (1, 1), "each is shown by its name");
+    assert_eq!(
+        (count(&shown, "order:status"), count(&shown, "it's: here")),
+        (1, 1),
+        "each is shown by its name"
+    );
     // edited by name, as a cell of a base does
     app.set_note_prop(p, "order:status", Some("next".into()));
     app.set_note_prop(p, "it's: here", Some("2".into()));
-    assert_eq!(disk(), "---\n'it''s: here': 2 # kept\n\"order:status\": next\n---\nbody");
+    assert_eq!(
+        disk(),
+        "---\n'it''s: here': 2 # kept\n\"order:status\": next\n---\nbody"
+    );
 
     let mut app = open_app(&dir);
     app.open(p.into(), false);
     let mut win = Window::new();
     win.run(&mut app, vec![]);
     let shown = win.run(&mut app, vec![]);
-    assert_eq!((count(&shown, "order:status"), count(&shown, "it's: here")), (1, 1), "and again in the vault opened anew");
+    assert_eq!(
+        (count(&shown, "order:status"), count(&shown, "it's: here")),
+        (1, 1),
+        "and again in the vault opened anew"
+    );
     let read = props::parse(&text_of(&app, "Alpha.md")).unwrap().0;
-    assert_eq!(read, [("it's: here", "2"), ("order:status", "next")].map(|(k, v)| props::Prop { key: k.into(), val: props::Val::Text(v.into(), false) }));
+    assert_eq!(
+        read,
+        [("it's: here", "2"), ("order:status", "next")].map(|(k, v)| props::Prop {
+            key: k.into(),
+            val: props::Val::Text(v.into(), false)
+        })
+    );
     app.set_note_prop(p, "order:status", Some("done".into()));
-    assert_eq!(disk(), "---\n'it''s: here': 2 # kept\n\"order:status\": done\n---\nbody");
+    assert_eq!(
+        disk(),
+        "---\n'it''s: here': 2 # kept\n\"order:status\": done\n---\nbody"
+    );
     app.set_note_prop(p, "order:status", None);
     assert_eq!(disk(), "---\n'it''s: here': 2 # kept\n---\nbody");
     app.set_note_prop(p, "it's: here", None);
-    assert_eq!(disk(), "---\n# kept\n---\nbody".replace("---\n# kept\n---\n", ""), "the last one takes the block along");
+    assert_eq!(
+        disk(),
+        "---\n# kept\n---\nbody".replace("---\n# kept\n---\n", ""),
+        "the last one takes the block along"
+    );
 }
 
 /// What a task is, is read in one place: the lines that are drawn with a box are the ones
@@ -324,14 +474,31 @@ fn a_property_named_with_a_colon_is_added_edited_reopened_and_removed() {
 /// list marker and every mark in the box.
 #[test]
 fn tasks_are_the_same_lines_to_the_box_the_click_enter_and_the_pdf() {
-    let tasks = [("- [ ] dash", false), ("* [X] star", true), ("+ [x] plus", true), ("  + [-] nested", true), ("\t* [ ] tabbed", false)];
-    let others = ["- [a](url) link", "- [[Note]] wiki", "- [x]close", "+ plain", "1. [ ] numbered", "[ ] bare"];
+    let tasks = [
+        ("- [ ] dash", false),
+        ("* [X] star", true),
+        ("+ [x] plus", true),
+        ("  + [-] nested", true),
+        ("\t* [ ] tabbed", false),
+    ];
+    let others = [
+        "- [a](url) link",
+        "- [[Note]] wiki",
+        "- [x]close",
+        "+ plain",
+        "1. [ ] numbered",
+        "[ ] bare",
+    ];
     for (line, done) in tasks {
         let task = notes_core::md::task(line).unwrap_or_else(|| panic!("{line:?}"));
         let body = line.rsplit(' ').next().unwrap();
         assert_eq!((task.done, task.body), (done, body), "{line:?}");
         let ticked = md::toggle_task(line).unwrap();
-        assert_eq!((notes_core::md::task(&ticked).unwrap().done, ticked.len()), (!done, line.len()), "{line:?}");
+        assert_eq!(
+            (notes_core::md::task(&ticked).unwrap().done, ticked.len()),
+            (!done, line.len()),
+            "{line:?}"
+        );
         // Enter at the end of the item: the next one begins with an open box of the same marker
         let mut text = line.to_string();
         complete::on_enter(&mut text, line.chars().count());
@@ -341,21 +508,41 @@ fn tasks_are_the_same_lines_to_the_box_the_click_enter_and_the_pdf() {
         let mut text = format!("{marker}[ ] ");
         let (end, len) = (text.chars().count(), text.len());
         complete::on_enter(&mut text, end);
-        assert!(!text.contains('\n') && text.len() < len, "{line:?}: {text:?}");
+        assert!(
+            !text.contains('\n') && text.len() < len,
+            "{line:?}: {text:?}"
+        );
         let pdf = String::from_utf8_lossy(&export::pdf("T", line)).into_owned();
-        assert!(pdf.contains(&format!("({} {body}) Tj", if done { "[x]" } else { "[  ]" })), "{line:?}");
+        assert!(
+            pdf.contains(&format!(
+                "({} {body}) Tj",
+                if done { "[x]" } else { "[  ]" }
+            )),
+            "{line:?}"
+        );
     }
     for line in others {
-        assert!(notes_core::md::task(line).is_none() && md::toggle_task(line).is_none(), "{line:?}");
+        assert!(
+            notes_core::md::task(line).is_none() && md::toggle_task(line).is_none(),
+            "{line:?}"
+        );
         let mut text = line.to_string();
         complete::on_enter(&mut text, line.chars().count());
         assert!(!text.ends_with("[ ] "), "{line:?}: {text:?}");
         let pdf = String::from_utf8_lossy(&export::pdf("T", line)).into_owned();
-        assert!(!pdf.contains("([x] ") && !pdf.contains("([  ] "), "{line:?}");
+        assert!(
+            !pdf.contains("([x] ") && !pdf.contains("([  ] "),
+            "{line:?}"
+        );
     }
 
     // drawn: a task shows its text behind a box, never the box as text; the box is clicked
-    let note: String = tasks.iter().map(|(l, _)| *l).chain(others).collect::<Vec<_>>().join("\n");
+    let note: String = tasks
+        .iter()
+        .map(|(l, _)| *l)
+        .chain(others)
+        .collect::<Vec<_>>()
+        .join("\n");
     let (vault, mut app) = Vault::open("task-variants", &[("A.md", note.as_bytes())]);
     app.open("A.md".into(), false);
     app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
@@ -363,15 +550,43 @@ fn tasks_are_the_same_lines_to_the_box_the_click_enter_and_the_pdf() {
     win.run(&mut app, vec![]);
     let shown = win.run(&mut app, vec![]);
     for body in ["dash", "star", "plus", "nested", "tabbed"] {
-        assert_eq!(count(&shown, body), 1, "{body}: {:?}", shown.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        assert_eq!(
+            count(&shown, body),
+            1,
+            "{body}: {:?}",
+            shown.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
     }
-    assert_eq!((count(&shown, "[x]close"), count(&shown, "plain"), count(&shown, "[ ] bare")), (1, 1, 1));
+    assert_eq!(
+        (
+            count(&shown, "[x]close"),
+            count(&shown, "plain"),
+            count(&shown, "[ ] bare")
+        ),
+        (1, 1, 1)
+    );
     let plus = shown.iter().find(|(t, _)| t == "plus").unwrap().1;
-    let button = |pressed| egui::Event::PointerButton { pos: Pos2::new(plus.left() - 14.0, plus.center().y), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    for events in [vec![egui::Event::PointerMoved(Pos2::new(plus.left() - 14.0, plus.center().y))], vec![button(true)], vec![button(false)], vec![]] {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: Pos2::new(plus.left() - 14.0, plus.center().y),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(Pos2::new(
+            plus.left() - 14.0,
+            plus.center().y,
+        ))],
+        vec![button(true)],
+        vec![button(false)],
+        vec![],
+    ] {
         win.run(&mut app, events);
     }
-    assert_eq!(fs::read_to_string(vault.0.join("A.md")).unwrap(), note.replace("+ [x] plus", "+ [ ] plus"));
+    assert_eq!(
+        fs::read_to_string(vault.0.join("A.md")).unwrap(),
+        note.replace("+ [x] plus", "+ [ ] plus")
+    );
 }
 
 /// A line break typed into a note whose lines end in CRLF (egui types a bare `\n`) is saved
@@ -386,13 +601,22 @@ fn a_newline_typed_into_a_crlf_note_is_saved_as_crlf() {
     win.run(&mut app, vec![]);
     win.run(&mut app, vec![]);
     assert_eq!(app.edit_buf, "one");
-    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
     win.run(&mut app, vec![key(egui::Key::End)]);
     win.run(&mut app, vec![key(egui::Key::Enter)]);
     win.run(&mut app, vec![egui::Event::Text("new".into())]);
     win.run(&mut app, vec![]);
     assert_eq!(text_of(&app, "C.md"), "one\nnew\ntwo\n");
     app.flush();
-    assert_eq!(fs::read_to_string(vault.0.join("C.md")).unwrap(), "one\r\nnew\r\ntwo\r\n");
+    assert_eq!(
+        fs::read_to_string(vault.0.join("C.md")).unwrap(),
+        "one\r\nnew\r\ntwo\r\n"
+    );
     assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty());
 }

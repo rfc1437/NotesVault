@@ -46,7 +46,14 @@ pub trait Host: std::any::Any {
     /// cursor is in and what is selected, where that goes with it. While a turn runs the
     /// message waits for its end. Nothing happens where it cannot be sent (no endpoint, one
     /// out of reach).
-    fn send(&mut self, core: &mut Core, text: String, note: Option<std::path::PathBuf>, line: Option<usize>, selection: String);
+    fn send(
+        &mut self,
+        core: &mut Core,
+        text: String,
+        note: Option<std::path::PathBuf>,
+        line: Option<usize>,
+        selection: String,
+    );
     /// A message can be sent: an endpoint is set up, and not known to be out of reach.
     fn ready(&self) -> bool;
     /// An endpoint is set up, whether it can be reached or not.
@@ -63,9 +70,21 @@ pub trait Host: std::any::Any {
     /// the one there is, and the user is told (`out`). Whether there is a new one.
     fn new_session(&mut self, out: &mut Vec<Effect>) -> bool;
     /// The user's word on the change the agent asks for.
-    fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>);
+    fn decide(
+        &mut self,
+        core: &mut Core,
+        answer: Answer,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    );
     /// The user's answer to what the agent's code asks them.
-    fn answer(&mut self, core: &mut Core, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>);
+    fn answer(
+        &mut self,
+        core: &mut Core,
+        answer: String,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    );
     /// Go on with the session kept under the name `id`, as `new_session` starts one.
     fn resume(&mut self, core: &mut Core, id: &str, out: &mut Vec<Effect>);
     /// The session kept under the name `id` is called `title`.
@@ -115,11 +134,25 @@ impl Core {
     /// Save the session of the agent as a note at the top of the vault, and show it.
     pub(crate) fn save_agent_session(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let Some((name, text)) = self.agent.as_ref().and_then(|a| a.transcript()) else {
-            return out.push(Effect::Error { msg: crate::i18n::tr("There is no session of the agent to save yet.").to_string(), file: None });
+            return out.push(Effect::Error {
+                msg: crate::i18n::tr("There is no session of the agent to save yet.").to_string(),
+                file: None,
+            });
         };
-        let Some(folder) = self.vault.folder().map(std::path::Path::to_path_buf) else { return };
+        let Some(folder) = self.vault.folder().map(std::path::Path::to_path_buf) else {
+            return;
+        };
         // (never over a file that is there: the next free name)
-        let free = (1..1000).map(|i| if i == 1 { format!("{name}.md") } else { format!("{name} {i}.md") }).map(std::path::PathBuf::from).find(|rel| std::fs::symlink_metadata(folder.join(rel)).is_err());
+        let free = (1..1000)
+            .map(|i| {
+                if i == 1 {
+                    format!("{name}.md")
+                } else {
+                    format!("{name} {i}.md")
+                }
+            })
+            .map(std::path::PathBuf::from)
+            .find(|rel| std::fs::symlink_metadata(folder.join(rel)).is_err());
         let Some(rel) = free else { return };
         let fx = self.vault.create(&rel, &text, docs);
         self.settle_into(fx, docs, out);
@@ -127,13 +160,29 @@ impl Core {
 
     /// Insert what the agent answered last into the note shown, before line `at` (none: at
     /// its end).
-    pub(crate) fn insert_agent_answer(&mut self, at: Option<usize>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    pub(crate) fn insert_agent_answer(
+        &mut self,
+        at: Option<usize>,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         let tr = crate::i18n::tr;
         let Some(text) = self.agent.as_ref().and_then(|a| a.last_answer()) else {
-            return out.push(Effect::Error { msg: tr("The agent has not answered anything yet.").to_string(), file: None });
+            return out.push(Effect::Error {
+                msg: tr("The agent has not answered anything yet.").to_string(),
+                file: None,
+            });
         };
-        let Some(rel) = self.ws.current().filter(|rel| self.vault.note(rel).is_some()) else {
-            return out.push(Effect::Error { msg: tr("Open a note first: the answer is inserted into the note shown.").to_string(), file: None });
+        let Some(rel) = self
+            .ws
+            .current()
+            .filter(|rel| self.vault.note(rel).is_some())
+        else {
+            return out.push(Effect::Error {
+                msg: tr("Open a note first: the answer is inserted into the note shown.")
+                    .to_string(),
+                file: None,
+            });
         };
         let fx = self.vault.insert_text(&rel, at, &text, docs);
         self.settle_into(fx, docs, out);

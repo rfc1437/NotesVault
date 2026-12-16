@@ -1,6 +1,6 @@
 //! The Bases formula / filter language: values, parser and evaluator.
-use jiff::civil::{Date, DateTime};
 use jiff::Span;
+use jiff::civil::{Date, DateTime};
 use std::collections::HashMap;
 
 // ---------------- values ----------------
@@ -77,7 +77,11 @@ pub fn fmt_num(n: f64) -> String {
 }
 
 pub fn fmt_date(d: &DateTime, time: bool) -> String {
-    if time { d.strftime("%Y-%m-%d %H:%M").to_string() } else { d.date().strftime("%Y-%m-%d").to_string() }
+    if time {
+        d.strftime("%Y-%m-%d %H:%M").to_string()
+    } else {
+        d.date().strftime("%Y-%m-%d").to_string()
+    }
 }
 
 pub fn fmt_dur(s: &Span) -> String {
@@ -90,8 +94,16 @@ pub fn fmt_dur(s: &Span) -> String {
         (s.get_minutes(), "minute"),
         (s.get_seconds(), "second"),
     ];
-    let out: Vec<String> = parts.iter().filter(|(n, _)| *n != 0).map(|(n, u)| format!("{n} {u}{}", if n.abs() == 1 { "" } else { "s" })).collect();
-    if out.is_empty() { "0 seconds".into() } else { out.join(" ") }
+    let out: Vec<String> = parts
+        .iter()
+        .filter(|(n, _)| *n != 0)
+        .map(|(n, u)| format!("{n} {u}{}", if n.abs() == 1 { "" } else { "s" }))
+        .collect();
+    if out.is_empty() {
+        "0 seconds".into()
+    } else {
+        out.join(" ")
+    }
 }
 
 /// "1M", "2 days", "-3h", "1 week 2d", "1.5h" -> Span
@@ -113,7 +125,9 @@ pub fn parse_duration(s: &str) -> Option<Span> {
     while !rest.is_empty() {
         let (signed, r) = match rest.strip_prefix('-') {
             Some(r) => (Some(true), r),
-            None => rest.strip_prefix('+').map_or((None, rest), |r| (Some(false), r)),
+            None => rest
+                .strip_prefix('+')
+                .map_or((None, rest), |r| (Some(false), r)),
         };
         let neg = signed.or(negative).unwrap_or(false);
         if negative.is_some_and(|n| n != neg) {
@@ -122,7 +136,9 @@ pub fn parse_duration(s: &str) -> Option<Span> {
         negative = Some(neg);
         let sign = if neg { -1 } else { 1 };
         let r = r.trim_start();
-        let numlen = r.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(r.len());
+        let numlen = r
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(r.len());
         let (int, frac) = r[..numlen].split_once('.').unwrap_or((&r[..numlen], ""));
         if int.is_empty() && frac.is_empty() {
             return None;
@@ -132,7 +148,11 @@ pub fn parse_duration(s: &str) -> Option<Span> {
             return None;
         }
         let int: i64 = if int.is_empty() { 0 } else { int.parse().ok()? };
-        let (num, den): (i128, i128) = if frac.is_empty() { (0, 1) } else { (frac.parse().ok()?, 10i128.pow(frac.len() as u32)) };
+        let (num, den): (i128, i128) = if frac.is_empty() {
+            (0, 1)
+        } else {
+            (frac.parse().ok()?, 10i128.pow(frac.len() as u32))
+        };
         let r2 = r[numlen..].trim_start();
         let ulen = r2.find(|c: char| !c.is_alphabetic()).unwrap_or(r2.len());
         let slot = match &r2[..ulen] {
@@ -148,7 +168,11 @@ pub fn parse_duration(s: &str) -> Option<Span> {
         u[slot] = u[slot].checked_add(sign * int)?;
         if num != 0 {
             // the fraction, in the smaller units it is exactly
-            let (whole, first) = if slot == 0 { (num * 12, 1) } else { (num * SECS[slot] as i128, slot + 1) };
+            let (whole, first) = if slot == 0 {
+                (num * 12, 1)
+            } else {
+                (num * SECS[slot] as i128, slot + 1)
+            };
             if slot == 1 || whole % den != 0 {
                 return None;
             }
@@ -165,7 +189,21 @@ pub fn parse_duration(s: &str) -> Option<Span> {
     if !any {
         return None;
     }
-    Span::new().try_years(u[0]).ok()?.try_months(u[1]).ok()?.try_weeks(u[2]).ok()?.try_days(u[3]).ok()?.try_hours(u[4]).ok()?.try_minutes(u[5]).ok()?.try_seconds(u[6]).ok()
+    Span::new()
+        .try_years(u[0])
+        .ok()?
+        .try_months(u[1])
+        .ok()?
+        .try_weeks(u[2])
+        .ok()?
+        .try_days(u[3])
+        .ok()?
+        .try_hours(u[4])
+        .ok()?
+        .try_minutes(u[5])
+        .ok()?
+        .try_seconds(u[6])
+        .ok()
 }
 
 /// Where a value stands when rows, groups or a list are sorted: one order over all values,
@@ -221,7 +259,18 @@ pub fn sort_key(ix: &Index, v: &Value) -> SortKey {
     let text = match v {
         Value::Date(d, _) => return SortKey::Date(*d),
         Value::Dur(s) => {
-            let secs = [(s.get_years() as f64, 31_536_000.0), (s.get_months() as f64, 2_592_000.0), (s.get_weeks() as f64, 604_800.0), (s.get_days() as f64, 86_400.0), (s.get_hours() as f64, 3_600.0), (s.get_minutes() as f64, 60.0), (s.get_seconds() as f64, 1.0), (s.get_milliseconds() as f64, 1e-3), (s.get_microseconds() as f64, 1e-6), (s.get_nanoseconds() as f64, 1e-9)];
+            let secs = [
+                (s.get_years() as f64, 31_536_000.0),
+                (s.get_months() as f64, 2_592_000.0),
+                (s.get_weeks() as f64, 604_800.0),
+                (s.get_days() as f64, 86_400.0),
+                (s.get_hours() as f64, 3_600.0),
+                (s.get_minutes() as f64, 60.0),
+                (s.get_seconds() as f64, 1.0),
+                (s.get_milliseconds() as f64, 1e-3),
+                (s.get_microseconds() as f64, 1e-6),
+                (s.get_nanoseconds() as f64, 1e-9),
+            ];
             return SortKey::Dur(secs.iter().map(|(n, per)| n * per).sum());
         }
         // + 0.0: -0 is 0. NaN is no number and sorts as the text it shows
@@ -263,9 +312,14 @@ pub fn parse_date(s: &str) -> Option<(DateTime, bool)> {
     if rest.is_empty() {
         return Some((d.to_datetime(jiff::civil::Time::midnight()), false));
     }
-    let t = rest.strip_prefix('T').or_else(|| rest.strip_prefix(' ').map(str::trim_start))?;
+    let t = rest
+        .strip_prefix('T')
+        .or_else(|| rest.strip_prefix(' ').map(str::trim_start))?;
     let t = t.strip_suffix('Z').unwrap_or(t);
-    if t.is_empty() || !t.starts_with(|c: char| c.is_ascii_digit()) || t.contains(|c: char| !c.is_ascii_digit() && c != ':' && c != '.') {
+    if t.is_empty()
+        || !t.starts_with(|c: char| c.is_ascii_digit())
+        || t.contains(|c: char| !c.is_ascii_digit() && c != ':' && c != '.')
+    {
         return None;
     }
     Some((d.to_datetime(t.parse().ok()?), true))
@@ -342,7 +396,10 @@ enum Tok {
     Op(&'static str),
 }
 
-const OPS: [&str; 22] = ["==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "(", ")", "[", "]", ",", ".", "!", "<", ">", "{", "}"];
+const OPS: [&str; 22] = [
+    "==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "(", ")", "[", "]", ",", ".", "!",
+    "<", ">", "{", "}",
+];
 
 fn lex(s: &str) -> Result<Vec<Tok>, String> {
     let mut out = vec![];
@@ -354,10 +411,19 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
             i += 1;
         } else if c.is_ascii_digit() {
             let st = i;
-            while i < b.len() && (b[i].is_ascii_digit() || (b[i] == '.' && i + 1 < b.len() && b[i + 1].is_ascii_digit())) {
+            while i < b.len()
+                && (b[i].is_ascii_digit()
+                    || (b[i] == '.' && i + 1 < b.len() && b[i + 1].is_ascii_digit()))
+            {
                 i += 1;
             }
-            out.push(Tok::Num(b[st..i].iter().collect::<String>().parse().map_err(|_| "bad number")?));
+            out.push(Tok::Num(
+                b[st..i]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .map_err(|_| "bad number")?,
+            ));
         } else if c == '"' || c == '\'' {
             let q = c;
             i += 1;
@@ -382,7 +448,10 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
             out.push(Tok::Id(b[st..i].iter().collect()));
         } else {
             let rest: String = b[i..b.len().min(i + 2)].iter().collect();
-            let op = OPS.iter().find(|o| rest.starts_with(**o)).ok_or_else(|| format!("unexpected '{c}'"))?;
+            let op = OPS
+                .iter()
+                .find(|o| rest.starts_with(**o))
+                .ok_or_else(|| format!("unexpected '{c}'"))?;
             out.push(Tok::Op(op));
             i += op.chars().count();
         }
@@ -400,7 +469,11 @@ impl P {
         self.t.get(self.i)
     }
     fn eat(&mut self, op: &str) -> bool {
-        if self.peek() == Some(&Tok::Op(OPS.iter().find(|o| **o == op).copied().unwrap_or(""))) {
+        if self.peek()
+            == Some(&Tok::Op(
+                OPS.iter().find(|o| **o == op).copied().unwrap_or(""),
+            ))
+        {
             self.i += 1;
             true
         } else {
@@ -408,10 +481,21 @@ impl P {
         }
     }
     fn expect(&mut self, op: &str) -> Result<(), String> {
-        if self.eat(op) { Ok(()) } else { Err(format!("expected '{op}'")) }
+        if self.eat(op) {
+            Ok(())
+        } else {
+            Err(format!("expected '{op}'"))
+        }
     }
     fn bin(&mut self, level: usize) -> Result<Expr, String> {
-        const LEVELS: [&[&str]; 6] = [&["||"], &["&&"], &["==", "!="], &["<", ">", "<=", ">="], &["+", "-"], &["*", "/", "%"]];
+        const LEVELS: [&[&str]; 6] = [
+            &["||"],
+            &["&&"],
+            &["==", "!="],
+            &["<", ">", "<=", ">="],
+            &["+", "-"],
+            &["*", "/", "%"],
+        ];
         if level == LEVELS.len() {
             return self.unary();
         }
@@ -544,25 +628,48 @@ impl Index {
     pub fn new(rows: Vec<Row>) -> Self {
         let mut by_path = HashMap::new();
         let mut by_name = HashMap::new();
-        let by_rel = rows.iter().enumerate().map(|(i, r)| (r.rel.clone(), i)).collect();
+        let by_rel = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.rel.clone(), i))
+            .collect();
         for (i, r) in rows.iter().enumerate() {
             by_path.insert(r.path.to_lowercase(), i);
-            let no_ext = if r.ext == "md" { r.path[..r.path.len() - 3].to_lowercase() } else { r.path.to_lowercase() };
+            let no_ext = if r.ext == "md" {
+                r.path[..r.path.len() - 3].to_lowercase()
+            } else {
+                r.path.to_lowercase()
+            };
             by_path.entry(no_ext).or_insert(i);
             by_name.entry(r.basename.to_lowercase()).or_insert(i);
             by_name.entry(r.name.to_lowercase()).or_insert(i);
         }
-        Index { rows, by_path, by_rel, by_name }
+        Index {
+            rows,
+            by_path,
+            by_rel,
+            by_name,
+        }
     }
     /// link text ("Note", "folder/Note", "pic.png") -> row
     pub fn resolve(&self, target: &str) -> Option<usize> {
         let t = Self::target_key(target);
-        self.by_path.get(&t).or_else(|| self.by_name.get(&t)).copied()
+        self.by_path
+            .get(&t)
+            .or_else(|| self.by_name.get(&t))
+            .copied()
     }
     /// what a link names, as `resolve` looks it up: no brackets, alias or heading, in lower case
     pub fn target_key(target: &str) -> String {
-        let t = target.trim().trim_start_matches("[[").trim_end_matches("]]");
-        t.split(['|', '#']).next().unwrap_or("").trim().to_lowercase()
+        let t = target
+            .trim()
+            .trim_start_matches("[[")
+            .trim_end_matches("]]");
+        t.split(['|', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase()
     }
     /// the row of this very file
     pub fn rel_index(&self, rel: &std::path::Path) -> Option<usize> {
@@ -587,7 +694,12 @@ impl Env<'_> {
     pub fn eval(&mut self, e: &Expr) -> Result<Value, String> {
         Ok(match e {
             Expr::Lit(v) => v.clone(),
-            Expr::List(items) => Value::List(items.iter().map(|x| self.eval(x)).collect::<Result<_, _>>()?),
+            Expr::List(items) => Value::List(
+                items
+                    .iter()
+                    .map(|x| self.eval(x))
+                    .collect::<Result<_, _>>()?,
+            ),
             Expr::Ident(n) => self.ident(n)?,
             Expr::Member(obj, name) => {
                 let o = self.eval(obj)?;
@@ -643,14 +755,21 @@ impl Env<'_> {
     }
 
     fn note_prop(&self, row: usize, n: &str) -> Value {
-        self.ix.rows[row].props.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).unwrap_or(Value::Null)
+        self.ix.rows[row]
+            .props
+            .iter()
+            .find(|(k, _)| k == n)
+            .map(|(_, v)| v.clone())
+            .unwrap_or(Value::Null)
     }
 
     pub fn formula(&mut self, name: &str) -> Result<Value, String> {
         if self.depth > 20 {
             return err("formula refers to itself");
         }
-        let Some((_, f)) = self.formulas.iter().find(|(k, _)| k == name) else { return Ok(Value::Null) };
+        let Some((_, f)) = self.formulas.iter().find(|(k, _)| k == name) else {
+            return Ok(Value::Null);
+        };
         let f = f.as_ref().map_err(|e| e.clone())?;
         self.depth += 1;
         let r = self.eval(f);
@@ -670,8 +789,18 @@ impl Env<'_> {
             "ctime" => r.ctime.map(|d| Value::Date(d, true)).unwrap_or(Value::Null),
             "mtime" => r.mtime.map(|d| Value::Date(d, true)).unwrap_or(Value::Null),
             "tags" => Value::List(r.tags.iter().map(|t| Value::Str(t.clone())).collect()),
-            "links" => Value::List(r.links.iter().map(|t| Value::Link(t.clone(), None)).collect()),
-            "embeds" => Value::List(r.embeds.iter().map(|t| Value::Link(t.clone(), None)).collect()),
+            "links" => Value::List(
+                r.links
+                    .iter()
+                    .map(|t| Value::Link(t.clone(), None))
+                    .collect(),
+            ),
+            "embeds" => Value::List(
+                r.embeds
+                    .iter()
+                    .map(|t| Value::Link(t.clone(), None))
+                    .collect(),
+            ),
             "properties" => Value::Obj(r.props.clone()),
             "file" => Value::File(i),
             "backlinks" => {
@@ -681,7 +810,9 @@ impl Env<'_> {
                     ix.rows
                         .iter()
                         .enumerate()
-                        .filter(|(j, o)| *j != me && o.links.iter().any(|l| ix.resolve(l) == Some(me)))
+                        .filter(|(j, o)| {
+                            *j != me && o.links.iter().any(|l| ix.resolve(l) == Some(me))
+                        })
                         .map(|(j, _)| Value::Link(ix.rows[j].path.clone(), None))
                         .collect(),
                 )
@@ -693,8 +824,14 @@ impl Env<'_> {
     fn member(&mut self, o: &Value, name: &str) -> Result<Value, String> {
         Ok(match o {
             Value::File(i) => self.file_field(*i, name)?,
-            Value::Obj(fields) if fields.first().is_some_and(|(k, _)| k == "\u{1}formula") => self.formula(name)?,
-            Value::Obj(fields) => fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or(Value::Null),
+            Value::Obj(fields) if fields.first().is_some_and(|(k, _)| k == "\u{1}formula") => {
+                self.formula(name)?
+            }
+            Value::Obj(fields) => fields
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or(Value::Null),
             Value::Str(s) if name == "length" => Value::Num(s.chars().count() as f64),
             Value::List(l) if name == "length" => Value::Num(l.len() as f64),
             Value::Date(d, _) => match name {
@@ -731,13 +868,19 @@ impl Env<'_> {
             (Value::Bool(x), Value::Bool(y)) => x == y,
             (Value::Str(x), Value::Str(y)) => x == y,
             (Value::Date(x, _), Value::Date(y, _)) => x == y,
-            (Value::List(x), Value::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| self.equal(p, q)),
-            (Value::Link(..) | Value::File(_), Value::Link(..) | Value::File(_)) => match (self.file_of(a), self.file_of(b)) {
-                (Some(x), Some(y)) => x == y,
-                _ => matches!((a, b), (Value::Link(x, _), Value::Link(y, _)) if x == y),
-            },
+            (Value::List(x), Value::List(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(p, q)| self.equal(p, q))
+            }
+            (Value::Link(..) | Value::File(_), Value::Link(..) | Value::File(_)) => {
+                match (self.file_of(a), self.file_of(b)) {
+                    (Some(x), Some(y)) => x == y,
+                    _ => matches!((a, b), (Value::Link(x, _), Value::Link(y, _)) if x == y),
+                }
+            }
             (Value::Link(t, _), Value::Str(s)) | (Value::Str(s), Value::Link(t, _)) => t == s,
-            (Value::Num(n), Value::Str(s)) | (Value::Str(s), Value::Num(n)) => s.trim().parse::<f64>().ok() == Some(*n),
+            (Value::Num(n), Value::Str(s)) | (Value::Str(s), Value::Num(n)) => {
+                s.trim().parse::<f64>().ok() == Some(*n)
+            }
             _ => false,
         }
     }
@@ -747,11 +890,15 @@ impl Env<'_> {
             (Value::Date(x, _), Value::Date(y, _)) => Some(x.cmp(y)),
             (Value::Date(x, _), Value::Str(s)) => parse_date(s).map(|(y, _)| x.cmp(&y)),
             (Value::Str(s), Value::Date(y, _)) => parse_date(s).map(|(x, _)| x.cmp(y)),
-            (Value::Str(x), Value::Str(y)) => match (x.trim().parse::<f64>(), y.trim().parse::<f64>()) {
-                (Ok(p), Ok(q)) => p.partial_cmp(&q),
-                _ => Some(x.to_lowercase().cmp(&y.to_lowercase())),
-            },
-            (Value::Dur(x), Value::Dur(y)) => x.compare((y, jiff::SpanRelativeTo::days_are_24_hours())).ok(),
+            (Value::Str(x), Value::Str(y)) => {
+                match (x.trim().parse::<f64>(), y.trim().parse::<f64>()) {
+                    (Ok(p), Ok(q)) => p.partial_cmp(&q),
+                    _ => Some(x.to_lowercase().cmp(&y.to_lowercase())),
+                }
+            }
+            (Value::Dur(x), Value::Dur(y)) => x
+                .compare((y, jiff::SpanRelativeTo::days_are_24_hours()))
+                .ok(),
             _ => match (a.num(), b.num()) {
                 (Some(x), Some(y)) => x.partial_cmp(&y),
                 _ => None,
@@ -775,20 +922,44 @@ impl Env<'_> {
                 })
             }
             "+" | "-" => match (&l, &r) {
-                (Value::Date(d, t), _) if matches!(r, Value::Dur(_)) || matches!(&r, Value::Str(x) if parse_duration(x).is_some()) => {
+                (Value::Date(d, t), _)
+                    if matches!(r, Value::Dur(_))
+                        || matches!(&r, Value::Str(x) if parse_duration(x).is_some()) =>
+                {
                     let span = match &r {
                         Value::Dur(x) => *x,
                         Value::Str(x) => parse_duration(x).unwrap_or_default(),
                         _ => Span::new(),
                     };
                     let span = if op == "-" { span.negate() } else { span };
-                    let has_time = *t || span.get_hours() != 0 || span.get_minutes() != 0 || span.get_seconds() != 0;
+                    let has_time = *t
+                        || span.get_hours() != 0
+                        || span.get_minutes() != 0
+                        || span.get_seconds() != 0;
                     Value::Date(d.checked_add(span).map_err(|e| e.to_string())?, has_time)
                 }
-                (Value::Date(a, _), Value::Date(b, _)) if op == "-" => Value::Dur(a.since(*b).map_err(|e| e.to_string())?),
-                (Value::Dur(a), Value::Dur(b)) => Value::Dur(if op == "+" { a.checked_add(*b) } else { a.checked_sub(*b) }.map_err(|e| e.to_string())?),
-                (Value::Str(_), _) | (_, Value::Str(_)) if op == "+" && (l.num().is_none() || r.num().is_none() || matches!(l, Value::Str(_)) && matches!(r, Value::Str(_))) => Value::Str(format!("{}{}", display(self.ix, &l), display(self.ix, &r))),
-                (Value::List(a), Value::List(b)) if op == "+" => Value::List(a.iter().chain(b).cloned().collect()),
+                (Value::Date(a, _), Value::Date(b, _)) if op == "-" => {
+                    Value::Dur(a.since(*b).map_err(|e| e.to_string())?)
+                }
+                (Value::Dur(a), Value::Dur(b)) => Value::Dur(
+                    if op == "+" {
+                        a.checked_add(*b)
+                    } else {
+                        a.checked_sub(*b)
+                    }
+                    .map_err(|e| e.to_string())?,
+                ),
+                (Value::Str(_), _) | (_, Value::Str(_))
+                    if op == "+"
+                        && (l.num().is_none()
+                            || r.num().is_none()
+                            || matches!(l, Value::Str(_)) && matches!(r, Value::Str(_))) =>
+                {
+                    Value::Str(format!("{}{}", display(self.ix, &l), display(self.ix, &r)))
+                }
+                (Value::List(a), Value::List(b)) if op == "+" => {
+                    Value::List(a.iter().chain(b).cloned().collect())
+                }
                 _ => match (l.num(), r.num()) {
                     (Some(x), Some(y)) => Value::Num(if op == "+" { x + y } else { x - y }),
                     _ => Value::Null,
@@ -823,7 +994,11 @@ impl Env<'_> {
     fn global(&mut self, f: &str, args: &[Expr]) -> Result<Value, String> {
         if f == "if" {
             let c = self.eval(args.first().ok_or("if() needs a condition")?)?;
-            return if c.truthy() { args.get(1).map_or(Ok(Value::Null), |a| self.eval(a)) } else { args.get(2).map_or(Ok(Value::Null), |a| self.eval(a)) };
+            return if c.truthy() {
+                args.get(1).map_or(Ok(Value::Null), |a| self.eval(a))
+            } else {
+                args.get(2).map_or(Ok(Value::Null), |a| self.eval(a))
+            };
         }
         let a = self.argv(args)?;
         let s0 = || a.first().map(|v| display(self.ix, v)).unwrap_or_default();
@@ -832,14 +1007,25 @@ impl Env<'_> {
                 crate::clock::read(crate::clock::Reads::Second);
                 Value::Date(now_local(), true)
             }
-            "today" => Value::Date(now_local().date().to_datetime(jiff::civil::Time::midnight()), false),
+            "today" => Value::Date(
+                now_local()
+                    .date()
+                    .to_datetime(jiff::civil::Time::midnight()),
+                false,
+            ),
             "date" => match a.first() {
                 Some(Value::Date(d, t)) => Value::Date(*d, *t),
-                _ => parse_date(&s0()).map(|(d, t)| Value::Date(d, t)).unwrap_or(Value::Null),
+                _ => parse_date(&s0())
+                    .map(|(d, t)| Value::Date(d, t))
+                    .unwrap_or(Value::Null),
             },
             "duration" => parse_duration(&s0()).map(Value::Dur).unwrap_or(Value::Null),
             "number" => match a.first() {
-                Some(Value::Date(d, _)) => Value::Num(d.to_zoned(jiff::tz::TimeZone::system()).map(|z| z.timestamp().as_millisecond() as f64).unwrap_or(0.0)),
+                Some(Value::Date(d, _)) => Value::Num(
+                    d.to_zoned(jiff::tz::TimeZone::system())
+                        .map(|z| z.timestamp().as_millisecond() as f64)
+                        .unwrap_or(0.0),
+                ),
                 Some(v) => v.num().map(Value::Num).unwrap_or(Value::Null),
                 None => Value::Null,
             },
@@ -849,19 +1035,37 @@ impl Env<'_> {
                 Some(v) => Value::List(vec![v]),
             },
             "link" | "image" => match a.first() {
-                Some(Value::File(i)) => Value::Link(self.ix.rows[*i].path.clone(), a.get(1).map(|d| display(self.ix, d))),
+                Some(Value::File(i)) => Value::Link(
+                    self.ix.rows[*i].path.clone(),
+                    a.get(1).map(|d| display(self.ix, d)),
+                ),
                 _ => Value::Link(s0(), a.get(1).map(|d| display(self.ix, d))),
             },
-            "file" => self.ix.resolve(&s0()).map(Value::File).unwrap_or(Value::Null),
+            "file" => self
+                .ix
+                .resolve(&s0())
+                .map(Value::File)
+                .unwrap_or(Value::Null),
             "max" | "min" => {
                 let nums: Vec<f64> = a.iter().filter_map(|v| v.num()).collect();
                 if nums.is_empty() {
                     Value::Null
                 } else {
-                    Value::Num(if f == "max" { nums.iter().cloned().fold(f64::MIN, f64::max) } else { nums.iter().cloned().fold(f64::MAX, f64::min) })
+                    Value::Num(if f == "max" {
+                        nums.iter().cloned().fold(f64::MIN, f64::max)
+                    } else {
+                        nums.iter().cloned().fold(f64::MAX, f64::min)
+                    })
                 }
             }
-            "random" => Value::Num((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() % 1_000_000) as f64 / 1_000_000.0),
+            "random" => Value::Num(
+                (std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .subsec_nanos()
+                    % 1_000_000) as f64
+                    / 1_000_000.0,
+            ),
             "icon" | "html" | "escapeHTML" => Value::Str(s0()),
             _ => return err(format!("unknown function {f}()")),
         })
@@ -869,8 +1073,17 @@ impl Env<'_> {
 
     /// list.map / filter / reduce: the argument is evaluated per element with `value` and `index`
     fn per_item(&mut self, l: &[Value], m: &str, args: &[Expr]) -> Result<Value, String> {
-        let body = args.first().ok_or_else(|| format!("{m}() needs an expression"))?;
-        let mut acc = if m == "reduce" { args.get(1).map(|a| self.eval(a)).transpose()?.unwrap_or(Value::Null) } else { Value::Null };
+        let body = args
+            .first()
+            .ok_or_else(|| format!("{m}() needs an expression"))?;
+        let mut acc = if m == "reduce" {
+            args.get(1)
+                .map(|a| self.eval(a))
+                .transpose()?
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
         let mut out = vec![];
         for (i, v) in l.iter().enumerate() {
             self.vars.push(("value".into(), v.clone()));
@@ -894,9 +1107,10 @@ impl Env<'_> {
 
     fn method(&mut self, o: &Value, m: &str, args: &[Expr]) -> Result<Value, String> {
         if let Value::List(l) = o
-            && matches!(m, "map" | "filter" | "reduce") {
-                return self.per_item(l, m, args);
-            }
+            && matches!(m, "map" | "filter" | "reduce")
+        {
+            return self.per_item(l, m, args);
+        }
         let a = self.argv(args)?;
         let s = |i: usize| a.get(i).map(|v| display(self.ix, v)).unwrap_or_default();
         let n = |i: usize| a.get(i).and_then(|v| v.num());
@@ -944,17 +1158,28 @@ impl Env<'_> {
                 "endsWith" => Value::Bool(x.ends_with(&s(0))),
                 "lower" => Value::Str(x.to_lowercase()),
                 "upper" => Value::Str(x.to_uppercase()),
-                "title" => Value::Str(x.split(' ').map(|w| {
-                    let mut c = w.chars();
-                    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-                }).collect::<Vec<_>>().join(" ")),
+                "title" => Value::Str(
+                    x.split(' ')
+                        .map(|w| {
+                            let mut c = w.chars();
+                            c.next()
+                                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                                .unwrap_or_default()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
                 "trim" => Value::Str(x.trim().to_string()),
                 "replace" => Value::Str(x.replace(&s(0), &s(1))),
                 "repeat" => {
                     let times = n(0).unwrap_or(0.0).max(0.0) as usize; // NaN is 0, infinity the largest count
                     match x.len().checked_mul(times) {
                         Some(len) if len <= MAX_TEXT => Value::Str(x.repeat(times)),
-                        _ => return err(format!("repeat() would make a text of more than {MAX_TEXT} bytes")),
+                        _ => {
+                            return err(format!(
+                                "repeat() would make a text of more than {MAX_TEXT} bytes"
+                            ));
+                        }
                     }
                 }
                 "reverse" => Value::Str(x.chars().rev().collect()),
@@ -963,7 +1188,11 @@ impl Env<'_> {
                     let (st, en) = slice_range(c.len(), n(0), n(1));
                     Value::Str(c[st..en].iter().collect())
                 }
-                "split" => Value::List(x.split(s(0).as_str()).map(|p| Value::Str(p.to_string())).collect()),
+                "split" => Value::List(
+                    x.split(s(0).as_str())
+                        .map(|p| Value::Str(p.to_string()))
+                        .collect(),
+                ),
                 _ => match parse_date(x) {
                     Some((d, t)) => return self.method(&Value::Date(d, t), m, args),
                     None => return err(format!("text has no {m}()")),
@@ -977,10 +1206,18 @@ impl Env<'_> {
                     let p = 10f64.powi(n(0).unwrap_or(0.0) as i32);
                     let r = (x * p).round() / p;
                     // more places than a number has leave it as it is, fewer than it has leave nothing
-                    Value::Num(if r.is_finite() || !x.is_finite() { r } else if p > 1.0 { *x } else { 0.0 })
+                    Value::Num(if r.is_finite() || !x.is_finite() {
+                        r
+                    } else if p > 1.0 {
+                        *x
+                    } else {
+                        0.0
+                    })
                 }
                 "toFixed" => match n(0).unwrap_or(0.0).trunc() {
-                    places if (0.0..=MAX_PLACES).contains(&places) => Value::Str(format!("{:.*}", places as usize, x)),
+                    places if (0.0..=MAX_PLACES).contains(&places) => {
+                        Value::Str(format!("{:.*}", places as usize, x))
+                    }
                     _ => return err(format!("toFixed() takes 0 to {MAX_PLACES} decimal places")),
                 },
                 _ => return err(format!("numbers have no {m}()")),
@@ -997,12 +1234,29 @@ impl Env<'_> {
                 }
             },
             Value::List(l) => match m {
-                "contains" => Value::Bool(l.iter().any(|v| self.equal(v, a.first().unwrap_or(&Value::Null)) || display(self.ix, v) == s(0))),
+                "contains" => Value::Bool(l.iter().any(|v| {
+                    self.equal(v, a.first().unwrap_or(&Value::Null)) || display(self.ix, v) == s(0)
+                })),
                 "containsAll" => Value::Bool(a.iter().all(|x| l.iter().any(|v| self.equal(v, x)))),
                 "containsAny" => Value::Bool(a.iter().any(|x| l.iter().any(|v| self.equal(v, x)))),
-                "join" => Value::Str(l.iter().map(|v| display(self.ix, v)).collect::<Vec<_>>().join(&s(0))),
+                "join" => Value::Str(
+                    l.iter()
+                        .map(|v| display(self.ix, v))
+                        .collect::<Vec<_>>()
+                        .join(&s(0)),
+                ),
                 "reverse" => Value::List(l.iter().rev().cloned().collect()),
-                "flat" => Value::List(l.iter().flat_map(|v| if let Value::List(x) = v { x.clone() } else { vec![v.clone()] }).collect()),
+                "flat" => Value::List(
+                    l.iter()
+                        .flat_map(|v| {
+                            if let Value::List(x) = v {
+                                x.clone()
+                            } else {
+                                vec![v.clone()]
+                            }
+                        })
+                        .collect(),
+                ),
                 "unique" => {
                     let mut out: Vec<Value> = vec![];
                     for v in l {
@@ -1024,12 +1278,24 @@ impl Env<'_> {
                 }
                 "mean" | "average" => {
                     let v: Vec<f64> = l.iter().filter_map(|x| x.num()).collect();
-                    if v.is_empty() { Value::Null } else { Value::Num(v.iter().sum::<f64>() / v.len() as f64) }
+                    if v.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Num(v.iter().sum::<f64>() / v.len() as f64)
+                    }
                 }
                 "sum" => Value::Num(l.iter().filter_map(|x| x.num()).sum()),
                 "min" | "max" => {
                     let v: Vec<f64> = l.iter().filter_map(|x| x.num()).collect();
-                    if v.is_empty() { Value::Null } else { Value::Num(if m == "max" { v.iter().cloned().fold(f64::MIN, f64::max) } else { v.iter().cloned().fold(f64::MAX, f64::min) }) }
+                    if v.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Num(if m == "max" {
+                            v.iter().cloned().fold(f64::MIN, f64::max)
+                        } else {
+                            v.iter().cloned().fold(f64::MAX, f64::min)
+                        })
+                    }
                 }
                 _ => return err(format!("lists have no {m}()")),
             },
@@ -1037,7 +1303,11 @@ impl Env<'_> {
                 "linksTo" => Value::Bool(match (self.ix.resolve(t), a.first()) {
                     (Some(i), Some(v)) => self.file_of(v) == Some(i),
                     // a link to no file links to nothing, but to a link naming the same missing note
-                    (None, Some(Value::Link(u, _))) => self.ix.resolve(u).is_none() && !Index::target_key(t).is_empty() && Index::target_key(u) == Index::target_key(t),
+                    (None, Some(Value::Link(u, _))) => {
+                        self.ix.resolve(u).is_none()
+                            && !Index::target_key(t).is_empty()
+                            && Index::target_key(u) == Index::target_key(t)
+                    }
                     _ => false,
                 }),
                 "asFile" => self.ix.resolve(t).map(Value::File).unwrap_or(Value::Null),
@@ -1058,7 +1328,13 @@ const MAX_TEXT: usize = 100_000;
 const MAX_PLACES: f64 = 100.0;
 
 fn slice_range(len: usize, a: Option<f64>, b: Option<f64>) -> (usize, usize) {
-    let fix = |x: f64| if x < 0.0 { (len as f64 + x).max(0.0) as usize } else { (x as usize).min(len) };
+    let fix = |x: f64| {
+        if x < 0.0 {
+            (len as f64 + x).max(0.0) as usize
+        } else {
+            (x as usize).min(len)
+        }
+    };
     let st = a.map(fix).unwrap_or(0);
     let en = b.map(fix).unwrap_or(len).max(st);
     (st, en)
@@ -1067,7 +1343,14 @@ fn slice_range(len: usize, a: Option<f64>, b: Option<f64>) -> (usize, usize) {
 fn relative(d: &DateTime) -> String {
     crate::clock::read(crate::clock::Reads::Second);
     let now = now_local();
-    let secs = (now.since(*d).ok().and_then(|s| s.total((jiff::Unit::Second, jiff::SpanRelativeTo::days_are_24_hours())).ok())).unwrap_or(0.0);
+    let secs = (now.since(*d).ok().and_then(|s| {
+        s.total((
+            jiff::Unit::Second,
+            jiff::SpanRelativeTo::days_are_24_hours(),
+        ))
+        .ok()
+    }))
+    .unwrap_or(0.0);
     let (a, future) = (secs.abs(), secs < 0.0);
     let (n, u) = if a < 60.0 {
         return "just now".into();
@@ -1083,8 +1366,16 @@ fn relative(d: &DateTime) -> String {
         (a / 86400.0 / 365.0, "year")
     };
     let n = n.round() as i64;
-    let u = if n == 1 { u.to_string() } else { format!("{u}s") };
-    if future { format!("in {n} {u}") } else { format!("{n} {u} ago") }
+    let u = if n == 1 {
+        u.to_string()
+    } else {
+        format!("{u}s")
+    };
+    if future {
+        format!("in {n} {u}")
+    } else {
+        format!("{n} {u} ago")
+    }
 }
 
 /// Plain text of a value.
@@ -1096,10 +1387,22 @@ pub fn display(ix: &Index, v: &Value) -> String {
         Value::Str(s) => s.clone(),
         Value::Date(d, t) => fmt_date(d, *t),
         Value::Dur(s) => fmt_dur(s),
-        Value::List(l) => l.iter().map(|x| display(ix, x)).collect::<Vec<_>>().join(", "),
-        Value::Link(t, d) => d.clone().unwrap_or_else(|| ix.resolve(t).map(|i| ix.rows[i].basename.clone()).unwrap_or_else(|| t.clone())),
+        Value::List(l) => l
+            .iter()
+            .map(|x| display(ix, x))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Link(t, d) => d.clone().unwrap_or_else(|| {
+            ix.resolve(t)
+                .map(|i| ix.rows[i].basename.clone())
+                .unwrap_or_else(|| t.clone())
+        }),
         Value::File(i) => ix.rows[*i].basename.clone(),
-        Value::Obj(o) => o.iter().map(|(k, v)| format!("{k}: {}", display(ix, v))).collect::<Vec<_>>().join(", "),
+        Value::Obj(o) => o
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", display(ix, v)))
+            .collect::<Vec<_>>()
+            .join(", "),
     }
 }
 
@@ -1116,17 +1419,38 @@ mod tests {
             ext: "md".into(),
             tags: vec!["#book/scifi".into()],
             links: vec!["Herbert".into()],
-            props: vec![("price".into(), Value::Num(12.5)), ("pages".into(), Value::Num(500.0)), ("status".into(), Value::Str("reading".into())), ("released".into(), Value::Date(parse_date("1965-08-01").unwrap().0, false))],
+            props: vec![
+                ("price".into(), Value::Num(12.5)),
+                ("pages".into(), Value::Num(500.0)),
+                ("status".into(), Value::Str("reading".into())),
+                (
+                    "released".into(),
+                    Value::Date(parse_date("1965-08-01").unwrap().0, false),
+                ),
+            ],
             ..Default::default()
         };
-        let b = Row { path: "Herbert.md".into(), name: "Herbert.md".into(), basename: "Herbert".into(), ext: "md".into(), ..Default::default() };
+        let b = Row {
+            path: "Herbert.md".into(),
+            name: "Herbert.md".into(),
+            basename: "Herbert".into(),
+            ext: "md".into(),
+            ..Default::default()
+        };
         Index::new(vec![a, b])
     }
 
     fn ev(src: &str) -> Value {
         let ix = ix();
         let formulas = vec![("ppu".to_string(), parse("(price / pages).toFixed(3)"))];
-        let mut env = Env { ix: &ix, row: 0, this: Some(1), formulas: &formulas, vars: vec![], depth: 0 };
+        let mut env = Env {
+            ix: &ix,
+            row: 0,
+            this: Some(1),
+            formulas: &formulas,
+            vars: vec![],
+            depth: 0,
+        };
         let v = env.eval(&parse(src).unwrap()).unwrap();
         // keep the index alive for display()
         match v {
@@ -1143,11 +1467,17 @@ mod tests {
         assert!(ev("file.hasLink(this)").truthy());
         assert!(matches!(ev("price * 2 + 1"), Value::Num(n) if n == 26.0));
         assert!(matches!(ev("formula.ppu"), Value::Str(s) if s == "0.025"));
-        assert!(matches!(ev("if(price > 10, \"pricey\", \"cheap\")"), Value::Str(s) if s == "pricey"));
+        assert!(
+            matches!(ev("if(price > 10, \"pricey\", \"cheap\")"), Value::Str(s) if s == "pricey")
+        );
         assert!(matches!(ev("note.status.upper()"), Value::Str(s) if s == "READING"));
-        assert!(matches!(ev("(released + \"1M\").format(\"YYYY-MM-DD\")"), Value::Str(s) if s == "1965-09-01"));
+        assert!(
+            matches!(ev("(released + \"1M\").format(\"YYYY-MM-DD\")"), Value::Str(s) if s == "1965-09-01")
+        );
         assert!(ev("released < date(\"1970-01-01\")").truthy());
-        assert!(matches!(ev("[1, 2, 3].map(value * 2).join(\",\")"), Value::Str(s) if s == "2,4,6"));
+        assert!(
+            matches!(ev("[1, 2, 3].map(value * 2).join(\",\")"), Value::Str(s) if s == "2,4,6")
+        );
         assert!(matches!(ev("[3, 1, 2].filter(value > 1).length"), Value::Num(n) if n == 2.0));
         assert!(matches!(ev("file.name"), Value::Str(s) if s == "Dune.md"));
         assert!(parse_duration("1 week 2d").is_some());
@@ -1156,7 +1486,14 @@ mod tests {
 
     fn show(src: &str) -> String {
         let ix = ix();
-        let mut env = Env { ix: &ix, row: 0, this: Some(1), formulas: &[], vars: vec![], depth: 0 };
+        let mut env = Env {
+            ix: &ix,
+            row: 0,
+            this: Some(1),
+            formulas: &[],
+            vars: vec![],
+            depth: 0,
+        };
         display(&ix, &env.eval(&parse(src).unwrap()).unwrap())
     }
 
@@ -1189,20 +1526,55 @@ mod tests {
             assert_eq!(d(src).as_deref(), Some(want), "{src}");
         }
         // what is no whole number of months or seconds, no number, or out of range
-        for src in ["1.5M", "0.1y", "0.5s", "0.001m", "0.0001h", "1.2.3h", ".h", "h", "1.5", "1.", "1.5 fortnights", "0.000000000000000001w 1d", "99999999999999999999h", "9223372036854775807h 1h", "9223372036854775807y", "0.1234567890123456789d", "5000000000d 0.5d"] {
+        for src in [
+            "1.5M",
+            "0.1y",
+            "0.5s",
+            "0.001m",
+            "0.0001h",
+            "1.2.3h",
+            ".h",
+            "h",
+            "1.5",
+            "1.",
+            "1.5 fortnights",
+            "0.000000000000000001w 1d",
+            "99999999999999999999h",
+            "9223372036854775807h 1h",
+            "9223372036854775807y",
+            "0.1234567890123456789d",
+            "5000000000d 0.5d",
+        ] {
             assert_eq!(d(src), None, "{src}");
         }
         // in formulas and on dates
         assert_eq!(show("duration(\"1.5 hours\")"), "1 hour 30 minutes");
         assert!(matches!(ev("duration(\"1.5M\")"), Value::Null));
-        assert_eq!(show("(date(\"2025-01-01\") + \"1.5h\").format(\"YYYY-MM-DD HH:mm\")"), "2025-01-01 01:30");
-        assert_eq!(show("date(\"2025-01-01\") + duration(\"1.5 hours\")"), "2025-01-01 01:30");
-        assert_eq!(show("date(\"2025-01-01 12:00\") - duration(\"0.5d\")"), "2025-01-01 00:00");
+        assert_eq!(
+            show("(date(\"2025-01-01\") + \"1.5h\").format(\"YYYY-MM-DD HH:mm\")"),
+            "2025-01-01 01:30"
+        );
+        assert_eq!(
+            show("date(\"2025-01-01\") + duration(\"1.5 hours\")"),
+            "2025-01-01 01:30"
+        );
+        assert_eq!(
+            show("date(\"2025-01-01 12:00\") - duration(\"0.5d\")"),
+            "2025-01-01 00:00"
+        );
         assert_eq!(show("date(\"2025-01-31\") + \"0.5y\""), "2025-07-31");
         assert_eq!(show("date(\"2025-01-01\") + \"1.5w\""), "2025-01-11 12:00");
         assert!(ev("date(\"2025-01-01\") + \"1.5h\" == date(\"2025-01-01 01:30\")").truthy());
-        assert!(ev("duration(\"1.5h\") > duration(\"1h\") && duration(\"1.5h\") < duration(\"2h\")").truthy());
-        assert!(ev("duration(\"1.5h\") >= duration(\"90m\") && duration(\"1.5h\") <= duration(\"90m\")").truthy());
+        assert!(
+            ev("duration(\"1.5h\") > duration(\"1h\") && duration(\"1.5h\") < duration(\"2h\")")
+                .truthy()
+        );
+        assert!(
+            ev(
+                "duration(\"1.5h\") >= duration(\"90m\") && duration(\"1.5h\") <= duration(\"90m\")"
+            )
+            .truthy()
+        );
     }
 
     /// Audit 14. A sign after the first one was dropped ("--2h" was 2 hours) and a part with
@@ -1210,17 +1582,48 @@ mod tests {
     #[test]
     fn a_duration_has_one_sign() {
         let d = |t: &str| parse_duration(t).map(|s| fmt_dur(&s));
-        for (src, want) in [("-2h", "-2 hours"), ("+2h", "2 hours"), ("- 2h", "-2 hours"), ("-1h 30m", "-1 hour -30 minutes"), ("-1h -30m", "-1 hour -30 minutes"), ("-1h, -30m", "-1 hour -30 minutes"), ("1h +30m", "1 hour 30 minutes"), ("+1h 30m", "1 hour 30 minutes"), ("-1.5h 15m", "-1 hour -45 minutes"), ("-1w 2d", "-1 week -2 days")] {
+        for (src, want) in [
+            ("-2h", "-2 hours"),
+            ("+2h", "2 hours"),
+            ("- 2h", "-2 hours"),
+            ("-1h 30m", "-1 hour -30 minutes"),
+            ("-1h -30m", "-1 hour -30 minutes"),
+            ("-1h, -30m", "-1 hour -30 minutes"),
+            ("1h +30m", "1 hour 30 minutes"),
+            ("+1h 30m", "1 hour 30 minutes"),
+            ("-1.5h 15m", "-1 hour -45 minutes"),
+            ("-1w 2d", "-1 week -2 days"),
+        ] {
             assert_eq!(d(src).as_deref(), Some(want), "{src}");
         }
-        for src in ["--2h", "++2h", "+-2h", "-+2h", "- -2h", "1h -30m", "-1h +30m", "+1h -30m", "1h --30m", "1h -0.5h", "-", "+", "2h -", "-h"] {
+        for src in [
+            "--2h", "++2h", "+-2h", "-+2h", "- -2h", "1h -30m", "-1h +30m", "+1h -30m", "1h --30m",
+            "1h -0.5h", "-", "+", "2h -", "-h",
+        ] {
             assert_eq!(d(src), None, "{src}");
         }
-        let minutes = |t: &str| parse_duration(t).unwrap().total((jiff::Unit::Minute, jiff::SpanRelativeTo::days_are_24_hours())).unwrap();
-        assert_eq!((minutes("-1h 30m"), minutes("-1h -30m"), minutes("1h +30m")), (-90.0, -90.0, 90.0));
+        let minutes = |t: &str| {
+            parse_duration(t)
+                .unwrap()
+                .total((
+                    jiff::Unit::Minute,
+                    jiff::SpanRelativeTo::days_are_24_hours(),
+                ))
+                .unwrap()
+        };
+        assert_eq!(
+            (minutes("-1h 30m"), minutes("-1h -30m"), minutes("1h +30m")),
+            (-90.0, -90.0, 90.0)
+        );
         // in formulas: what is no duration is no value, and moves no date
-        assert_eq!(show("date(\"2025-01-01 12:00\") + \"-1h 30m\""), "2025-01-01 10:30");
-        assert_eq!(show("date(\"2025-01-01 12:00\") - duration(\"-1h 30m\")"), "2025-01-01 13:30");
+        assert_eq!(
+            show("date(\"2025-01-01 12:00\") + \"-1h 30m\""),
+            "2025-01-01 10:30"
+        );
+        assert_eq!(
+            show("date(\"2025-01-01 12:00\") - duration(\"-1h 30m\")"),
+            "2025-01-01 13:30"
+        );
         assert!(matches!(ev("duration(\"--2h\")"), Value::Null));
         assert!(matches!(ev("duration(\"1h -30m\")"), Value::Null));
     }
@@ -1247,23 +1650,65 @@ mod tests {
             assert_eq!(d(src), Some((want.to_string(), time)), "{src}");
         }
         for src in [
-            "2026-11-28 12:34:56 draft", "2026-11-28 12:34:56draft", "2026-11-28 draft", "2026-11-28draft", "2026-11-28 12:34:56+02:00", "2026-11-28T12:34:56-0200", "2026-11-28T12:34+02", "2026-11-28T12:34:56ZZ", "2026-11-28T12:34:56 Z",
-            "2026-11-28T", "2026-11-28TT12:34", "2026-11-28T 12:34", "2026-11-28 T12:34", "2026-11-28 Z", "2026-11-28 25:00", "2026-11-28 12:60", "2026-11-28 12:34:61", "2026-11-28 12:34:56.", "2026-11-28 :34", "2026-11-28 12:34:56:78", "2026-11-28 12.5",
-            "2026-13-01", "2026-02-30", "2026-11-2", "2026-11-28é", "é2026-11-28", "",
+            "2026-11-28 12:34:56 draft",
+            "2026-11-28 12:34:56draft",
+            "2026-11-28 draft",
+            "2026-11-28draft",
+            "2026-11-28 12:34:56+02:00",
+            "2026-11-28T12:34:56-0200",
+            "2026-11-28T12:34+02",
+            "2026-11-28T12:34:56ZZ",
+            "2026-11-28T12:34:56 Z",
+            "2026-11-28T",
+            "2026-11-28TT12:34",
+            "2026-11-28T 12:34",
+            "2026-11-28 T12:34",
+            "2026-11-28 Z",
+            "2026-11-28 25:00",
+            "2026-11-28 12:60",
+            "2026-11-28 12:34:61",
+            "2026-11-28 12:34:56.",
+            "2026-11-28 :34",
+            "2026-11-28 12:34:56:78",
+            "2026-11-28 12.5",
+            "2026-13-01",
+            "2026-02-30",
+            "2026-11-2",
+            "2026-11-28é",
+            "é2026-11-28",
+            "",
         ] {
             assert_eq!(d(src), None, "{src}");
         }
         assert_eq!(show("date(\"2026-11-28 12:34:56.789\").millisecond"), "789");
-        assert!(matches!(ev("date(\"2026-11-28 12:34:56 draft\")"), Value::Null));
+        assert!(matches!(
+            ev("date(\"2026-11-28 12:34:56 draft\")"),
+            Value::Null
+        ));
         // text that only starts like a date stays text: no date method reads it as one
-        assert_eq!(fails("\"2026-11-28 12:34:56 draft\".format(\"YYYY\")"), "text has no format()");
-        assert_eq!(show("\"2026-11-28 12:34:56\".format(\"YYYY HH:mm:ss\")"), "2026 12:34:56");
+        assert_eq!(
+            fails("\"2026-11-28 12:34:56 draft\".format(\"YYYY\")"),
+            "text has no format()"
+        );
+        assert_eq!(
+            show("\"2026-11-28 12:34:56\".format(\"YYYY HH:mm:ss\")"),
+            "2026 12:34:56"
+        );
     }
 
     fn fails(src: &str) -> String {
         let ix = ix();
-        let mut env = Env { ix: &ix, row: 0, this: Some(1), formulas: &[], vars: vec![], depth: 0 };
-        env.eval(&parse(src).unwrap()).map(|v| display(&ix, &v)).expect_err(src)
+        let mut env = Env {
+            ix: &ix,
+            row: 0,
+            this: Some(1),
+            formulas: &[],
+            vars: vec![],
+            depth: 0,
+        };
+        env.eval(&parse(src).unwrap())
+            .map(|v| display(&ix, &v))
+            .expect_err(src)
     }
 
     /// Audit 17. `repeat()` and `toFixed()` took any count: a text of any length for every
@@ -1281,18 +1726,55 @@ mod tests {
         assert_eq!(show("\"é\".repeat(50000).length"), "50000");
         let big = format!("1{}", "0".repeat(300)); // the lexer has no 1e300
         let long = "repeat() would make a text of more than 100000 bytes";
-        for src in ["\"ab\".repeat(50001)", "\"é\".repeat(50001)", "\"a\".repeat(100001)", &format!("\"a\".repeat({big})"), "\"a\".repeat(1 / 0)", "\"ab\".repeat(50000).repeat(2)", "\"a\".repeat(18446744073709551615)", "\"ab\".repeat(9223372036854775808)"] {
+        for src in [
+            "\"ab\".repeat(50001)",
+            "\"é\".repeat(50001)",
+            "\"a\".repeat(100001)",
+            &format!("\"a\".repeat({big})"),
+            "\"a\".repeat(1 / 0)",
+            "\"ab\".repeat(50000).repeat(2)",
+            "\"a\".repeat(18446744073709551615)",
+            "\"ab\".repeat(9223372036854775808)",
+        ] {
             assert_eq!(fails(src), long, "{src}");
         }
-        for (src, want) in [("(2 / 3).toFixed(3)", "0.667"), ("(2 / 3).toFixed()", "1"), ("(2 / 3).toFixed(0)", "1"), ("(2 / 3).toFixed(2.9)", "0.67"), ("(2 / 3).toFixed(-0.5)", "1"), ("1.toFixed(1)", "1.0")] {
+        for (src, want) in [
+            ("(2 / 3).toFixed(3)", "0.667"),
+            ("(2 / 3).toFixed()", "1"),
+            ("(2 / 3).toFixed(0)", "1"),
+            ("(2 / 3).toFixed(2.9)", "0.67"),
+            ("(2 / 3).toFixed(-0.5)", "1"),
+            ("1.toFixed(1)", "1.0"),
+        ] {
             assert_eq!(show(src), want, "{src}");
         }
         assert_eq!(show("(1 / 4).toFixed(100).length"), "102");
-        for src in ["1.5.toFixed(101)", "1.5.toFixed(-1)", &format!("1.5.toFixed({big})"), "1.5.toFixed(1 / 0)", "1.5.toFixed(0 / 0)", "1.5.toFixed(-1 / 0)"] {
-            assert_eq!(fails(src), "toFixed() takes 0 to 100 decimal places", "{src}");
+        for src in [
+            "1.5.toFixed(101)",
+            "1.5.toFixed(-1)",
+            &format!("1.5.toFixed({big})"),
+            "1.5.toFixed(1 / 0)",
+            "1.5.toFixed(0 / 0)",
+            "1.5.toFixed(-1 / 0)",
+        ] {
+            assert_eq!(
+                fails(src),
+                "toFixed() takes 0 to 100 decimal places",
+                "{src}"
+            );
         }
         // round(): places a number does not have change nothing, where NaN came out before
-        for (src, want) in [("1.2345.round(2)", "1.23"), ("1234.5.round(-2)", "1200"), ("1.5.round()", "2"), ("1.2345.round(400)", "1.2345"), ("1.2345.round(100000000000)", "1.2345"), ("1234.5.round(-400)", "0"), ("1234.5.round(-100000000000)", "0"), (&format!("({big} * 10).round(10) == {big} * 10"), "true"), ("0.round(400)", "0")] {
+        for (src, want) in [
+            ("1.2345.round(2)", "1.23"),
+            ("1234.5.round(-2)", "1200"),
+            ("1.5.round()", "2"),
+            ("1.2345.round(400)", "1.2345"),
+            ("1.2345.round(100000000000)", "1.2345"),
+            ("1234.5.round(-400)", "0"),
+            ("1234.5.round(-100000000000)", "0"),
+            (&format!("({big} * 10).round(10) == {big} * 10"), "true"),
+            ("0.round(400)", "0"),
+        ] {
             assert_eq!(show(src), want, "{src}");
         }
     }
@@ -1342,44 +1824,152 @@ mod tests {
         let date = |t: &str, time: bool| Value::Date(parse_date(t).unwrap().0, time);
         let dur = |t: &str| Value::Dur(parse_duration(t).unwrap());
         let vals = vec![
-            Value::Null, s(""), Value::List(vec![]), Value::Bool(true), Value::Bool(false),
-            Value::Num(2.0), Value::Num(-0.0), Value::Num(0.0), Value::Num(f64::NAN), Value::Num(f64::INFINITY), Value::Num(f64::NEG_INFINITY), Value::Num(1e300),
-            s("2"), s("10"), s("11a"), s("1a"), s(" 2 "), s("2.0"), s("-3"), s("-3x"), s("1.5"), s("1.25"), s("1.7a"), s("1e3"), s("1e999"), s("inf"), s("NaN"), s("-"), s("+"), s("1."), s(".5"), s("٣"),
-            s("abc"), s("ABC"), s("Abd"), s("é"), s("2025-01-01"), s("2025-01-01 meeting"), date("2025-01-01", false), date("2024-12-31 23:59", true),
-            dur("1.5h"), dur("90m"), dur("1M"), dur("29d"), dur("-1y"), Value::Link("Herbert".into(), None), Value::Link("Nope".into(), Some("10".into())), Value::File(0),
-            Value::List(vec![Value::Num(1.0), s("b")]), Value::Obj(vec![("k".into(), Value::Num(1.0))]),
+            Value::Null,
+            s(""),
+            Value::List(vec![]),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Num(2.0),
+            Value::Num(-0.0),
+            Value::Num(0.0),
+            Value::Num(f64::NAN),
+            Value::Num(f64::INFINITY),
+            Value::Num(f64::NEG_INFINITY),
+            Value::Num(1e300),
+            s("2"),
+            s("10"),
+            s("11a"),
+            s("1a"),
+            s(" 2 "),
+            s("2.0"),
+            s("-3"),
+            s("-3x"),
+            s("1.5"),
+            s("1.25"),
+            s("1.7a"),
+            s("1e3"),
+            s("1e999"),
+            s("inf"),
+            s("NaN"),
+            s("-"),
+            s("+"),
+            s("1."),
+            s(".5"),
+            s("٣"),
+            s("abc"),
+            s("ABC"),
+            s("Abd"),
+            s("é"),
+            s("2025-01-01"),
+            s("2025-01-01 meeting"),
+            date("2025-01-01", false),
+            date("2024-12-31 23:59", true),
+            dur("1.5h"),
+            dur("90m"),
+            dur("1M"),
+            dur("29d"),
+            dur("-1y"),
+            Value::Link("Herbert".into(), None),
+            Value::Link("Nope".into(), Some("10".into())),
+            Value::File(0),
+            Value::List(vec![Value::Num(1.0), s("b")]),
+            Value::Obj(vec![("k".into(), Value::Num(1.0))]),
         ];
         let keys: Vec<SortKey> = vals.iter().map(|v| sort_key(&ix, v)).collect();
         use std::cmp::Ordering::*;
         for (i, a) in keys.iter().enumerate() {
             assert_eq!(a.cmp(a), Equal, "{:?}", vals[i]);
             for (j, b) in keys.iter().enumerate() {
-                assert_eq!(a.cmp(b), b.cmp(a).reverse(), "{:?} and {:?}", vals[i], vals[j]);
+                assert_eq!(
+                    a.cmp(b),
+                    b.cmp(a).reverse(),
+                    "{:?} and {:?}",
+                    vals[i],
+                    vals[j]
+                );
                 // what is empty is last
-                assert_eq!(vals[i].is_empty() && !vals[j].is_empty(), a.cmp(b) == Greater && *a == SortKey::Empty, "{:?} and {:?}", vals[i], vals[j]);
+                assert_eq!(
+                    vals[i].is_empty() && !vals[j].is_empty(),
+                    a.cmp(b) == Greater && *a == SortKey::Empty,
+                    "{:?} and {:?}",
+                    vals[i],
+                    vals[j]
+                );
                 for (k, c) in keys.iter().enumerate() {
                     if a.cmp(b) != Greater && b.cmp(c) != Greater {
-                        assert_ne!(a.cmp(c), Greater, "{:?} <= {:?} <= {:?}", vals[i], vals[j], vals[k]);
+                        assert_ne!(
+                            a.cmp(c),
+                            Greater,
+                            "{:?} <= {:?} <= {:?}",
+                            vals[i],
+                            vals[j],
+                            vals[k]
+                        );
                     }
                 }
             }
         }
-        let order = |t: &[&str]| -> Vec<SortKey> { t.iter().map(|x| sort_key(&ix, &s(x))).collect() };
-        for seq in [&["-3", "-3x", ".5", "1a", "1e999", "1.25", "1.5", "1.7a", "2", "10", "11a", "1e3", "2025-01-01 meeting", "2025-01-01", "+", "-", "abc", "inf"][..], &["2", "2.0", " 2 "], &["abc", "ABC"]] {
+        let order =
+            |t: &[&str]| -> Vec<SortKey> { t.iter().map(|x| sort_key(&ix, &s(x))).collect() };
+        for seq in [
+            &[
+                "-3",
+                "-3x",
+                ".5",
+                "1a",
+                "1e999",
+                "1.25",
+                "1.5",
+                "1.7a",
+                "2",
+                "10",
+                "11a",
+                "1e3",
+                "2025-01-01 meeting",
+                "2025-01-01",
+                "+",
+                "-",
+                "abc",
+                "inf",
+            ][..],
+            &["2", "2.0", " 2 "],
+            &["abc", "ABC"],
+        ] {
             let k = order(seq);
             let strict = seq.len() > 3;
-            assert!(k.windows(2).all(|w| if strict { w[0] < w[1] } else { w[0] == w[1] }), "{seq:?}");
+            assert!(
+                k.windows(2)
+                    .all(|w| if strict { w[0] < w[1] } else { w[0] == w[1] }),
+                "{seq:?}"
+            );
         }
         assert_eq!(sort_key(&ix, &Value::Num(2.0)), sort_key(&ix, &s("2")));
-        assert_eq!(sort_key(&ix, &Value::Num(-0.0)), sort_key(&ix, &Value::Num(0.0)));
+        assert_eq!(
+            sort_key(&ix, &Value::Num(-0.0)),
+            sort_key(&ix, &Value::Num(0.0))
+        );
         assert_eq!(sort_key(&ix, &dur("1.5h")), sort_key(&ix, &dur("90m")));
         assert!(sort_key(&ix, &dur("29d")) < sort_key(&ix, &dur("1M")));
-        assert_eq!(sort_key(&ix, &date("2025-01-01", false)), sort_key(&ix, &s("2025-01-01")));
+        assert_eq!(
+            sort_key(&ix, &date("2025-01-01", false)),
+            sort_key(&ix, &s("2025-01-01"))
+        );
     }
 
     #[test]
     fn a_list_sorts_the_same_from_any_order() {
-        let items = ["\"11a\"", "2", "\"10\"", "\"1a\"", "null", "\"b\"", "\"B\"", "date(\"2024-01-01\")", "duration(\"1.5h\")", "true"];
+        let items = [
+            "\"11a\"",
+            "2",
+            "\"10\"",
+            "\"1a\"",
+            "null",
+            "\"b\"",
+            "\"B\"",
+            "date(\"2024-01-01\")",
+            "duration(\"1.5h\")",
+            "true",
+        ];
         let want = "1a|2|10|11a|2024-01-01|1 hour 30 minutes|B|b|true|";
         // every rotation of the list, forwards and backwards, and each pair swapped
         let mut orders: Vec<Vec<&str>> = vec![];
@@ -1396,10 +1986,20 @@ mod tests {
             }
         }
         for o in orders {
-            assert_eq!(show(&format!("[{}].sort().join(\"|\")", o.join(", "))), want, "{o:?}");
+            assert_eq!(
+                show(&format!("[{}].sort().join(\"|\")", o.join(", "))),
+                want,
+                "{o:?}"
+            );
         }
-        assert_eq!(show("[\"11a\", \"2\", \"10\"].sort().join(\",\")"), "2,10,11a");
-        assert_eq!(show("[\"10\", \"11a\", \"2\"].sort().reverse().join(\",\")"), "11a,10,2");
+        assert_eq!(
+            show("[\"11a\", \"2\", \"10\"].sort().join(\",\")"),
+            "2,10,11a"
+        );
+        assert_eq!(
+            show("[\"10\", \"11a\", \"2\"].sort().reverse().join(\",\")"),
+            "11a,10,2"
+        );
         assert_eq!(show("[3, 1, 2].sort().join(\",\")"), "1,2,3");
         // `<` and `>` are as they were: by number where both are numbers, else by text, and nothing between unlike values
         assert!(ev("\"2\" < \"10\" && \"10\" < \"11a\" && \"11a\" < \"2\"").truthy());

@@ -39,8 +39,16 @@ pub fn coords(v: &Value, ix: &Index) -> Option<(f64, f64)> {
 /// `defaultZoom`: numbers that are finite, within what tiles there are, the least no more
 /// than the most, and the first zoom between them. What is not such a number counts as not given.
 pub fn zooms(view: &View) -> (f64, f64, Option<f64>) {
-    let get = |k: &str| view.opt_f(k).map(|z| z as f64).filter(|z| z.is_finite()).map(|z| z.clamp(0.0, MAX_ZOOM));
-    let (a, b) = (get("minZoom").unwrap_or(1.0), get("maxZoom").unwrap_or(18.0));
+    let get = |k: &str| {
+        view.opt_f(k)
+            .map(|z| z as f64)
+            .filter(|z| z.is_finite())
+            .map(|z| z.clamp(0.0, MAX_ZOOM))
+    };
+    let (a, b) = (
+        get("minZoom").unwrap_or(1.0),
+        get("maxZoom").unwrap_or(18.0),
+    );
     let (min, max) = (a.min(b), a.max(b));
     (min, max, get("defaultZoom").map(|z| z.clamp(min, max)))
 }
@@ -50,7 +58,11 @@ pub fn zooms(view: &View) -> (f64, f64, Option<f64>) {
 pub fn marker_color(s: &str) -> Option<[u8; 3]> {
     let s = s.trim();
     if let Some(h) = s.strip_prefix('#') {
-        let h = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { h.to_string() };
+        let h = if h.len() == 3 {
+            h.chars().flat_map(|c| [c, c]).collect()
+        } else {
+            h.to_string()
+        };
         if let Ok(n) = u32::from_str_radix(&h, 16) {
             return Some([(n >> 16) as u8, (n >> 8) as u8, n as u8]);
         }
@@ -82,7 +94,14 @@ pub struct Pin {
 
 /// What the property `prop` is for a row of the index (nothing where it fails).
 pub fn value_of(base: &Base, ix: &Index, row: usize, prop: &str) -> Value {
-    let mut env = Env { ix, row, this: None, formulas: &base.formulas, vars: vec![], depth: 0 };
+    let mut env = Env {
+        ix,
+        row,
+        this: None,
+        formulas: &base.formulas,
+        vars: vec![],
+        depth: 0,
+    };
     env.eval(&prop_expr(prop)).unwrap_or(Value::Null)
 }
 
@@ -93,9 +112,22 @@ pub fn pins(base: &Base, view: &View, res: &Results, ix: &Index) -> Option<Vec<P
     let color = view.opt("markerColor");
     let pin = |r: &super::OutRow| {
         let (lat, lon) = coords(&value_of(base, ix, r.row, &cprop), ix)?;
-        Some(Pin { row: r.row, lat, lon, color: color.as_ref().and_then(|c| marker_color(&display(ix, &value_of(base, ix, r.row, c)))) })
+        Some(Pin {
+            row: r.row,
+            lat,
+            lon,
+            color: color
+                .as_ref()
+                .and_then(|c| marker_color(&display(ix, &value_of(base, ix, r.row, c)))),
+        })
     };
-    Some(res.groups.iter().flat_map(|g| g.rows.iter()).filter_map(pin).collect())
+    Some(
+        res.groups
+            .iter()
+            .flat_map(|g| g.rows.iter())
+            .filter_map(pin)
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -107,25 +139,87 @@ mod tests {
     #[test]
     fn rows_with_coordinates_are_pins() {
         let s = |t: &str| Value::Str(t.into());
-        let row = |n: &str, props: Vec<(&str, Value)>| Row { path: format!("{n}.md"), name: format!("{n}.md"), basename: n.into(), ext: "md".into(), props: props.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), ..Default::default() };
+        let row = |n: &str, props: Vec<(&str, Value)>| Row {
+            path: format!("{n}.md"),
+            name: format!("{n}.md"),
+            basename: n.into(),
+            ext: "md".into(),
+            props: props.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            ..Default::default()
+        };
         let ix = Index::new(vec![
             row("Paris", vec![("at", s("48.85, 2.29")), ("color", s("red"))]),
             row("Nowhere", vec![("at", s("soon"))]),
-            row("Suva", vec![("at", Value::List(vec![s("-17.7"), Value::Num(178.4)])), ("color", s("#0f0"))]),
+            row(
+                "Suva",
+                vec![
+                    ("at", Value::List(vec![s("-17.7"), Value::Num(178.4)])),
+                    ("color", s("#0f0")),
+                ],
+            ),
             row("Off", vec![("at", s("91, 0"))]),
             row("Plain", vec![("at", s("0,0")), ("color", s("mauve"))]),
         ]);
-        let b = Base::parse("views:\n  - type: map\n    coordinates: note.at\n    markerColor: note.color\n    sort:\n      - property: file.name\n        direction: DESC\n  - type: map\n");
+        let b = Base::parse(
+            "views:\n  - type: map\n    coordinates: note.at\n    markerColor: note.color\n    sort:\n      - property: file.name\n        direction: DESC\n  - type: map\n",
+        );
         let res = run(&b, 0, &ix, None, "");
         let got = pins(&b, &b.views[0], &res, &ix).unwrap();
-        assert_eq!(got, [Pin { row: 2, lat: -17.7, lon: 178.4, color: Some([0, 0xff, 0]) }, Pin { row: 4, lat: 0.0, lon: 0.0, color: None }, Pin { row: 0, lat: 48.85, lon: 2.29, color: Some([0xe5, 0x48, 0x4d]) }]);
-        assert_eq!(pins(&b, &b.views[1], &run(&b, 1, &ix, None, ""), &ix), None, "no property to take them from");
-        assert_eq!([marker_color(" #1a2B3c "), marker_color("White"), marker_color("#12345g"), marker_color("")], [Some([0x1a, 0x2b, 0x3c]), Some([0xff; 3]), None, None]);
-        assert_eq!(coords(&Value::Str("48.8, 2.3".into()), &ix), Some((48.8, 2.3)));
+        assert_eq!(
+            got,
+            [
+                Pin {
+                    row: 2,
+                    lat: -17.7,
+                    lon: 178.4,
+                    color: Some([0, 0xff, 0])
+                },
+                Pin {
+                    row: 4,
+                    lat: 0.0,
+                    lon: 0.0,
+                    color: None
+                },
+                Pin {
+                    row: 0,
+                    lat: 48.85,
+                    lon: 2.29,
+                    color: Some([0xe5, 0x48, 0x4d])
+                }
+            ]
+        );
+        assert_eq!(
+            pins(&b, &b.views[1], &run(&b, 1, &ix, None, ""), &ix),
+            None,
+            "no property to take them from"
+        );
+        assert_eq!(
+            [
+                marker_color(" #1a2B3c "),
+                marker_color("White"),
+                marker_color("#12345g"),
+                marker_color("")
+            ],
+            [Some([0x1a, 0x2b, 0x3c]), Some([0xff; 3]), None, None]
+        );
+        assert_eq!(
+            coords(&Value::Str("48.8, 2.3".into()), &ix),
+            Some((48.8, 2.3))
+        );
         assert_eq!(coords(&Value::Str("hello".into()), &ix), None);
         let view = |y: &str| Base::parse(&format!("views:\n  - type: map\n{y}")).views[0].clone();
         assert_eq!(zooms(&view("")), (1.0, 18.0, None));
-        assert_eq!(zooms(&view("    minZoom: 12\n    maxZoom: 3\n    defaultZoom: 15\n")), (3.0, 12.0, Some(12.0)));
-        assert_eq!(zooms(&view("    minZoom: 4\n    defaultZoom: -50\n    maxZoom: 1e30\n")), (4.0, MAX_ZOOM, Some(4.0)));
+        assert_eq!(
+            zooms(&view(
+                "    minZoom: 12\n    maxZoom: 3\n    defaultZoom: 15\n"
+            )),
+            (3.0, 12.0, Some(12.0))
+        );
+        assert_eq!(
+            zooms(&view(
+                "    minZoom: 4\n    defaultZoom: -50\n    maxZoom: 1e30\n"
+            )),
+            (4.0, MAX_ZOOM, Some(4.0))
+        );
     }
 }

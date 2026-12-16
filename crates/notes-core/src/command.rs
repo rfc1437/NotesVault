@@ -16,15 +16,25 @@ use std::path::PathBuf;
 pub enum Command {
     /// Show a file of the vault, in a new tab or in the active one. A file the app does not
     /// show itself is handed to the system.
-    Open { rel: PathBuf, new_tab: bool },
+    Open {
+        rel: PathBuf,
+        new_tab: bool,
+    },
     /// Show the note at `rel` (in a new tab or the active one) at its line `line`
     /// (`Effect::ShowLine`): a search result.
-    OpenAt { rel: PathBuf, line: usize, new_tab: bool },
+    OpenAt {
+        rel: PathBuf,
+        line: usize,
+        new_tab: bool,
+    },
     /// Follow a link: `Note`, `Note#Heading`, `Note#^block`, `#Heading`. Where it means no
     /// note, a note of that name is made.
     OpenLink(String),
     /// Show a tab that is no file (the graph, a web page, an empty tab).
-    Show { tab: Tab, new_tab: bool },
+    Show {
+        tab: Tab,
+        new_tab: bool,
+    },
     /// A new note in this folder (empty: the vault's own).
     NewNote(PathBuf),
     NewCanvas,
@@ -38,32 +48,59 @@ pub enum Command {
     RandomNote,
     /// A note named by the current time.
     UniqueNote,
-    Rename { rel: PathBuf, name: String },
+    Rename {
+        rel: PathBuf,
+        name: String,
+    },
     /// Move a file or folder into another folder.
-    Move { from: PathBuf, to_folder: PathBuf },
+    Move {
+        from: PathBuf,
+        to_folder: PathBuf,
+    },
     /// Move a file or folder to the vault's trash.
     Trash(PathBuf),
     /// Check or uncheck the task in line `line` of the note.
-    ToggleTask { rel: PathBuf, line: usize },
+    ToggleTask {
+        rel: PathBuf,
+        line: usize,
+    },
     /// The note holds `text` now, as typed.
-    SetText { rel: PathBuf, text: String },
+    SetText {
+        rel: PathBuf,
+        text: String,
+    },
     /// Insert `text` into the note before line `at` (none: at the end).
-    InsertText { rel: PathBuf, at: Option<usize>, text: String },
+    InsertText {
+        rel: PathBuf,
+        at: Option<usize>,
+        text: String,
+    },
     /// Insert the template into the note shown, before line `at` (none: at the end).
-    InsertTemplate { template: PathBuf, at: Option<usize> },
+    InsertTemplate {
+        template: PathBuf,
+        at: Option<usize>,
+    },
     /// Insert a new base into the note shown, before line `at` (none: at the end).
-    InsertBase { at: Option<usize> },
+    InsertBase {
+        at: Option<usize>,
+    },
     /// Append the file shown to this note, point links at it, and trash the file shown.
     MergeInto(PathBuf),
     /// Move the bytes `range` of the note into a new note, linked from where they were.
-    Extract { rel: PathBuf, range: (usize, usize) },
+    Extract {
+        rel: PathBuf,
+        range: (usize, usize),
+    },
     /// Bookmark this file, or take the bookmark away; none: the file shown.
     ToggleBookmark(Option<PathBuf>),
     SelectTab(usize),
     /// Close this tab; none: the active one.
     CloseTab(Option<usize>),
     /// Put the tab at `from` into slot `to` (before the tab now at that index).
-    MoveTab { from: usize, to: usize },
+    MoveTab {
+        from: usize,
+        to: usize,
+    },
     Back,
     Forward,
     ToggleReading,
@@ -74,9 +111,16 @@ pub enum Command {
     /// The vault is no longer listed; its tabs are forgotten.
     ForgetVault(PathBuf),
     /// Make a vault folder `name` in `parent` and open it.
-    CreateVault { parent: PathBuf, name: String },
+    CreateVault {
+        parent: PathBuf,
+        name: String,
+    },
     /// Keep the open tabs and the side panels shown as a layout of this name.
-    SaveLayout { name: String, left: bool, right: bool },
+    SaveLayout {
+        name: String,
+        left: bool,
+        right: bool,
+    },
     /// Bring back the layout of this name (`Core::load_layout` also tells the side panels).
     LoadLayout(String),
     ClearRecent,
@@ -84,13 +128,27 @@ pub enum Command {
     Reload,
     /// Set the property `key` of the note to `value`, or remove it (none), by the rules of
     /// the property editor (`props::edit`): what it does not understand stays as it is.
-    SetProperty { rel: PathBuf, key: String, value: Option<crate::props::Val> },
+    SetProperty {
+        rel: PathBuf,
+        key: String,
+        value: Option<crate::props::Val>,
+    },
     /// Add the property `key` to the note, empty (`props::blank`).
-    AddProperty { rel: PathBuf, key: String },
+    AddProperty {
+        rel: PathBuf,
+        key: String,
+    },
     /// Give the property `key` another type (`props::convert`).
-    RetypeProperty { rel: PathBuf, key: String, to: crate::props::Kind },
+    RetypeProperty {
+        rel: PathBuf,
+        key: String,
+        to: crate::props::Kind,
+    },
     /// Put this text (a snapshot's) in place of the note (`Vault::restore_snapshot`).
-    RestoreSnapshot { rel: PathBuf, text: String },
+    RestoreSnapshot {
+        rel: PathBuf,
+        text: String,
+    },
     /// Change a preference, and save the settings.
     SetPref(crate::settings::Pref),
     /// A new script in this folder; none: the folder of the scripts (`crate::script::FOLDER`).
@@ -102,14 +160,25 @@ pub enum Command {
     StopScript(Option<PathBuf>),
     /// The answer to what the run of this script asks before it renames, moves or trashes
     /// (`crate::script::State::Asking`): it goes on, or is stopped.
-    AllowScript { rel: PathBuf, allow: bool },
+    AllowScript {
+        rel: PathBuf,
+        allow: bool,
+    },
     /// The user's answer to what the run of this script asks them (`vault.ask`,
     /// `vault.pick`): the text typed, or the choice made.
-    AnswerScript { rel: PathBuf, answer: String },
+    AnswerScript {
+        rel: PathBuf,
+        answer: String,
+    },
     /// Send the message `text` to the agent (`crate::agent::Host`). With it goes what the
     /// user is looking at, where the frontend shows that above the field and the user left
     /// it there: the note shown, the line the cursor is in (from 0), and what is selected.
-    AgentSend { text: String, note: Option<PathBuf>, line: Option<usize>, selection: String },
+    AgentSend {
+        text: String,
+        note: Option<PathBuf>,
+        line: Option<usize>,
+        selection: String,
+    },
     /// Stop the turn of the agent that runs.
     AgentStop,
     /// Start a new session of the agent.
@@ -124,7 +193,10 @@ pub enum Command {
     /// one there is (which is kept).
     AgentResume(String),
     /// The session kept under the name `id` is called `title` from now on.
-    AgentRename { id: String, title: String },
+    AgentRename {
+        id: String,
+        title: String,
+    },
     /// The session kept under this name is kept no longer.
     AgentDelete(String),
     /// Read the history of this file of the vault for the panel that shows it
@@ -134,21 +206,31 @@ pub enum Command {
     GitLogMore,
     /// Commit all of the vault as it is, with this message, after all that was typed is
     /// saved (`Core::git_commit`).
-    GitCommit { message: String },
+    GitCommit {
+        message: String,
+    },
     /// Who makes the commits of this repository: written to its settings, and the commit
     /// that waited for it goes on.
-    GitIdentity { name: String, email: String },
+    GitIdentity {
+        name: String,
+        email: String,
+    },
     /// Make the vault's folder a git repository.
     GitInit,
     /// Merge the branch that the branch checked out follows into it (`Core::git_merge`).
     GitMerge,
     /// The file (none: the one shown), which a merge left in conflict, is settled as it is
     /// saved. `anyway`: also where it still holds the marks of the two sides.
-    GitResolve { rel: Option<PathBuf>, anyway: bool },
+    GitResolve {
+        rel: Option<PathBuf>,
+        anyway: bool,
+    },
     /// Give up the merge that is going on (the frontend asked the user first).
     /// `expect`: where the repository stood when they were asked — the merge that was
     /// going on then is given up, and no other (`Core::git_abort_merge`).
-    GitAbortMerge { expect: Option<crate::git::Standing> },
+    GitAbortMerge {
+        expect: Option<crate::git::Standing>,
+    },
     /// Fetch what the remote has (`Host::fetch`).
     GitFetch,
     /// Send the branch checked out to the remote (`Host::push`).
@@ -161,7 +243,11 @@ pub enum Command {
     /// Clone the repository at `url` into a new folder `name` in `parent` (no name: the
     /// one the address ends in), and open it as a vault (`Core::git_clone`). Needs no
     /// vault to be open.
-    GitClone { url: String, parent: PathBuf, name: String },
+    GitClone {
+        url: String,
+        parent: PathBuf,
+        name: String,
+    },
     /// Give up what is being fetched, sent or cloned (`Host::cancel`).
     GitCancel,
     /// Ask the agent for a message for the next commit (`Host::suggest`).
@@ -169,28 +255,51 @@ pub enum Command {
     /// Keep `user` and `secret` as what signs in at the git remote at `host` (none: the
     /// one of the repository's remote), and do again what failed for the want of it
     /// (`Host::sign_in`). The secret is not printed with the command (`Secret`).
-    GitSignIn { host: Option<String>, user: String, secret: crate::secrets::Secret },
+    GitSignIn {
+        host: Option<String>,
+        user: String,
+        secret: crate::secrets::Secret,
+    },
     /// Forget what signs in at `host` (none: the host of the repository's remote).
-    GitSignOut { host: Option<String> },
+    GitSignOut {
+        host: Option<String>,
+    },
     /// Keep `user` and `secret` as the sign-in of the listed vault `vault` alone, for the
     /// host of its remote: offered there before the one kept for the host (`GitSignIn`).
-    VaultSignIn { vault: PathBuf, user: String, secret: crate::secrets::Secret },
+    VaultSignIn {
+        vault: PathBuf,
+        user: String,
+        secret: crate::secrets::Secret,
+    },
     /// Forget the sign-in the listed vault `vault` has of its own.
-    VaultSignOut { vault: PathBuf },
+    VaultSignOut {
+        vault: PathBuf,
+    },
     /// The folder `which` of the listed vault `vault` is `folder` from now on.
-    SetVaultFolder { vault: PathBuf, which: crate::settings::VaultFolder, folder: String },
+    SetVaultFolder {
+        vault: PathBuf,
+        which: crate::settings::VaultFolder,
+        folder: String,
+    },
     /// Where the remote `origin` of the repository is.
-    GitSetRemote { url: String },
+    GitSetRemote {
+        url: String,
+    },
     /// Read what a diff tab shows (`Tab::Diff` of this file and commit), anew where it was
     /// read before (`crate::git::Host::compare`).
-    GitDiff { rel: PathBuf, rev: Option<String> },
+    GitDiff {
+        rel: PathBuf,
+        rev: Option<String>,
+    },
     /// These are all the diff tabs the frontend has open, in every pane and window: what
     /// was read for a tab that is closed is let go.
     GitDiffKeep(Vec<Tab>),
     /// Ask the agent about a problem git had, in a new session shown in a tab
     /// (`Core::git_chat`): `about` (what was being done, why it was not — as
     /// `Effect::GitProblem` told them), or the last problem there was.
-    GitChat { about: Option<(String, String)> },
+    GitChat {
+        about: Option<(String, String)>,
+    },
     /// Ask the agent to help settle the conflicts of the merge that is going on, in a new
     /// session shown in a tab (`Core::git_conflict_chat`).
     GitConflictChat,
@@ -201,19 +310,28 @@ pub enum Command {
     AgentRetry,
     /// The message of the user at place `item` of the session is `text` instead, and is
     /// sent again: what came after it is gone.
-    AgentResend { item: usize, text: String },
+    AgentResend {
+        item: usize,
+        text: String,
+    },
     /// Summarise the older turns of the session now, to make room in the model's context.
     AgentCompact,
     /// Save the session of the agent as a note of the vault, and show it.
     AgentSaveNote,
     /// Insert what the agent answered last into the note shown, before line `at` (none: at
     /// its end).
-    AgentInsert { at: Option<usize> },
+    AgentInsert {
+        at: Option<usize>,
+    },
 }
 
 /// The key a command is on, as shown: ⌘ on macOS and iOS, Ctrl elsewhere.
 pub fn key_hint(k: &str) -> String {
-    if cfg!(any(target_os = "macos", target_os = "ios")) { format!("⌘{k}") } else { format!("Ctrl+{k}") }
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        format!("⌘{k}")
+    } else {
+        format!("Ctrl+{k}")
+    }
 }
 
 /// A command as the palette lists it: its name (English, `crate::i18n::tr` gives the one
@@ -226,54 +344,162 @@ pub struct Entry {
 
 /// The commands every frontend lists. A frontend adds what only it can do.
 pub fn catalogue() -> Vec<Entry> {
-    let e = |name, keys: String, command| Entry { name, keys, command };
+    let e = |name, keys: String, command| Entry {
+        name,
+        keys,
+        command,
+    };
     vec![
-        e("Create new note", key_hint("N"), Command::NewNote(PathBuf::new())),
+        e(
+            "Create new note",
+            key_hint("N"),
+            Command::NewNote(PathBuf::new()),
+        ),
         e("Create new canvas", String::new(), Command::NewCanvas),
         e("Toggle reading view", key_hint("E"), Command::ToggleReading),
-        e("Toggle Live Preview/Source mode", String::new(), Command::ToggleLiveSource),
-        e("Open graph view", key_hint("G"), Command::Show { tab: Tab::Graph, new_tab: true }),
+        e(
+            "Toggle Live Preview/Source mode",
+            String::new(),
+            Command::ToggleLiveSource,
+        ),
+        e(
+            "Open graph view",
+            key_hint("G"),
+            Command::Show {
+                tab: Tab::Graph,
+                new_tab: true,
+            },
+        ),
         e("Open today's daily note", String::new(), Command::Daily),
         e("New tab", key_hint("T"), Command::NewTab),
         e("Close current tab", key_hint("W"), Command::CloseTab(None)),
         e("Navigate back", String::new(), Command::Back),
         e("Navigate forward", String::new(), Command::Forward),
-        e("Bookmark/unbookmark current file", String::new(), Command::ToggleBookmark(None)),
-        e("Bases: Create new base", String::new(), Command::NewBase(None)),
-        e("Bases: Insert new base", String::new(), Command::InsertBase { at: None }),
+        e(
+            "Bookmark/unbookmark current file",
+            String::new(),
+            Command::ToggleBookmark(None),
+        ),
+        e(
+            "Bases: Create new base",
+            String::new(),
+            Command::NewBase(None),
+        ),
+        e(
+            "Bases: Insert new base",
+            String::new(),
+            Command::InsertBase { at: None },
+        ),
         e("Open random note", String::new(), Command::RandomNote),
         e("Create new unique note", String::new(), Command::UniqueNote),
-        e("Scripts: Create new script", String::new(), Command::NewScript(None)),
-        e("Scripts: Run current script", String::new(), Command::RunScript(None)),
-        e("Scripts: Stop running script", String::new(), Command::StopScript(None)),
+        e(
+            "Scripts: Create new script",
+            String::new(),
+            Command::NewScript(None),
+        ),
+        e(
+            "Scripts: Run current script",
+            String::new(),
+            Command::RunScript(None),
+        ),
+        e(
+            "Scripts: Stop running script",
+            String::new(),
+            Command::StopScript(None),
+        ),
         e("Agent: New session", String::new(), Command::AgentNew),
         e("Agent: Stop", String::new(), Command::AgentStop),
-        e("Agent: Retry last message", String::new(), Command::AgentRetry),
-        e("Agent: Summarise older turns", String::new(), Command::AgentCompact),
-        e("Agent: Save session as note", String::new(), Command::AgentSaveNote),
-        e("Agent: Insert last answer into note", String::new(), Command::AgentInsert { at: None }),
-        e("Git: Show changes of current file", String::new(), Command::GitChanges(None)),
-        e("Git: Initialise repository", String::new(), Command::GitInit),
+        e(
+            "Agent: Retry last message",
+            String::new(),
+            Command::AgentRetry,
+        ),
+        e(
+            "Agent: Summarise older turns",
+            String::new(),
+            Command::AgentCompact,
+        ),
+        e(
+            "Agent: Save session as note",
+            String::new(),
+            Command::AgentSaveNote,
+        ),
+        e(
+            "Agent: Insert last answer into note",
+            String::new(),
+            Command::AgentInsert { at: None },
+        ),
+        e(
+            "Git: Show changes of current file",
+            String::new(),
+            Command::GitChanges(None),
+        ),
+        e(
+            "Git: Initialise repository",
+            String::new(),
+            Command::GitInit,
+        ),
         e("Git: Fetch", String::new(), Command::GitFetch),
         e("Git: Pull", String::new(), Command::GitPull),
         e("Git: Push", String::new(), Command::GitPush),
-        e("Git: Check for remote changes", String::new(), Command::GitCheck),
+        e(
+            "Git: Check for remote changes",
+            String::new(),
+            Command::GitCheck,
+        ),
         e("Git: Cancel", String::new(), Command::GitCancel),
-        e("Git: Suggest commit message", String::new(), Command::GitSuggest),
-        e("Git: Ask the agent about the last problem", String::new(), Command::GitChat { about: None }),
-        e("Git: Let the agent help with the conflicts", String::new(), Command::GitConflictChat),
-        e("Git: Sign out", String::new(), Command::GitSignOut { host: None }),
+        e(
+            "Git: Suggest commit message",
+            String::new(),
+            Command::GitSuggest,
+        ),
+        e(
+            "Git: Ask the agent about the last problem",
+            String::new(),
+            Command::GitChat { about: None },
+        ),
+        e(
+            "Git: Let the agent help with the conflicts",
+            String::new(),
+            Command::GitConflictChat,
+        ),
+        e(
+            "Git: Sign out",
+            String::new(),
+            Command::GitSignOut { host: None },
+        ),
         e("Git: Merge upstream", String::new(), Command::GitMerge),
-        e("Git: Mark file resolved", String::new(), Command::GitResolve { rel: None, anyway: false }),
-        e("Git: Mark file resolved (keep conflict markers)", String::new(), Command::GitResolve { rel: None, anyway: true }),
+        e(
+            "Git: Mark file resolved",
+            String::new(),
+            Command::GitResolve {
+                rel: None,
+                anyway: false,
+            },
+        ),
+        e(
+            "Git: Mark file resolved (keep conflict markers)",
+            String::new(),
+            Command::GitResolve {
+                rel: None,
+                anyway: true,
+            },
+        ),
     ]
 }
 
 /// The scripts of the vault as the palette lists them, each a command of its own: its name
 /// as shown ("Scripts: Run “Scripts/report”", the path without `.py`), and what runs it.
 pub fn scripts(vault: &Vault) -> Vec<(String, Command)> {
-    let name = |rel: &PathBuf| crate::i18n::tr("Scripts: Run “{}”").replace("{}", &rel_str(&rel.with_extension("")));
-    vault.files.iter().filter(|f| crate::script::is_script(f)).map(|f| (name(f), Command::RunScript(Some(f.clone())))).collect()
+    let name = |rel: &PathBuf| {
+        crate::i18n::tr("Scripts: Run “{}”").replace("{}", &rel_str(&rel.with_extension("")))
+    };
+    vault
+        .files
+        .iter()
+        .filter(|f| crate::script::is_script(f))
+        .map(|f| (name(f), Command::RunScript(Some(f.clone()))))
+        .collect()
 }
 
 /// What the palette lists of git beside the commands that are always there, each with its
@@ -281,15 +507,34 @@ pub fn scripts(vault: &Vault) -> Vec<(String, Command)> {
 /// (`Command::GitLogMore`; the panel has a row for it).
 pub fn git(core: &crate::app::Core) -> Vec<(String, Command)> {
     // (of the file shown: the history held may be of the one shown before, where its panel is not in sight)
-    let more = core.git_log().is_some_and(|log| log.more && !log.reading && core.git_file().as_ref() == Some(&log.rel));
-    let mut listed: Vec<(String, Command)> = more.then(|| (crate::i18n::tr("Git: Show more of the file history").to_string(), Command::GitLogMore)).into_iter().collect();
+    let more = core
+        .git_log()
+        .is_some_and(|log| log.more && !log.reading && core.git_file().as_ref() == Some(&log.rel));
+    let mut listed: Vec<(String, Command)> = more
+        .then(|| {
+            (
+                crate::i18n::tr("Git: Show more of the file history").to_string(),
+                Command::GitLogMore,
+            )
+        })
+        .into_iter()
+        .collect();
     // a diff tab is shown: what its buttons and keys do
     if let Tab::Diff { rel, rev } = core.ws.tab() {
         // (not a file that is not in the vault, of what a pull would bring)
         if crate::git::diff_file_opens(rev.as_deref(), core.vault.holds(&rel)) {
-            listed.push((crate::i18n::tr("Git: Open the file of these changes").to_string(), Command::Open { rel, new_tab: false }));
+            listed.push((
+                crate::i18n::tr("Git: Open the file of these changes").to_string(),
+                Command::Open {
+                    rel,
+                    new_tab: false,
+                },
+            ));
         }
-        listed.push((crate::i18n::tr("Git: Toggle changes side by side").to_string(), Command::SetPref(crate::settings::Pref::DiffSplit(!core.stored.diff_split))));
+        listed.push((
+            crate::i18n::tr("Git: Toggle changes side by side").to_string(),
+            Command::SetPref(crate::settings::Pref::DiffSplit(!core.stored.diff_split)),
+        ));
     }
     listed
 }
@@ -299,7 +544,11 @@ pub fn git(core: &crate::app::Core) -> Vec<(String, Command)> {
 /// (the scripts of the vault: `scripts`); the best match first, equal matches (and all of
 /// them for an empty search) in the alphabetical order of the names shown. The names come
 /// back as shown.
-pub fn rank<T>(entries: Vec<(&'static str, String, T)>, more: Vec<(String, String, T)>, q: &str) -> Vec<(String, String, T)> {
+pub fn rank<T>(
+    entries: Vec<(&'static str, String, T)>,
+    more: Vec<(String, String, T)>,
+    q: &str,
+) -> Vec<(String, String, T)> {
     // the name shown is looked up once for each entry: the order compares what was looked up,
     // never the language as it is at the moment of a comparison (a sort whose keys change
     // under it is no order, and Rust's sort may panic on one)
@@ -310,11 +559,15 @@ pub fn rank<T>(entries: Vec<(&'static str, String, T)>, more: Vec<(String, Strin
             let score = fuzzy(q, &shown).or_else(|| fuzzy(q, en))?;
             Some((score, shown.to_lowercase(), (shown, k, a)))
         })
-        .chain(more.into_iter().filter_map(|(shown, k, a)| Some((fuzzy(q, &shown)?, shown.to_lowercase(), (shown, k, a)))))
+        .chain(more.into_iter().filter_map(|(shown, k, a)| {
+            Some((fuzzy(q, &shown)?, shown.to_lowercase(), (shown, k, a)))
+        }))
         .collect();
     // best match first; equal matches (and an empty search) in alphabetical order, names that
     // differ in case alone by the name itself (so the order never depends on the input's)
-    v.sort_by(|(sa, la, (na, ..)), (sb, lb, (nb, ..))| sa.cmp(sb).then_with(|| la.cmp(lb)).then_with(|| na.cmp(nb)));
+    v.sort_by(|(sa, la, (na, ..)), (sb, lb, (nb, ..))| {
+        sa.cmp(sb).then_with(|| la.cmp(lb)).then_with(|| na.cmp(nb))
+    });
     v.into_iter().map(|(_, _, e)| e).collect()
 }
 
@@ -337,16 +590,57 @@ pub enum Pool {
 /// at most 60.
 pub fn candidates(vault: &Vault, pool: Pool, q: &str) -> Vec<(String, PathBuf)> {
     let pool: Vec<(String, PathBuf)> = match pool {
-        Pool::Templates => vault.templates().into_iter().map(|n| (n.name.clone(), n.rel.clone())).collect(),
-        Pool::Notes => vault.notes().iter().map(|n| (n.name.clone(), n.rel.clone())).collect(),
-        Pool::Cards => vault.notes().iter().map(|n| (n.name.clone(), n.rel.clone())).chain(vault.files.iter().filter(|f| is_image(&rel_str(f))).map(|f| (rel_str(f), f.clone()))).collect(),
+        Pool::Templates => vault
+            .templates()
+            .into_iter()
+            .map(|n| (n.name.clone(), n.rel.clone()))
+            .collect(),
+        Pool::Notes => vault
+            .notes()
+            .iter()
+            .map(|n| (n.name.clone(), n.rel.clone()))
+            .collect(),
+        Pool::Cards => vault
+            .notes()
+            .iter()
+            .map(|n| (n.name.clone(), n.rel.clone()))
+            .chain(
+                vault
+                    .files
+                    .iter()
+                    .filter(|f| is_image(&rel_str(f)))
+                    .map(|f| (rel_str(f), f.clone())),
+            )
+            .collect(),
         Pool::Files | Pool::Switcher => {
             let by_alias = pool == Pool::Switcher;
-            let aliases = |n: &crate::note::Note| n.aliases.iter().filter(|_| by_alias).map(|a| (format!("{a} → {}", n.name), n.rel.clone())).collect::<Vec<_>>();
-            vault.notes().iter().flat_map(|n| std::iter::once((n.name.clone(), n.rel.clone())).chain(aliases(n))).chain(vault.files.iter().map(|f| (f.file_name().unwrap_or_default().to_string_lossy().into_owned(), f.clone()))).collect()
+            let aliases = |n: &crate::note::Note| {
+                n.aliases
+                    .iter()
+                    .filter(|_| by_alias)
+                    .map(|a| (format!("{a} → {}", n.name), n.rel.clone()))
+                    .collect::<Vec<_>>()
+            };
+            vault
+                .notes()
+                .iter()
+                .flat_map(|n| std::iter::once((n.name.clone(), n.rel.clone())).chain(aliases(n)))
+                .chain(vault.files.iter().map(|f| {
+                    (
+                        f.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        f.clone(),
+                    )
+                }))
+                .collect()
         }
     };
-    let mut v: Vec<(usize, (String, PathBuf))> = pool.into_iter().filter_map(|(n, r)| fuzzy_rank(q, &n, &r).map(|s| (s, (n, r)))).collect();
+    let mut v: Vec<(usize, (String, PathBuf))> = pool
+        .into_iter()
+        .filter_map(|(n, r)| fuzzy_rank(q, &n, &r).map(|s| (s, (n, r))))
+        .collect();
     v.sort_by_key(|(s, _)| *s);
     v.into_iter().take(60).map(|(_, x)| x).collect()
 }
@@ -355,16 +649,26 @@ pub fn candidates(vault: &Vault, pool: Pool, q: &str) -> Vec<(String, PathBuf)> 
 /// own (shown as `/`) and every other folder, but not the one it is in nor itself and what is
 /// inside it; the best match first, equal ones in alphabetical order.
 pub fn move_targets(vault: &Vault, from: &std::path::Path, q: &str) -> Vec<(String, PathBuf)> {
-    let here = from.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let here = from
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
     let mut v: Vec<(usize, (String, PathBuf))> = std::iter::once(PathBuf::new())
         .chain(vault.folders.iter().cloned())
         .filter(|f| *f != here && !f.starts_with(from))
         .filter_map(|f| {
-            let shown = if f.as_os_str().is_empty() { "/".to_string() } else { rel_str(&f) };
+            let shown = if f.as_os_str().is_empty() {
+                "/".to_string()
+            } else {
+                rel_str(&f)
+            };
             fuzzy(q, &shown).map(|s| (s, (shown, f)))
         })
         .collect();
-    v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.0.to_lowercase().cmp(&b.1.0.to_lowercase())));
+    v.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.0.to_lowercase().cmp(&b.1.0.to_lowercase()))
+    });
     v.into_iter().map(|(_, x)| x).collect()
 }
 
@@ -387,10 +691,25 @@ mod tests {
     /// The quick switcher finds a note by its aliases too; the other pickers by name alone.
     #[test]
     fn the_switcher_finds_notes_by_alias() {
-        let (d, v) = vault("alias", &[("Plan.md", "---\naliases: [Roadmap]\n---\nplan"), ("Other.md", "o")]);
-        assert_eq!(candidates(&v, Pool::Switcher, "roadm"), [("Roadmap → Plan".to_string(), PathBuf::from("Plan.md"))]);
-        assert!(candidates(&v, Pool::Files, "roadm").is_empty() && candidates(&v, Pool::Notes, "roadm").is_empty());
-        assert_eq!(candidates(&v, Pool::Switcher, "oth")[0].1, PathBuf::from("Other.md"));
+        let (d, v) = vault(
+            "alias",
+            &[
+                ("Plan.md", "---\naliases: [Roadmap]\n---\nplan"),
+                ("Other.md", "o"),
+            ],
+        );
+        assert_eq!(
+            candidates(&v, Pool::Switcher, "roadm"),
+            [("Roadmap → Plan".to_string(), PathBuf::from("Plan.md"))]
+        );
+        assert!(
+            candidates(&v, Pool::Files, "roadm").is_empty()
+                && candidates(&v, Pool::Notes, "roadm").is_empty()
+        );
+        assert_eq!(
+            candidates(&v, Pool::Switcher, "oth")[0].1,
+            PathBuf::from("Other.md")
+        );
         let _ = fs::remove_dir_all(d);
     }
 
@@ -398,12 +717,45 @@ mod tests {
     /// among the commands the app has.
     #[test]
     fn the_palette_lists_the_scripts_of_the_vault() {
-        let (d, v) = vault("scripts", &[("Scripts/report.py", "print(1)"), ("tidy.PY", ""), ("Note.md", "n"), ("pic.png", "x")]);
+        let (d, v) = vault(
+            "scripts",
+            &[
+                ("Scripts/report.py", "print(1)"),
+                ("tidy.PY", ""),
+                ("Note.md", "n"),
+                ("pic.png", "x"),
+            ],
+        );
         let found = scripts(&v);
-        assert_eq!(found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Scripts: Run “Scripts/report”", "Scripts: Run “tidy”"]);
-        assert_eq!(found[0].1, Command::RunScript(Some("Scripts/report.py".into())));
-        let listed = |q: &str| rank(vec![("Scripts: Run current script", String::new(), None)], found.iter().map(|(n, c)| (n.clone(), String::new(), Some(c.clone()))).collect(), q).into_iter().map(|(n, _, _)| n).collect::<Vec<_>>();
-        assert_eq!(listed(""), ["Scripts: Run current script", "Scripts: Run “Scripts/report”", "Scripts: Run “tidy”"]);
+        assert_eq!(
+            found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["Scripts: Run “Scripts/report”", "Scripts: Run “tidy”"]
+        );
+        assert_eq!(
+            found[0].1,
+            Command::RunScript(Some("Scripts/report.py".into()))
+        );
+        let listed = |q: &str| {
+            rank(
+                vec![("Scripts: Run current script", String::new(), None)],
+                found
+                    .iter()
+                    .map(|(n, c)| (n.clone(), String::new(), Some(c.clone())))
+                    .collect(),
+                q,
+            )
+            .into_iter()
+            .map(|(n, _, _)| n)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(""),
+            [
+                "Scripts: Run current script",
+                "Scripts: Run “Scripts/report”",
+                "Scripts: Run “tidy”"
+            ]
+        );
         assert_eq!(listed("report"), ["Scripts: Run “Scripts/report”"]);
         assert!(listed("nothing like it").is_empty());
         let _ = fs::remove_dir_all(d);
@@ -415,11 +767,31 @@ mod tests {
     /// it: the sort panicked.)
     #[test]
     fn the_palette_order_is_total() {
-        let names: Vec<&'static str> = catalogue().iter().map(|e| e.name).chain(["Zeta", "alpha", "Alpha", "Search in all files", "Open settings", "Ö umlaut"]).collect();
+        let names: Vec<&'static str> = catalogue()
+            .iter()
+            .map(|e| e.name)
+            .chain([
+                "Zeta",
+                "alpha",
+                "Alpha",
+                "Search in all files",
+                "Open settings",
+                "Ö umlaut",
+            ])
+            .collect();
         for lang in [0, 1] {
             crate::i18n::set_lang(lang);
             for q in ["", "n", "new", "open", "tab", "bases", "note", "x", "Ö"] {
-                let ranked = |order: &[&'static str]| rank(order.iter().map(|n| (*n, String::new(), *n)).collect(), vec![], q).into_iter().map(|(_, _, n)| n).collect::<Vec<_>>();
+                let ranked = |order: &[&'static str]| {
+                    rank(
+                        order.iter().map(|n| (*n, String::new(), *n)).collect(),
+                        vec![],
+                        q,
+                    )
+                    .into_iter()
+                    .map(|(_, _, n)| n)
+                    .collect::<Vec<_>>()
+                };
                 let want = ranked(&names);
                 // a total order sorts every arrangement alike: reversed, rotated, swapped in pairs
                 let mut rev = names.clone();
@@ -430,11 +802,26 @@ mod tests {
                     rot.rotate_left(i);
                     let mut swapped = names.clone();
                     swapped.swap(i, (i + 1) % names.len());
-                    assert_eq!((ranked(&rot), ranked(&swapped)), (want.clone(), want.clone()), "{q:?}");
+                    assert_eq!(
+                        (ranked(&rot), ranked(&swapped)),
+                        (want.clone(), want.clone()),
+                        "{q:?}"
+                    );
                 }
                 // and each pair in the order the score and the name shown say
-                let key = |n: &str| (fuzzy(q, crate::i18n::tr(n)).or_else(|| fuzzy(q, n)).unwrap(), crate::i18n::tr(n).to_lowercase(), crate::i18n::tr(n).to_string());
-                assert!(want.windows(2).all(|w| key(w[0]) <= key(w[1])), "{q:?}: {want:?}");
+                let key = |n: &str| {
+                    (
+                        fuzzy(q, crate::i18n::tr(n))
+                            .or_else(|| fuzzy(q, n))
+                            .unwrap(),
+                        crate::i18n::tr(n).to_lowercase(),
+                        crate::i18n::tr(n).to_string(),
+                    )
+                };
+                assert!(
+                    want.windows(2).all(|w| key(w[0]) <= key(w[1])),
+                    "{q:?}: {want:?}"
+                );
             }
         }
         crate::i18n::set_lang(0);
@@ -443,12 +830,23 @@ mod tests {
     /// A file moves into any folder but its own, a folder not into itself or what it holds.
     #[test]
     fn move_targets_leave_out_where_it_is() {
-        let (d, v) = vault("move", &[("A/Note.md", "n"), ("A/Deep/x.md", "x"), ("B/y.md", "y")]);
-        let names = |from: &str, q: &str| move_targets(&v, std::path::Path::new(from), q).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let (d, v) = vault(
+            "move",
+            &[("A/Note.md", "n"), ("A/Deep/x.md", "x"), ("B/y.md", "y")],
+        );
+        let names = |from: &str, q: &str| {
+            move_targets(&v, std::path::Path::new(from), q)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names("A/Note.md", ""), ["/", "A/Deep", "B"]);
         assert_eq!(names("A", ""), ["B"]);
         assert_eq!(names("B/y.md", "deep"), ["A/Deep"]);
-        assert_eq!(move_targets(&v, std::path::Path::new("Top.md"), "")[0].1, PathBuf::from("A"));
+        assert_eq!(
+            move_targets(&v, std::path::Path::new("Top.md"), "")[0].1,
+            PathBuf::from("A")
+        );
         let _ = fs::remove_dir_all(d);
     }
 }

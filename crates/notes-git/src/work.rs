@@ -32,52 +32,112 @@ impl Eq for Cancel {}
 pub(crate) enum Job {
     /// read what the repository of the vault in `folder` is and how it stands, for the
     /// visit `visit` of it (`crate::Git::visit`); `serial`: the how-manieth reading asked for
-    Status { folder: PathBuf, visit: u64, serial: u64 },
+    Status {
+        folder: PathBuf,
+        visit: u64,
+        serial: u64,
+    },
     /// read the history of the file at `rel` of the vault in `folder`, its first page, as
     /// the history number `serial` (`crate::Git::serial`); a history that is being read is
     /// given up for it
-    Log { folder: PathBuf, rel: PathBuf, serial: u64 },
+    Log {
+        folder: PathBuf,
+        rel: PathBuf,
+        serial: u64,
+    },
     /// read the next page of the history number `serial`, which waits at the end of a page
     LogMore { serial: u64 },
     /// no history is wanted any more: the one that is being read is given up
     LogEnd,
     /// read what changed in the file at `rel` of the vault in `folder` (`crate::repo::diff`),
     /// as the request number `serial` (`crate::Git::asked`)
-    Diff { folder: PathBuf, serial: u64, rel: PathBuf, rev: Option<String> },
+    Diff {
+        folder: PathBuf,
+        serial: u64,
+        rel: PathBuf,
+        rev: Option<String>,
+    },
     /// say what changed in the vault in `folder` as the agent is told it, for a commit
     /// message it suggests (`crate::suggest::describe`); the request number `serial`
     /// — `files`: its changes as the status just listed them, `prefix`: where the vault is
     /// in its repository
-    Describe { folder: PathBuf, visit: u64, serial: u64, prefix: PathBuf, files: Vec<notes_core::git::FileChange> },
+    Describe {
+        folder: PathBuf,
+        visit: u64,
+        serial: u64,
+        prefix: PathBuf,
+        files: Vec<notes_core::git::FileChange>,
+    },
     /// read `query` of the repository of the vault in `folder` for a tool of the agent
     /// (`crate::query::answer`), under the ticket `ticket`; no more than about `most` bytes
     /// — `cancel`: it is wanted no more (looked at where a long search pauses)
-    Query { folder: PathBuf, ticket: u64, query: notes_core::git::Query, most: usize, cancel: Cancel },
+    Query {
+        folder: PathBuf,
+        ticket: u64,
+        query: notes_core::git::Query,
+        most: usize,
+        cancel: Cancel,
+    },
     /// tell apart where `doing` (a fetch, a pull, a push) would go from the vault in
     /// `folder` (`crate::net::plan`), under the ticket `ticket`: nothing is asked of the remote
-    Plan { folder: PathBuf, ticket: u64, doing: Doing },
+    Plan {
+        folder: PathBuf,
+        ticket: u64,
+        doing: Doing,
+    },
     /// commit all of the vault in `folder` with `message`, as made at the second `now`
     /// (`crate::repo::commit`)
     /// — `expect`: only where the repository stands so still (`crate::repo::stands`)
-    Commit { folder: PathBuf, visit: u64, message: String, now: i64, expect: Option<notes_core::git::Expecting> },
+    Commit {
+        folder: PathBuf,
+        visit: u64,
+        message: String,
+        now: i64,
+        expect: Option<notes_core::git::Expecting>,
+    },
     /// merge the upstream of the branch checked out into it, as done at the second `now`
     /// (`crate::repo::merge`)
     /// (`pull`: as the second half of a pull, of which it is told as the end, held to what
     /// the pull looked at before it fetched)
     /// — `expect`: only where the repository stands so still (a merge that waited for who
     /// makes its commit)
-    Merge { folder: PathBuf, visit: u64, now: i64, pull: Option<crate::repo::Pulled>, expect: Option<notes_core::git::Expecting> },
+    Merge {
+        folder: PathBuf,
+        visit: u64,
+        now: i64,
+        pull: Option<crate::repo::Pulled>,
+        expect: Option<notes_core::git::Expecting>,
+    },
     /// the file at `rel`, which is in conflict, is settled as it is on disk
     /// (`crate::repo::resolve`)
-    Resolve { folder: PathBuf, visit: u64, rel: PathBuf, anyway: bool, expect: Option<notes_core::git::Expecting> },
+    Resolve {
+        folder: PathBuf,
+        visit: u64,
+        rel: PathBuf,
+        anyway: bool,
+        expect: Option<notes_core::git::Expecting>,
+    },
     /// the merge that is going on is given up (`crate::repo::abort`)
-    Abort { folder: PathBuf, visit: u64, expect: Option<notes_core::git::Expecting> },
+    Abort {
+        folder: PathBuf,
+        visit: u64,
+        expect: Option<notes_core::git::Expecting>,
+    },
     /// git is told who makes the commits of the repository (`crate::repo::identify`)
-    Identify { folder: PathBuf, visit: u64, name: String, email: String },
+    Identify {
+        folder: PathBuf,
+        visit: u64,
+        name: String,
+        email: String,
+    },
     /// the vault's folder is made a repository (`crate::repo::init`)
     Init { folder: PathBuf, visit: u64 },
     /// the remote `origin` is at `url` (`crate::repo::set_remote`)
-    Remote { folder: PathBuf, visit: u64, url: String },
+    Remote {
+        folder: PathBuf,
+        visit: u64,
+        url: String,
+    },
     /// a job that goes wrong as none should: the worker's thread ends with it
     #[cfg(test)]
     Panic,
@@ -89,7 +149,13 @@ impl Job {
     fn replaces(&self, older: &Job) -> bool {
         matches!(
             (self, older),
-            (Job::Status { .. }, Job::Status { .. }) | (Job::Describe { .. }, Job::Describe { .. }) | (Job::LogMore { .. }, Job::LogMore { .. }) | (Job::Log { .. } | Job::LogEnd, Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd)
+            (Job::Status { .. }, Job::Status { .. })
+                | (Job::Describe { .. }, Job::Describe { .. })
+                | (Job::LogMore { .. }, Job::LogMore { .. })
+                | (
+                    Job::Log { .. } | Job::LogEnd,
+                    Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd
+                )
         ) || matches!((self, older), (Job::Diff { rel, rev, .. }, Job::Diff { rel: of, rev: at, .. }) if rel == of && rev == at)
     }
 
@@ -97,37 +163,174 @@ impl Job {
     /// the walk through one (`Inbox::walk`).
     fn run(self) -> Option<Done> {
         match self {
-            Job::Status { folder, visit, serial } => Some(Done::Status { visit, serial, read: crate::repo::state(&folder) }),
+            Job::Status {
+                folder,
+                visit,
+                serial,
+            } => Some(Done::Status {
+                visit,
+                serial,
+                read: crate::repo::state(&folder),
+            }),
             Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd => None,
-            Job::Diff { folder, serial, rel, rev } => Some(Done::Diff { serial, read: crate::repo::diff(&folder, &rel, rev.as_deref()) }),
-            Job::Describe { folder, visit, serial, prefix, files } => Some(Done::Described { visit, serial, read: crate::suggest::describe(&folder, &prefix, &files) }),
-            Job::Query { folder, ticket, query, most, cancel } => Some(Done::Queried { ticket, text: crate::query::answer(&folder, &query, most, &cancel.0) }),
-            Job::Plan { folder, ticket, doing } => Some(Done::Planned { ticket, doing, plan: crate::net::plan(&folder, doing) }),
-            Job::Commit { folder, visit, message, now, expect } => {
+            Job::Diff {
+                folder,
+                serial,
+                rel,
+                rev,
+            } => Some(Done::Diff {
+                serial,
+                read: crate::repo::diff(&folder, &rel, rev.as_deref()),
+            }),
+            Job::Describe {
+                folder,
+                visit,
+                serial,
+                prefix,
+                files,
+            } => Some(Done::Described {
+                visit,
+                serial,
+                read: crate::suggest::describe(&folder, &prefix, &files),
+            }),
+            Job::Query {
+                folder,
+                ticket,
+                query,
+                most,
+                cancel,
+            } => Some(Done::Queried {
+                ticket,
+                text: crate::query::answer(&folder, &query, most, &cancel.0),
+            }),
+            Job::Plan {
+                folder,
+                ticket,
+                doing,
+            } => Some(Done::Planned {
+                ticket,
+                doing,
+                plan: crate::net::plan(&folder, doing),
+            }),
+            Job::Commit {
+                folder,
+                visit,
+                message,
+                now,
+                expect,
+            } => {
                 // (where the repository stands as this is begun: what it is held to where
                 // it is made later, once who makes it is known)
                 let stood = crate::repo::standing(&folder).ok();
-                let made = crate::repo::expected(&folder, expect.as_ref(), None).and_then(|()| crate::repo::commit(&folder, &message, now)).map(|crate::repo::Made { id, short, note }| Outcome::Committed { id, short, note });
+                let made = crate::repo::expected(&folder, expect.as_ref(), None)
+                    .and_then(|()| crate::repo::commit(&folder, &message, now))
+                    .map(|crate::repo::Made { id, short, note }| Outcome::Committed {
+                        id,
+                        short,
+                        note,
+                    });
                 // (who git knows of, where it does not know enough: asked for with that filled in)
-                let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
-                Some(Done::Changed { visit, doing: Doing::Commit, stood: stood.filter(|_| made == Err(Problem::NoIdentity)).map(|stood| (stood, None)), made, who })
+                let who = if made == Err(Problem::NoIdentity) {
+                    crate::repo::who(&folder)
+                } else {
+                    Default::default()
+                };
+                Some(Done::Changed {
+                    visit,
+                    doing: Doing::Commit,
+                    stood: stood
+                        .filter(|_| made == Err(Problem::NoIdentity))
+                        .map(|stood| (stood, None)),
+                    made,
+                    who,
+                })
             }
-            Job::Merge { folder, visit, now, pull, expect } => {
+            Job::Merge {
+                folder,
+                visit,
+                now,
+                pull,
+                expect,
+            } => {
                 let stood = crate::repo::standing(&folder).ok();
                 // (a merge that is no pull's is held to what the repository knows of the
                 // upstream now, as a pull is to what it fetched)
                 let pull = pull.or_else(|| crate::repo::merging(&folder));
-                let made = crate::repo::expected(&folder, expect.as_ref(), None).and_then(|()| crate::repo::merge(&folder, now, pull.as_ref()));
-                let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
-                let doing = if pull.as_ref().is_some_and(|pull| !pull.plain) { Doing::Pull } else { Doing::Merge };
-                Some(Done::Changed { visit, doing, stood: stood.filter(|_| made == Err(Problem::NoIdentity)).map(|stood| (stood, pull)), made, who })
+                let made = crate::repo::expected(&folder, expect.as_ref(), None)
+                    .and_then(|()| crate::repo::merge(&folder, now, pull.as_ref()));
+                let who = if made == Err(Problem::NoIdentity) {
+                    crate::repo::who(&folder)
+                } else {
+                    Default::default()
+                };
+                let doing = if pull.as_ref().is_some_and(|pull| !pull.plain) {
+                    Doing::Pull
+                } else {
+                    Doing::Merge
+                };
+                Some(Done::Changed {
+                    visit,
+                    doing,
+                    stood: stood
+                        .filter(|_| made == Err(Problem::NoIdentity))
+                        .map(|stood| (stood, pull)),
+                    made,
+                    who,
+                })
             }
-            Job::Resolve { folder, visit, rel, anyway, expect } => Some(Done::Changed { visit, doing: Doing::Resolve, made: crate::repo::expected(&folder, expect.as_ref(), Some(&rel)).and_then(|()| crate::repo::resolve(&folder, &rel, anyway)), who: Default::default(), stood: None }),
-            Job::Abort { folder, visit, expect } => Some(Done::Changed { visit, doing: Doing::Abort, made: crate::repo::expected(&folder, expect.as_ref(), None).and_then(|()| crate::repo::abort(&folder)), who: Default::default(), stood: None }),
+            Job::Resolve {
+                folder,
+                visit,
+                rel,
+                anyway,
+                expect,
+            } => Some(Done::Changed {
+                visit,
+                doing: Doing::Resolve,
+                made: crate::repo::expected(&folder, expect.as_ref(), Some(&rel))
+                    .and_then(|()| crate::repo::resolve(&folder, &rel, anyway)),
+                who: Default::default(),
+                stood: None,
+            }),
+            Job::Abort {
+                folder,
+                visit,
+                expect,
+            } => Some(Done::Changed {
+                visit,
+                doing: Doing::Abort,
+                made: crate::repo::expected(&folder, expect.as_ref(), None)
+                    .and_then(|()| crate::repo::abort(&folder)),
+                who: Default::default(),
+                stood: None,
+            }),
             // (`who`: what was given, which is asked for again where it was not taken)
-            Job::Identify { folder, visit, name, email } => Some(Done::Changed { visit, doing: Doing::Identity, made: crate::repo::identify(&folder, &name, &email).map(|()| Outcome::Identified), who: (name, email), stood: None }),
-            Job::Init { folder, visit } => Some(Done::Changed { visit, doing: Doing::Init, made: crate::repo::init(&folder).map(|()| Outcome::Initialised), who: Default::default(), stood: None }),
-            Job::Remote { folder, visit, url } => Some(Done::Changed { visit, doing: Doing::Remote, made: crate::repo::set_remote(&folder, &url).map(|()| Outcome::RemoteSet), who: Default::default(), stood: None }),
+            Job::Identify {
+                folder,
+                visit,
+                name,
+                email,
+            } => Some(Done::Changed {
+                visit,
+                doing: Doing::Identity,
+                made: crate::repo::identify(&folder, &name, &email).map(|()| Outcome::Identified),
+                who: (name, email),
+                stood: None,
+            }),
+            Job::Init { folder, visit } => Some(Done::Changed {
+                visit,
+                doing: Doing::Init,
+                made: crate::repo::init(&folder).map(|()| Outcome::Initialised),
+                who: Default::default(),
+                stood: None,
+            }),
+            Job::Remote { folder, visit, url } => Some(Done::Changed {
+                visit,
+                doing: Doing::Remote,
+                made: crate::repo::set_remote(&folder, &url).map(|()| Outcome::RemoteSet),
+                who: Default::default(),
+                stood: None,
+            }),
             #[cfg(test)]
             Job::Panic => panic!("a job of a test's that ends the worker"),
         }
@@ -140,32 +343,72 @@ pub(crate) enum Done {
     /// the reading `serial` (`Job::Status`)
     Status { visit: u64, serial: u64, read: Read },
     /// a page of the history number `serial`; `first`: its first, the others follow it
-    Log { serial: u64, first: bool, page: Page },
+    Log {
+        serial: u64,
+        first: bool,
+        page: Page,
+    },
     /// what came of something that changes the repository, done at the visit `visit` of the
     /// vault; `who`: the name and address git knows, where a commit lacks them
     /// — `stood`: where the repository stood when a commit or a merge was begun that now
     /// waits for who makes it: what it is held to when it is made (`crate::Waits`), and
     /// for a merge what it merges (`repo::Pulled`)
-    Changed { visit: u64, doing: Doing, made: Result<Outcome, Problem>, who: (String, String), stood: Option<(notes_core::git::Standing, Option<crate::repo::Pulled>)> },
+    Changed {
+        visit: u64,
+        doing: Doing,
+        made: Result<Outcome, Problem>,
+        who: (String, String),
+        stood: Option<(notes_core::git::Standing, Option<crate::repo::Pulled>)>,
+    },
     /// a pull has fetched, for the visit `visit`: its merge is next, held to `pulled`
-    Fetched { visit: u64, pulled: crate::repo::Pulled },
+    Fetched {
+        visit: u64,
+        pulled: crate::repo::Pulled,
+    },
     /// what signs in at `host` was put into the password store, or taken out of it
     /// (`doing`): where it is kept now, or why it could not be (`Worker::keep`); `kept`:
     /// what was to be kept, as it is kept (for the settings, where they stand in for a store)
-    Kept { visit: u64, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret, placed: Result<notes_core::secrets::Place, String> },
+    Kept {
+        visit: u64,
+        doing: Doing,
+        host: String,
+        vault: Option<PathBuf>,
+        kept: notes_core::secrets::Secret,
+        placed: Result<notes_core::secrets::Place, String>,
+    },
     /// where what was asked of a remote went, as its thread told it apart (`Worker::remote`)
-    Went { visit: u64, went: Option<crate::net::Destination> },
+    Went {
+        visit: u64,
+        went: Option<crate::net::Destination>,
+    },
     /// the changes of the vault as the agent is told them, for the request number `serial`
     /// (`Job::Describe`)
-    Described { visit: u64, serial: u64, read: Result<String, Problem> },
+    Described {
+        visit: u64,
+        serial: u64,
+        read: Result<String, Problem>,
+    },
     /// what was read for a tool of the agent, under the ticket `ticket` (`Job::Query`)
-    Queried { ticket: u64, text: Result<String, String> },
+    Queried {
+        ticket: u64,
+        text: Result<String, String>,
+    },
     /// where `doing` would go, and what the user is told of it (`Job::Plan`)
-    Planned { ticket: u64, doing: Doing, plan: Result<(crate::net::Expect, String), Problem> },
+    Planned {
+        ticket: u64,
+        doing: Doing,
+        plan: Result<(crate::net::Expect, String), Problem>,
+    },
     /// how far what is fetched or sent is, for the visit `visit` (`Worker::remote`)
-    Progress { visit: u64, progress: notes_core::git::Progress },
+    Progress {
+        visit: u64,
+        progress: notes_core::git::Progress,
+    },
     /// what changed in a file, read for the request number `serial` (`Job::Diff`)
-    Diff { serial: u64, read: Result<notes_core::git::FileDiff, notes_core::git::Problem> },
+    Diff {
+        serial: u64,
+        read: Result<notes_core::git::FileDiff, notes_core::git::Problem>,
+    },
 }
 
 /// `job` waits with `waiting` from now on, in place of those it makes needless.
@@ -192,8 +435,15 @@ impl Worker {
     pub(crate) fn start(wake: fn()) -> std::io::Result<Worker> {
         let (jobs, asked) = channel();
         let (tx, done) = channel();
-        std::thread::Builder::new().name("notes-git".into()).spawn(move || run(&asked, tx, wake))?;
-        Ok(Worker { jobs, done, remote: channel(), wake })
+        std::thread::Builder::new()
+            .name("notes-git".into())
+            .spawn(move || run(&asked, tx, wake))?;
+        Ok(Worker {
+            jobs,
+            done,
+            remote: channel(),
+            wake,
+        })
     }
 
     /// Fetch, push or pull (`doing`) in the repository of the vault in `folder`, for the
@@ -203,54 +453,109 @@ impl Worker {
     /// look between threads, and two may read and write the objects of one repository).
     /// What it comes to is told like the end of every job; how far it is, now and then.
     /// `cancel`: the user gave it up.
-    pub(crate) fn remote(&self, doing: Doing, folder: PathBuf, visit: u64, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, signs: crate::net::Signs) -> std::io::Result<()> {
+    pub(crate) fn remote(
+        &self,
+        doing: Doing,
+        folder: PathBuf,
+        visit: u64,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        signs: crate::net::Signs,
+    ) -> std::io::Result<()> {
         let (tx, wake) = (self.remote.0.clone(), self.wake);
-        std::thread::Builder::new().name("notes-git-remote".into()).spawn(move || {
-            let mut end = End { tx: tx.clone(), wake, visit, doing, told: false };
-            let mut report = |progress| {
-                if tx.send(Done::Progress { visit, progress }).is_ok() {
-                    wake();
-                }
-            };
-            let wire = crate::net::Wire::new(&folder, &cancel, &std::time::Instant::now, &mut report).signing(signs);
-            let made = match doing {
-                Doing::Push => crate::net::push(&folder, &wire).map(Err),
-                Doing::Pull => crate::net::pull(&folder, &wire),
-                _ => crate::net::fetch(&folder, &wire).map(Err),
-            };
-            // (what the settings are to know of sign-ins, before the end is told)
-            let _ = end.tx.send(Done::Went { visit, went: wire.went() });
-            end.tell(match made {
-                Ok(Ok(pulled)) => Done::Fetched { visit, pulled },
-                Ok(Err(ended)) => Done::Changed { visit, doing, made: Ok(ended), who: Default::default(), stood: None },
-                Err(problem) => Done::Changed { visit, doing, made: Err(problem), who: Default::default(), stood: None },
-            });
-        })?;
+        std::thread::Builder::new()
+            .name("notes-git-remote".into())
+            .spawn(move || {
+                let mut end = End {
+                    tx: tx.clone(),
+                    wake,
+                    visit,
+                    doing,
+                    told: false,
+                };
+                let mut report = |progress| {
+                    if tx.send(Done::Progress { visit, progress }).is_ok() {
+                        wake();
+                    }
+                };
+                let wire =
+                    crate::net::Wire::new(&folder, &cancel, &std::time::Instant::now, &mut report)
+                        .signing(signs);
+                let made = match doing {
+                    Doing::Push => crate::net::push(&folder, &wire).map(Err),
+                    Doing::Pull => crate::net::pull(&folder, &wire),
+                    _ => crate::net::fetch(&folder, &wire).map(Err),
+                };
+                // (what the settings are to know of sign-ins, before the end is told)
+                let _ = end.tx.send(Done::Went {
+                    visit,
+                    went: wire.went(),
+                });
+                end.tell(match made {
+                    Ok(Ok(pulled)) => Done::Fetched { visit, pulled },
+                    Ok(Err(ended)) => Done::Changed {
+                        visit,
+                        doing,
+                        made: Ok(ended),
+                        who: Default::default(),
+                        stood: None,
+                    },
+                    Err(problem) => Done::Changed {
+                        visit,
+                        doing,
+                        made: Err(problem),
+                        who: Default::default(),
+                        stood: None,
+                    },
+                });
+            })?;
         Ok(())
     }
 
     /// Clone the repository at `url` into the folder `dir` (`crate::net::clone`), for the
     /// visit `visit` — on a thread of its own, as `remote`: told how far it is, and given
     /// up, the same way.
-    pub(crate) fn clone_into(&self, url: String, dir: PathBuf, visit: u64, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, signs: crate::net::Signs) -> std::io::Result<std::sync::mpsc::Receiver<()>> {
+    pub(crate) fn clone_into(
+        &self,
+        url: String,
+        dir: PathBuf,
+        visit: u64,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        signs: crate::net::Signs,
+    ) -> std::io::Result<std::sync::mpsc::Receiver<()>> {
         let (tx, wake) = (self.remote.0.clone(), self.wake);
         // (let go of when the thread ends: whoever waits for the clone to be over sees that)
         let (over, ended) = std::sync::mpsc::channel::<()>();
-        std::thread::Builder::new().name("notes-git-remote".into()).spawn(move || {
-            let _over = over;
-            // (let go of before `over`, as all else the thread holds: whoever sees it over
-            // sees nothing of it held any more — the closure's own would be let go after)
-            let cancel = cancel;
-            let mut end = End { tx: tx.clone(), wake, visit, doing: Doing::Clone, told: false };
-            let mut report = |progress| {
-                if tx.send(Done::Progress { visit, progress }).is_ok() {
-                    wake();
-                }
-            };
-            let wire = crate::net::Wire::new(&dir, &cancel, &std::time::Instant::now, &mut report).signing(signs);
-            let made = crate::net::clone(&url, &dir, &wire);
-            end.tell(Done::Changed { visit, doing: Doing::Clone, made, who: Default::default(), stood: None });
-        })?;
+        std::thread::Builder::new()
+            .name("notes-git-remote".into())
+            .spawn(move || {
+                let _over = over;
+                // (let go of before `over`, as all else the thread holds: whoever sees it over
+                // sees nothing of it held any more — the closure's own would be let go after)
+                let cancel = cancel;
+                let mut end = End {
+                    tx: tx.clone(),
+                    wake,
+                    visit,
+                    doing: Doing::Clone,
+                    told: false,
+                };
+                let mut report = |progress| {
+                    if tx.send(Done::Progress { visit, progress }).is_ok() {
+                        wake();
+                    }
+                };
+                let wire =
+                    crate::net::Wire::new(&dir, &cancel, &std::time::Instant::now, &mut report)
+                        .signing(signs);
+                let made = crate::net::clone(&url, &dir, &wire);
+                end.tell(Done::Changed {
+                    visit,
+                    doing: Doing::Clone,
+                    made,
+                    who: Default::default(),
+                    stood: None,
+                });
+            })?;
         Ok(ended)
     }
 
@@ -258,19 +563,48 @@ impl Worker {
     /// is `kept` from now on in `store`, under its account (an
     /// empty one: nothing is, any more) — on a thread of its own, which ends with it: a
     /// password store may ask the user first, and takes as long as they take.
-    pub(crate) fn keep(&self, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret, visit: u64, store: Box<dyn notes_core::secrets::Store + Send>) -> std::io::Result<()> {
+    pub(crate) fn keep(
+        &self,
+        doing: Doing,
+        host: String,
+        vault: Option<PathBuf>,
+        kept: notes_core::secrets::Secret,
+        visit: u64,
+        store: Box<dyn notes_core::secrets::Store + Send>,
+    ) -> std::io::Result<()> {
         let (tx, wake) = (self.remote.0.clone(), self.wake);
         let account = crate::repo::account_for(&host, vault.as_deref());
-        std::thread::Builder::new().name("notes-git-secret".into()).spawn(move || {
-            let mut end = End { tx, wake, visit, doing, told: false };
-            let placed = match doing {
-                // (taken out of the store by the store alone: where it cannot be asked, it
-                // may keep the sign-in still, and that is not told as forgotten)
-                Doing::SignOut => notes_core::secrets::forget(&*store, &account).map(|()| notes_core::secrets::Place::System),
-                _ => notes_core::secrets::save(&*store, &account, kept.expose(), notes_core::secrets::FALLBACK),
-            };
-            end.tell(Done::Kept { visit, doing, host, vault, kept, placed: placed.map_err(|notes_core::secrets::Unavailable(why)| why) });
-        })?;
+        std::thread::Builder::new()
+            .name("notes-git-secret".into())
+            .spawn(move || {
+                let mut end = End {
+                    tx,
+                    wake,
+                    visit,
+                    doing,
+                    told: false,
+                };
+                let placed = match doing {
+                    // (taken out of the store by the store alone: where it cannot be asked, it
+                    // may keep the sign-in still, and that is not told as forgotten)
+                    Doing::SignOut => notes_core::secrets::forget(&*store, &account)
+                        .map(|()| notes_core::secrets::Place::System),
+                    _ => notes_core::secrets::save(
+                        &*store,
+                        &account,
+                        kept.expose(),
+                        notes_core::secrets::FALLBACK,
+                    ),
+                };
+                end.tell(Done::Kept {
+                    visit,
+                    doing,
+                    host,
+                    vault,
+                    kept,
+                    placed: placed.map_err(|notes_core::secrets::Unavailable(why)| why),
+                });
+            })?;
         Ok(())
     }
 
@@ -311,7 +645,15 @@ impl End {
 impl Drop for End {
     fn drop(&mut self) {
         if !self.told {
-            self.tell(Done::Changed { visit: self.visit, doing: self.doing, made: Err(Problem::Other(notes_core::i18n::tr("Git stopped working unexpectedly.").to_string())), who: Default::default(), stood: None });
+            self.tell(Done::Changed {
+                visit: self.visit,
+                doing: self.doing,
+                made: Err(Problem::Other(
+                    notes_core::i18n::tr("Git stopped working unexpectedly.").to_string(),
+                )),
+                who: Default::default(),
+                stood: None,
+            });
         }
     }
 }
@@ -396,7 +738,12 @@ impl Inbox<'_> {
             Step::Left(_) => false,
             Step::Page(page) => {
                 let more = page.more;
-                self.tell(Done::Log { serial, first: std::mem::take(&mut first), page }) && more && self.between(serial, true)
+                self.tell(Done::Log {
+                    serial,
+                    first: std::mem::take(&mut first),
+                    page,
+                }) && more
+                    && self.between(serial, true)
             }
         });
     }
@@ -445,13 +792,22 @@ impl Inbox<'_> {
 }
 
 fn run(asked: &Receiver<Job>, tx: Sender<Done>, wake: fn()) {
-    let mut inbox = Inbox { asked, waiting: VecDeque::new(), teller: Teller { tx: Some(tx), wake }, gone: false };
+    let mut inbox = Inbox {
+        asked,
+        waiting: VecDeque::new(),
+        teller: Teller { tx: Some(tx), wake },
+        gone: false,
+    };
     while let Some(job) = inbox.next() {
         if inbox.gone {
             return;
         }
         match job {
-            Job::Log { folder, rel, serial } => inbox.walk(&folder, &rel, serial),
+            Job::Log {
+                folder,
+                rel,
+                serial,
+            } => inbox.walk(&folder, &rel, serial),
             job => {
                 // (a page asked for, or the end, of a history that is read no more: nothing)
                 if let Some(done) = job.run() {
@@ -474,15 +830,33 @@ mod tests {
     #[test]
     fn a_transfer_that_ends_without_a_word_is_told() {
         let (tx, done) = channel();
-        drop(End { tx, wake: || {}, visit: 7, doing: Doing::Fetch, told: false });
-        assert!(matches!(done.try_recv(), Ok(Done::Changed { visit: 7, doing: Doing::Fetch, made: Err(Problem::Other(_)), .. })));
+        drop(End {
+            tx,
+            wake: || {},
+            visit: 7,
+            doing: Doing::Fetch,
+            told: false,
+        });
+        assert!(matches!(
+            done.try_recv(),
+            Ok(Done::Changed {
+                visit: 7,
+                doing: Doing::Fetch,
+                made: Err(Problem::Other(_)),
+                ..
+            })
+        ));
         assert!(done.try_recv().is_err());
     }
 
     /// A newer request for the status takes the place of one that still waits.
     #[test]
     fn a_newer_status_request_replaces_one_that_waits() {
-        let status = |folder: &str| Job::Status { folder: folder.into(), visit: 1, serial: 1 };
+        let status = |folder: &str| Job::Status {
+            folder: folder.into(),
+            visit: 1,
+            serial: 1,
+        };
         let mut waiting = VecDeque::new();
         queue(&mut waiting, status("a"));
         queue(&mut waiting, status("b"));
@@ -493,10 +867,24 @@ mod tests {
     /// it, and leaves a reading of the status where it is.
     #[test]
     fn a_newer_history_replaces_one_that_waits() {
-        let log = |rel: &str, serial| Job::Log { folder: "v".into(), rel: rel.into(), serial };
-        let status = || Job::Status { folder: "v".into(), visit: 1, serial: 1 };
+        let log = |rel: &str, serial| Job::Log {
+            folder: "v".into(),
+            rel: rel.into(),
+            serial,
+        };
+        let status = || Job::Status {
+            folder: "v".into(),
+            visit: 1,
+            serial: 1,
+        };
         let mut waiting = VecDeque::new();
-        for job in [log("a.md", 1), status(), Job::LogMore { serial: 1 }, Job::LogMore { serial: 1 }, log("b.md", 2)] {
+        for job in [
+            log("a.md", 1),
+            status(),
+            Job::LogMore { serial: 1 },
+            Job::LogMore { serial: 1 },
+            log("b.md", 2),
+        ] {
             queue(&mut waiting, job);
         }
         assert_eq!(waiting, [status(), log("b.md", 2)]);
@@ -508,18 +896,36 @@ mod tests {
     /// same file and commit, and of no other.
     #[test]
     fn a_newer_comparison_replaces_the_one_of_the_same_tab() {
-        let diff = |rel: &str, rev: Option<&str>| Job::Diff { folder: "v".into(), serial: 1, rel: rel.into(), rev: rev.map(str::to_string) };
+        let diff = |rel: &str, rev: Option<&str>| Job::Diff {
+            folder: "v".into(),
+            serial: 1,
+            rel: rel.into(),
+            rev: rev.map(str::to_string),
+        };
         let mut waiting = VecDeque::new();
-        for job in [diff("a.md", None), diff("a.md", Some("c1")), diff("b.md", None), diff("a.md", None)] {
+        for job in [
+            diff("a.md", None),
+            diff("a.md", Some("c1")),
+            diff("b.md", None),
+            diff("a.md", None),
+        ] {
             queue(&mut waiting, job);
         }
-        assert_eq!(waiting, [diff("a.md", Some("c1")), diff("b.md", None), diff("a.md", None)]);
+        assert_eq!(
+            waiting,
+            [
+                diff("a.md", Some("c1")),
+                diff("b.md", None),
+                diff("a.md", None)
+            ]
+        );
     }
 
     /// A repository in which `Note.md` is of the first commit alone, with `after` commits
     /// of another file after it.
     fn sparse(name: &str, after: usize) -> PathBuf {
-        let dir = notes_core::test_hooks::temp_dir().join(format!("nv-git-work-{name}-{}", std::process::id()));
+        let dir = notes_core::test_hooks::temp_dir()
+            .join(format!("nv-git-work-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let repo = crate::test_hooks::init_in(&dir);
@@ -539,12 +945,30 @@ mod tests {
         let (jobs, asked) = channel();
         let (tx, done) = channel();
         // (both asked before the worker begins: it finds the status waiting at its first look)
-        jobs.send(Job::Log { folder: dir.clone(), rel: "Note.md".into(), serial: 1 }).unwrap();
-        jobs.send(Job::Status { folder: dir.clone(), visit: 1, serial: 1 }).unwrap();
+        jobs.send(Job::Log {
+            folder: dir.clone(),
+            rel: "Note.md".into(),
+            serial: 1,
+        })
+        .unwrap();
+        jobs.send(Job::Status {
+            folder: dir.clone(),
+            visit: 1,
+            serial: 1,
+        })
+        .unwrap();
         let worker = std::thread::spawn(move || run(&asked, tx, || {}));
-        assert!(matches!(done.recv().unwrap(), Done::Status { .. }), "the status first");
-        let Done::Log { page, .. } = done.recv().unwrap() else { panic!("then the history") };
-        assert_eq!((page.commits.len(), page.more, page.looked), (1, false, 1001));
+        assert!(
+            matches!(done.recv().unwrap(), Done::Status { .. }),
+            "the status first"
+        );
+        let Done::Log { page, .. } = done.recv().unwrap() else {
+            panic!("then the history")
+        };
+        assert_eq!(
+            (page.commits.len(), page.more, page.looked),
+            (1, false, 1001)
+        );
         drop(jobs);
         worker.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
@@ -554,7 +978,8 @@ mod tests {
     #[test]
     fn a_page_is_read_without_the_history_behind_it() {
         use notes_core::git::LOG_PAGE;
-        let dir = notes_core::test_hooks::temp_dir().join(format!("nv-git-work-lazy-{}", std::process::id()));
+        let dir = notes_core::test_hooks::temp_dir()
+            .join(format!("nv-git-work-lazy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let repo = crate::test_hooks::init_in(&dir);
@@ -564,13 +989,42 @@ mod tests {
         }
         let (jobs, asked) = channel();
         let (tx, done) = channel();
-        jobs.send(Job::Log { folder: dir.clone(), rel: "Note.md".into(), serial: 1 }).unwrap();
+        jobs.send(Job::Log {
+            folder: dir.clone(),
+            rel: "Note.md".into(),
+            serial: 1,
+        })
+        .unwrap();
         let worker = std::thread::spawn(move || run(&asked, tx, || {}));
-        let Done::Log { page, first: true, .. } = done.recv().unwrap() else { panic!("the first page") };
-        assert_eq!((page.commits.len(), page.more, page.looked), (LOG_PAGE, true, LOG_PAGE));
+        let Done::Log {
+            page, first: true, ..
+        } = done.recv().unwrap()
+        else {
+            panic!("the first page")
+        };
+        assert_eq!(
+            (page.commits.len(), page.more, page.looked),
+            (LOG_PAGE, true, LOG_PAGE)
+        );
         jobs.send(Job::LogMore { serial: 1 }).unwrap();
-        let Done::Log { page, first: false, .. } = done.recv().unwrap() else { panic!("the second page") };
-        assert_eq!((page.commits.len(), page.looked, page.commits[0].summary.as_str()), (LOG_PAGE, 2 * LOG_PAGE, format!("commit {}", LOG_PAGE * 3 - 1).as_str()));
+        let Done::Log {
+            page, first: false, ..
+        } = done.recv().unwrap()
+        else {
+            panic!("the second page")
+        };
+        assert_eq!(
+            (
+                page.commits.len(),
+                page.looked,
+                page.commits[0].summary.as_str()
+            ),
+            (
+                LOG_PAGE,
+                2 * LOG_PAGE,
+                format!("commit {}", LOG_PAGE * 3 - 1).as_str()
+            )
+        );
         drop(jobs);
         worker.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
@@ -583,7 +1037,12 @@ mod tests {
         let dir = sparse("let-go", 1000);
         let (jobs, asked) = channel();
         let (tx, done) = channel();
-        jobs.send(Job::Log { folder: dir.clone(), rel: "Note.md".into(), serial: 1 }).unwrap();
+        jobs.send(Job::Log {
+            folder: dir.clone(),
+            rel: "Note.md".into(),
+            serial: 1,
+        })
+        .unwrap();
         drop(jobs);
         run(&asked, tx, || {});
         assert_eq!(done.try_iter().count(), 0);

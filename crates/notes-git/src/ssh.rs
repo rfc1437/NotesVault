@@ -25,8 +25,16 @@ pub(crate) struct Place {
 impl Place {
     /// What `ssh` is told to reach it, as one would type it (`-p 2222 git@example.org`).
     fn typed(&self) -> String {
-        let port = self.port.as_ref().map(|port| format!("-p {port} ")).unwrap_or_default();
-        let user = self.user.as_ref().map(|user| format!("{user}@")).unwrap_or_default();
+        let port = self
+            .port
+            .as_ref()
+            .map(|port| format!("-p {port} "))
+            .unwrap_or_default();
+        let user = self
+            .user
+            .as_ref()
+            .map(|user| format!("{user}@"))
+            .unwrap_or_default();
         format!("{port}{user}{}", self.host)
     }
 }
@@ -43,44 +51,104 @@ pub(crate) fn place(url: &str) -> Option<Place> {
         Some((how, _)) if how.eq_ignore_ascii_case("ssh") => {
             let (signs, at, path) = crate::repo::address(url)?;
             // (`ssh://host/~user/notes.git` is a path in that user's home, as git reads it)
-            let path = path.strip_prefix('/').filter(|path| path.starts_with('~')).unwrap_or(path);
+            let path = path
+                .strip_prefix('/')
+                .filter(|path| path.starts_with('~'))
+                .unwrap_or(path);
             // (a password in the address is not ssh's to take: left out)
-            (signs.map(|signs| crate::net::unescaped(signs.split(':').next().unwrap_or_default())), at, crate::net::unescaped(path), true)
+            (
+                signs.map(|signs| {
+                    crate::net::unescaped(signs.split(':').next().unwrap_or_default())
+                }),
+                at,
+                crate::net::unescaped(path),
+                true,
+            )
         }
         Some(_) => return None,
         None => {
             let colon = url.find(':')?;
             // (a host in brackets, `[::1]:path`, has colons of its own)
-            let colon = if url[..colon].rsplit('@').next().is_some_and(|host| host.starts_with('[')) { url.find("]:")? + 1 } else { colon };
+            let colon = if url[..colon]
+                .rsplit('@')
+                .next()
+                .is_some_and(|host| host.starts_with('['))
+            {
+                url.find("]:")? + 1
+            } else {
+                colon
+            };
             let (at, path) = (&url[..colon], &url[colon + 1..]);
             if colon < 2 || at.contains('/') {
                 return None;
             }
-            let (user, at) = at.rsplit_once('@').map_or((None, at), |(user, at)| (Some(user.to_string()), at));
+            let (user, at) = at
+                .rsplit_once('@')
+                .map_or((None, at), |(user, at)| (Some(user.to_string()), at));
             (user, at, path.to_string(), false)
         }
     };
     let (host, port) = match at.strip_prefix('[') {
-        Some(rest) => rest.split_once(']').map(|(host, after)| (host, after.strip_prefix(':')))?,
-        None if ported => at.split_once(':').map_or((at, None), |(host, port)| (host, Some(port))),
+        Some(rest) => rest
+            .split_once(']')
+            .map(|(host, after)| (host, after.strip_prefix(':')))?,
+        None if ported => at
+            .split_once(':')
+            .map_or((at, None), |(host, port)| (host, Some(port))),
         None => (at, None),
     };
     let optional = |part: &str| part.starts_with('-');
-    let odd = host.is_empty() || path.is_empty() || optional(host) || optional(&path) || user.as_deref().is_some_and(|user| user.is_empty() || optional(user)) || port.is_some_and(|port| port.is_empty() || !port.bytes().all(|digit| digit.is_ascii_digit()));
-    (!odd).then(|| Place { user, host: host.to_string(), port: port.map(str::to_string), path })
+    let odd = host.is_empty()
+        || path.is_empty()
+        || optional(host)
+        || optional(&path)
+        || user
+            .as_deref()
+            .is_some_and(|user| user.is_empty() || optional(user))
+        || port.is_some_and(|port| {
+            port.is_empty() || !port.bytes().all(|digit| digit.is_ascii_digit())
+        });
+    (!odd).then(|| Place {
+        user,
+        host: host.to_string(),
+        port: port.map(str::to_string),
+        path,
+    })
 }
 
 /// What `ssh` is started with to run `service` (`git-upload-pack`, `git-receive-pack`) at
 /// `place`. It asks nothing (`BatchMode`), and gives up a line that does not come about or
 /// went silent about as soon as libgit2 does one of its own (`crate::net::limits`).
 fn asked(place: &Place, service: &str) -> Vec<String> {
-    let mut asked: Vec<String> = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4"].map(str::to_string).into();
+    let mut asked: Vec<String> = [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=30",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=4",
+    ]
+    .map(str::to_string)
+    .into();
     if let Some(port) = &place.port {
         asked.extend(["-p".to_string(), port.clone()]);
     }
-    asked.push(format!("{}{}", place.user.as_ref().map(|user| format!("{user}@")).unwrap_or_default(), place.host));
+    asked.push(format!(
+        "{}{}",
+        place
+            .user
+            .as_ref()
+            .map(|user| format!("{user}@"))
+            .unwrap_or_default(),
+        place.host
+    ));
     // (the path as one word of the shell at the other end, whatever is in it: as git quotes it)
-    asked.push(format!("{service} '{}'", place.path.replace('\'', "'\\''").replace('!', "'\\!'")));
+    asked.push(format!(
+        "{service} '{}'",
+        place.path.replace('\'', "'\\''").replace('!', "'\\!'")
+    ));
     asked
 }
 
@@ -90,15 +158,35 @@ const NOT_STARTED: &str = "ssh could not be started";
 /// Why a transfer over SSH to `url` ended, of which libgit2 or `ssh` said `said`: in words
 /// that say what to do about it.
 pub(crate) fn why(said: &str, url: &str) -> String {
-    let (host, typed) = place(url).map(|place| (place.host.clone(), place.typed())).unwrap_or_default();
+    let (host, typed) = place(url)
+        .map(|place| (place.host.clone(), place.typed()))
+        .unwrap_or_default();
     if said.starts_with(NOT_STARTED) {
-        fill(tr("The ssh program could not be started ({}). An SSH remote is spoken to with the OpenSSH of this computer: install it, or use an https:// address."), &[said])
+        fill(
+            tr(
+                "The ssh program could not be started ({}). An SSH remote is spoken to with the OpenSSH of this computer: install it, or use an https:// address.",
+            ),
+            &[said],
+        )
     } else if said.contains("Permission denied") {
-        fill(tr("“{}” took none of your SSH keys ({}). The app signs in with what your ssh program offers by itself: a key of your SSH agent, or one without a passphrase. Try “ssh -T {}” in a terminal."), &[&host, said, &typed])
+        fill(
+            tr(
+                "“{}” took none of your SSH keys ({}). The app signs in with what your ssh program offers by itself: a key of your SSH agent, or one without a passphrase. Try “ssh -T {}” in a terminal.",
+            ),
+            &[&host, said, &typed],
+        )
     } else if said.contains("Host key verification failed") {
-        fill(tr("The SSH key of “{}” is not known to this computer, or is another than before ({}). Connect once in a terminal (“ssh -T {}”) and answer what it asks; then try again."), &[&host, said, &typed])
+        fill(
+            tr(
+                "The SSH key of “{}” is not known to this computer, or is another than before ({}). Connect once in a terminal (“ssh -T {}”) and answer what it asks; then try again.",
+            ),
+            &[&host, said, &typed],
+        )
     } else {
-        fill(tr("The remote could not be reached over SSH, or did not answer as a git remote ({})."), &[said])
+        fill(
+            tr("The remote could not be reached over SSH, or did not answer as a git remote ({})."),
+            &[said],
+        )
     }
 }
 
@@ -111,7 +199,10 @@ pub(crate) static STAND_IN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::ne
 fn program() -> Command {
     #[cfg(any(test, feature = "test-hooks"))]
     {
-        let stand_in = STAND_IN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let stand_in = STAND_IN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         // (none set up: a program that is nowhere, never the real one)
         let mut command = Command::new(stand_in.first().map_or("no-ssh-in-a-test", String::as_str));
         command.args(stand_in.iter().skip(1));
@@ -146,7 +237,13 @@ impl Line {
             said.extend(more);
         }
         let said = String::from_utf8_lossy(&said);
-        Err(io::Error::other(said.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or("ssh ended without a word").to_string()))
+        Err(io::Error::other(
+            said.lines()
+                .map(str::trim)
+                .rfind(|line| !line.is_empty())
+                .unwrap_or("ssh ended without a word")
+                .to_string(),
+        ))
     }
 }
 
@@ -161,7 +258,9 @@ impl Read for Line {
 
 impl Write for Line {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let Some(to) = self.to.as_mut() else { return Err(io::ErrorKind::BrokenPipe.into()) };
+        let Some(to) = self.to.as_mut() else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
         match to.write(buffer) {
             // (nobody reads any more: why is what ssh said)
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => self.over().and(Err(e)),
@@ -184,35 +283,59 @@ impl Drop for Line {
 struct Ssh;
 
 impl SmartSubtransport for Ssh {
-    fn action(&self, url: &str, action: Service) -> Result<Box<dyn SmartSubtransportStream>, git2::Error> {
-        let failed = |why: String| git2::Error::new(git2::ErrorCode::GenericError, git2::ErrorClass::Net, why);
+    fn action(
+        &self,
+        url: &str,
+        action: Service,
+    ) -> Result<Box<dyn SmartSubtransportStream>, git2::Error> {
+        let failed = |why: String| {
+            git2::Error::new(git2::ErrorCode::GenericError, git2::ErrorClass::Net, why)
+        };
         let service = match action {
             Service::UploadPackLs => "git-upload-pack",
             Service::ReceivePackLs => "git-receive-pack",
             // (libgit2 goes on with the line it has: `Transport::smart`, not stateless)
-            Service::UploadPack | Service::ReceivePack => return Err(failed("no line to the remote".to_string())),
+            Service::UploadPack | Service::ReceivePack => {
+                return Err(failed("no line to the remote".to_string()));
+            }
         };
-        let place = place(url).ok_or_else(|| failed("no SSH address the app speaks to".to_string()))?;
+        let place =
+            place(url).ok_or_else(|| failed("no SSH address the app speaks to".to_string()))?;
         let mut command = program();
-        command.args(asked(&place, service)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+            .args(asked(&place, service))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             // (no console window of its own beside the app's: CREATE_NO_WINDOW)
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
-        let mut child = command.spawn().map_err(|e| failed(format!("{NOT_STARTED}: {e}")))?;
+        let mut child = command
+            .spawn()
+            .map_err(|e| failed(format!("{NOT_STARTED}: {e}")))?;
         let (to, from, mut err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (tell, said) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut chunk = [0; 1024];
-            while let Some(read) = err.as_mut().and_then(|err| err.read(&mut chunk).ok()).filter(|read| *read > 0) {
+            while let Some(read) = err
+                .as_mut()
+                .and_then(|err| err.read(&mut chunk).ok())
+                .filter(|read| *read > 0)
+            {
                 if tell.send(chunk[..read].to_vec()).is_err() {
                     break;
                 }
             }
         });
-        let line = Line { child, to, said, from: from.ok_or_else(|| failed(format!("{NOT_STARTED}: no line to it")))? };
+        let line = Line {
+            child,
+            to,
+            said,
+            from: from.ok_or_else(|| failed(format!("{NOT_STARTED}: no line to it")))?,
+        };
         Ok(Box::new(line))
     }
 
@@ -234,7 +357,10 @@ pub(crate) unsafe fn register() -> Result<(), String> {
     REGISTERED
         .get_or_init(|| {
             // SAFETY: the caller's.
-            unsafe { git2::transport::register("ssh", |remote| Transport::smart(remote, false, Ssh)) }.map_err(|e| e.message().to_string())
+            unsafe {
+                git2::transport::register("ssh", |remote| Transport::smart(remote, false, Ssh))
+            }
+            .map_err(|e| e.message().to_string())
         })
         .clone()
 }
@@ -247,30 +373,82 @@ mod tests {
     /// address is an option of `ssh`'s.
     #[test]
     fn an_ssh_address_is_read_into_what_ssh_is_told() {
-        let told = |url: &str| place(url).map(|place| asked(&place, "git-upload-pack")[8..].join(" "));
+        let told =
+            |url: &str| place(url).map(|place| asked(&place, "git-upload-pack")[8..].join(" "));
         for (url, with) in [
-            ("ssh://git@example.org/notes.git", "git@example.org git-upload-pack '/notes.git'"),
-            ("SSH://example.org:2222/srv/my%20notes.git", "-p 2222 example.org git-upload-pack '/srv/my notes.git'"),
-            ("ssh://ann:pw@[::1]:22/~ann/n", "-p 22 ann@::1 git-upload-pack '~ann/n'"),
-            ("git@example.org:ann/notes.git", "git@example.org git-upload-pack 'ann/notes.git'"),
-            ("example.org:/srv/it's!.git", "example.org git-upload-pack '/srv/it'\\''s'\\!'.git'"),
+            (
+                "ssh://git@example.org/notes.git",
+                "git@example.org git-upload-pack '/notes.git'",
+            ),
+            (
+                "SSH://example.org:2222/srv/my%20notes.git",
+                "-p 2222 example.org git-upload-pack '/srv/my notes.git'",
+            ),
+            (
+                "ssh://ann:pw@[::1]:22/~ann/n",
+                "-p 22 ann@::1 git-upload-pack '~ann/n'",
+            ),
+            (
+                "git@example.org:ann/notes.git",
+                "git@example.org git-upload-pack 'ann/notes.git'",
+            ),
+            (
+                "example.org:/srv/it's!.git",
+                "example.org git-upload-pack '/srv/it'\\''s'\\!'.git'",
+            ),
             ("git@[::1]:notes.git", "git@::1 git-upload-pack 'notes.git'"),
         ] {
             assert_eq!(told(url).as_deref(), Some(with), "{url}");
         }
-        for url in ["https://example.org/n", "git://example.org/n", "git+ssh://example.org/n", "/srv/notes.git", "../notes.git", "C:/notes.git", "notes.git", "a/b:c", "ssh://example.org", "ssh:///n", "ssh://-oProxyCommand=x/n", "ssh://-u@example.org/n", "-oProxyCommand=x:n", "example.org:-n", "ssh://example.org:x/n", "ssh://@example.org/n", "example.org:"] {
+        for url in [
+            "https://example.org/n",
+            "git://example.org/n",
+            "git+ssh://example.org/n",
+            "/srv/notes.git",
+            "../notes.git",
+            "C:/notes.git",
+            "notes.git",
+            "a/b:c",
+            "ssh://example.org",
+            "ssh:///n",
+            "ssh://-oProxyCommand=x/n",
+            "ssh://-u@example.org/n",
+            "-oProxyCommand=x:n",
+            "example.org:-n",
+            "ssh://example.org:x/n",
+            "ssh://@example.org/n",
+            "example.org:",
+        ] {
             assert_eq!(place(url), None, "{url}");
         }
-        assert_eq!(place("ssh://git@example.org:2222/n").unwrap().typed(), "-p 2222 git@example.org");
+        assert_eq!(
+            place("ssh://git@example.org:2222/n").unwrap().typed(),
+            "-p 2222 git@example.org"
+        );
     }
 
     /// What `ssh` says of a line that ended is told as what to do about it.
     #[test]
     fn what_ssh_says_is_told_as_what_to_do() {
         let url = "git@example.org:notes.git";
-        assert!(why("git@example.org: Permission denied (publickey).", url).contains("took none of your SSH keys") && why("x: Permission denied (publickey).", url).contains("ssh -T git@example.org"));
-        assert!(why("Host key verification failed.", url).contains("is not known to this computer"));
-        assert!(why(&format!("{NOT_STARTED}: No such file or directory"), url).contains("could not be started"));
-        assert!(why("ssh: connect to host example.org port 22: Operation timed out", url).contains("could not be reached over SSH"));
+        assert!(
+            why("git@example.org: Permission denied (publickey).", url)
+                .contains("took none of your SSH keys")
+                && why("x: Permission denied (publickey).", url).contains("ssh -T git@example.org")
+        );
+        assert!(
+            why("Host key verification failed.", url).contains("is not known to this computer")
+        );
+        assert!(
+            why(&format!("{NOT_STARTED}: No such file or directory"), url)
+                .contains("could not be started")
+        );
+        assert!(
+            why(
+                "ssh: connect to host example.org port 22: Operation timed out",
+                url
+            )
+            .contains("could not be reached over SSH")
+        );
     }
 }

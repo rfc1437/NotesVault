@@ -14,15 +14,32 @@ impl Vault {
     fn note_row(&self, n: &Note) -> Row {
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::BASE_INDEX_ROWS.with(|v| v.set(v.get() + 1));
-        let m = self.folder().and_then(|v| fs::metadata(v.join(&n.rel)).ok());
-        let source: Vec<(String, props::Val)> = props::parse(&n.text).map(|(ps, _)| ps.into_iter().filter(|p| !p.key.is_empty()).map(|p| (p.key, p.val)).collect()).unwrap_or_default();
+        let m = self
+            .folder()
+            .and_then(|v| fs::metadata(v.join(&n.rel)).ok());
+        let source: Vec<(String, props::Val)> = props::parse(&n.text)
+            .map(|(ps, _)| {
+                ps.into_iter()
+                    .filter(|p| !p.key.is_empty())
+                    .map(|p| (p.key, p.val))
+                    .collect()
+            })
+            .unwrap_or_default();
         let props = source
             .iter()
             .map(|(key, val)| {
                 let val = match val {
                     props::Val::Text(s, q) => prop_value(s, *q),
-                    props::Val::List(l) => Value::List(l.iter().map(|(x, q)| prop_value(x, *q)).collect()),
-                    props::Val::Raw(r) => Value::Str(r.iter().skip(1).map(|l| l.trim()).collect::<Vec<_>>().join(" ")),
+                    props::Val::List(l) => {
+                        Value::List(l.iter().map(|(x, q)| prop_value(x, *q)).collect())
+                    }
+                    props::Val::Raw(r) => Value::Str(
+                        r.iter()
+                            .skip(1)
+                            .map(|l| l.trim())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
                 };
                 (key.clone(), val)
             })
@@ -30,7 +47,12 @@ impl Vault {
         Row {
             rel: n.rel.clone(),
             path: rel_str(&n.rel),
-            name: n.rel.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            name: n
+                .rel
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
             basename: n.name.clone(),
             folder: n.rel.parent().map(rel_str).unwrap_or_default(),
             ext: "md".into(),
@@ -39,7 +61,16 @@ impl Vault {
             mtime: m.as_ref().and_then(|m| to_datetime(m.modified())),
             tags: n.tags.clone(),
             // (a Markdown link as the path of the file it means, which is how a row is found)
-            links: n.links.iter().cloned().chain(n.urls.iter().map(|u| self.link_index().resolve_url(&n.rel, u).map_or_else(|| u.clone(), |to| rel_str(&to)))).collect(),
+            links: n
+                .links
+                .iter()
+                .cloned()
+                .chain(n.urls.iter().map(|u| {
+                    self.link_index()
+                        .resolve_url(&n.rel, u)
+                        .map_or_else(|| u.clone(), |to| rel_str(&to))
+                }))
+                .collect(),
             embeds: md::embeds(&n.text),
             props,
             source,
@@ -63,8 +94,17 @@ impl Vault {
             if let Some(mut edited) = touched.take().filter(|_| (m.1, m.2) == (made.1, made.2)) {
                 edited.sort();
                 edited.dedup();
-                let rows: Option<Vec<(usize, Row)>> = edited.iter().map(|rel| self.note_at(rel).map(|i| (i, self.note_row(&self.notes[i])))).collect();
-                if let Some(rows) = rows.filter(|rows| rows.iter().all(|(i, row)| ix.rows.get(*i).is_some_and(|old| old.rel == row.rel))) {
+                let rows: Option<Vec<(usize, Row)>> = edited
+                    .iter()
+                    .map(|rel| {
+                        self.note_at(rel)
+                            .map(|i| (i, self.note_row(&self.notes[i])))
+                    })
+                    .collect();
+                if let Some(rows) = rows.filter(|rows| {
+                    rows.iter()
+                        .all(|(i, row)| ix.rows.get(*i).is_some_and(|old| old.rel == row.rel))
+                }) {
                     let mut ix = ix.clone();
                     *cache = None; // the only holder, if no view kept it: no copy is made
                     let patched = Rc::make_mut(&mut ix);
@@ -102,10 +142,21 @@ impl Vault {
             rows.push(Row {
                 rel: f.clone(),
                 path: rel_str(f),
-                name: f.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                basename: f.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                name: f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                basename: f
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
                 folder: f.parent().map(rel_str).unwrap_or_default(),
-                ext: f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(),
+                ext: f
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default(),
                 size: m.as_ref().map_or(0.0, |m| m.len() as f64),
                 ctime: m.as_ref().and_then(|m| to_datetime(m.created())),
                 mtime: m.as_ref().and_then(|m| to_datetime(m.modified())),

@@ -2,13 +2,16 @@
 //! cannot be saved, and the merge of one note into another. Opening a vault is here as well:
 //! the one that is left is put into drafts first.
 use super::files::{failed, links_unread};
+use super::write::{Published, publish};
 use super::*;
 use crate::clock::unix_now;
 use crate::fs::{read_text, write_new};
 use crate::i18n::tr;
 use crate::paths::{bytes_path, inside, path_bytes, shown, within};
-use crate::snapshots::{SNAP_PATH, Snap, SnapEntry, legacy_name, legacy_unclear, own_dir, read_snap, short_key, snap_holds, snap_key, snap_rel, snap_said, snapshot_meta, snaps_in};
-use super::write::{Published, publish};
+use crate::snapshots::{
+    SNAP_PATH, Snap, SnapEntry, legacy_name, legacy_unclear, own_dir, read_snap, short_key,
+    snap_holds, snap_key, snap_rel, snap_said, snaps_in, snapshot_meta,
+};
 
 /// A copy of a pending edit, kept where it outlasts the program (`Vault::copy_pending`).
 /// It is never removed by the app: it stays until the user takes it away (a draft is a file
@@ -41,7 +44,10 @@ impl Spare {
 fn file_holds(at: &Path, text: &[u8]) -> bool {
     use std::io::Read as _;
     let mut bytes = vec![];
-    crate::fs::open_regular(at, fs::OpenOptions::new().read(true), false).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() && bytes == text
+    crate::fs::open_regular(at, fs::OpenOptions::new().read(true), false)
+        .and_then(|mut f| f.read_to_end(&mut bytes))
+        .is_ok()
+        && bytes == text
 }
 
 /// What came of keeping a snapshot that was asked for (`Vault::keep_snapshot`).
@@ -155,7 +161,11 @@ impl Vault {
         if !self.config.snapshots {
             return Keeping::Off;
         }
-        if self.snap_kept(rel, text.as_bytes()).is_some() { Keeping::Kept } else { Keeping::Failed }
+        if self.snap_kept(rel, text.as_bytes()).is_some() {
+            Keeping::Kept
+        } else {
+            Keeping::Failed
+        }
     }
 
     /// Keep a copy of the note every few minutes while it is edited (`Config::snap_minutes`),
@@ -167,7 +177,12 @@ impl Vault {
         // Asked after every save: when the last snapshot of a note was made is remembered,
         // and its folder is listed only once another one may be due.
         let (now, wait) = (unix_now(), self.config.snap_minutes as i64 * 60);
-        if self.snapped.borrow().get(rel).is_some_and(|last| now - last < wait) {
+        if self
+            .snapped
+            .borrow()
+            .get(rel)
+            .is_some_and(|last| now - last < wait)
+        {
             return;
         }
         let snaps = self.snapshots(rel);
@@ -183,7 +198,10 @@ impl Vault {
         // (the old ones of its own folder: what an earlier version kept under another
         // spelling of the vault stays as it is, `recovery_dirs`)
         let own = self.recovery_dir();
-        for s in snaps.iter().filter(|s| now - s.ts > self.config.snap_days as i64 * 86400 && own.as_ref().is_some_and(|own| s.path.starts_with(own))) {
+        for s in snaps.iter().filter(|s| {
+            now - s.ts > self.config.snap_days as i64 * 86400
+                && own.as_ref().is_some_and(|own| s.path.starts_with(own))
+        }) {
             if snapshot_meta(&s.path).is_some() {
                 let _ = fs::remove_file(&s.path);
             }
@@ -204,7 +222,10 @@ impl Vault {
                 dirs.push(own);
             }
             let old_dir = root.join(&old);
-            if old != key && !legacy_unclear(&rel_str(rel)) && (!cut || snap_said(&old_dir).is_some_and(|b| b == path_bytes(rel))) {
+            if old != key
+                && !legacy_unclear(&rel_str(rel))
+                && (!cut || snap_said(&old_dir).is_some_and(|b| b == path_bytes(rel)))
+            {
                 dirs.push(old_dir);
             }
         }
@@ -245,11 +266,26 @@ impl Vault {
     /// snapshots belong, the user says so before one is restored. A folder that says nothing
     /// about its note, or leads out of the vault, is left out, and left alone.
     pub fn snapshot_files(&self) -> Vec<SnapEntry> {
-        let shortened = |name: &str| name.len() > 200 && name.rsplit_once('~').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+        let shortened = |name: &str| {
+            name.len() > 200
+                && name
+                    .rsplit_once('~')
+                    .is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
         let mut files: Vec<SnapEntry> = vec![];
-        for e in self.recovery_dir().into_iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
-            if !e.file_type().is_ok_and(|t| t.is_dir()) { continue; }
-            let Ok(name) = e.file_name().into_string() else { continue };
+        for e in self
+            .recovery_dir()
+            .into_iter()
+            .filter_map(|d| fs::read_dir(d).ok())
+            .flatten()
+            .flatten()
+        {
+            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
             // a shortened name says nothing: the folder holds the path
             let said = shortened(&name).then(|| snap_said(&e.path()).and_then(|b| bytes_path(&b)));
             let exact = match &said {
@@ -259,7 +295,9 @@ impl Vault {
             // else an earlier version's folder, if the name is one it made
             let (rel, text) = match (exact, said) {
                 (Some(rel), _) => (Some(rel), String::new()),
-                (None, Some(Some(rel))) if short_key(legacy_name(&rel)).0 == name => (None, rel_str(&rel)),
+                (None, Some(Some(rel))) if short_key(legacy_name(&rel)).0 == name => {
+                    (None, rel_str(&rel))
+                }
                 (None, Some(_)) => continue,
                 (None, None) => {
                     let text = name.replace("%2F", "/").replace("%25", "%");
@@ -277,7 +315,13 @@ impl Vault {
                     let id = snap_key(&rel).0;
                     match files.iter_mut().find(|f| f.id == id) {
                         Some(f) => f.dirs.push(e.path()),
-                        None => files.push(SnapEntry { id, label: shown(&rel), dests: vec![rel], legacy: false, dirs: vec![e.path()] }),
+                        None => files.push(SnapEntry {
+                            id,
+                            label: shown(&rel),
+                            dests: vec![rel],
+                            legacy: false,
+                            dirs: vec![e.path()],
+                        }),
                     }
                 }
                 None => {
@@ -287,7 +331,13 @@ impl Vault {
                         f.dirs.push(e.path());
                     } else if !dests.is_empty() {
                         let label = tr("{} (kept by an earlier version)").replace("{}", &text);
-                        files.push(SnapEntry { id: name, label, dests, legacy: true, dirs: vec![e.path()] });
+                        files.push(SnapEntry {
+                            id: name,
+                            label,
+                            dests,
+                            legacy: true,
+                            dirs: vec![e.path()],
+                        });
                     }
                 }
             }
@@ -301,16 +351,31 @@ impl Vault {
     // ponytail: beyond four `/` only the reading as folders is offered besides the files that
     // exist; a deleted file with a `\` in a name that deep is restored from the clipboard
     pub fn legacy_readings(&self, text: &str) -> Vec<PathBuf> {
-        let mut dests: Vec<PathBuf> = self.notes.iter().map(|n| &n.rel).chain(&self.files).filter(|p| rel_str(p) == text).cloned().collect();
+        let mut dests: Vec<PathBuf> = self
+            .notes
+            .iter()
+            .map(|n| &n.rel)
+            .chain(&self.files)
+            .filter(|p| rel_str(p) == text)
+            .cloned()
+            .collect();
         // (by their paths, not in the order the vault lists them, which a save changes: the
         // line is the same line from one listing to the next)
         dests.sort();
         let parts: Vec<&str> = text.split('/').collect();
-        let readings = if cfg!(unix) && parts.len() <= 5 { 1u32 << (parts.len() - 1) } else { 1 };
+        let readings = if cfg!(unix) && parts.len() <= 5 {
+            1u32 << (parts.len() - 1)
+        } else {
+            1
+        };
         for reading in 0..readings {
             let mut path = parts[0].to_string();
             for (i, part) in parts[1..].iter().enumerate() {
-                path.push(if readings > 1 && reading >> i & 1 == 1 { '\\' } else { '/' });
+                path.push(if readings > 1 && reading >> i & 1 == 1 {
+                    '\\'
+                } else {
+                    '/'
+                });
                 path.push_str(part);
             }
             dests.push(path.into());
@@ -326,8 +391,15 @@ impl Vault {
     // ponytail: a draft that was written counts as kept; that the file tree shows it
     // afterwards is not asked
     fn draft_kept(&self, rel: &Path, text: &[u8]) -> std::io::Result<PathBuf> {
-        let v = self.dir().ok_or_else(|| std::io::Error::other("no vault is open"))?;
-        if let Some(there) = self.spares_taken(rel, "unsaved draft").into_iter().map(|taken| v.join(taken)).find(|at| file_holds(at, text)) {
+        let v = self
+            .dir()
+            .ok_or_else(|| std::io::Error::other("no vault is open"))?;
+        if let Some(there) = self
+            .spares_taken(rel, "unsaved draft")
+            .into_iter()
+            .map(|taken| v.join(taken))
+            .find(|at| file_holds(at, text))
+        {
             return Ok(there);
         }
         let draft = v.join(self.spare(rel, "unsaved draft"));
@@ -368,15 +440,27 @@ impl Vault {
     /// Asked of what is held here only, the disk is not read. What a frontend names before
     /// the user says to quit all the same (`crate::app::Loss`).
     pub fn uncopied_files(&self, docs: &dyn Docs) -> Vec<PathBuf> {
-        let Some(v) = self.folder() else { return vec![] };
-        let mut rels: Vec<PathBuf> = self.dirty.keys().filter(|rel| self.lacks_copy(v, rel, docs)).cloned().collect();
+        let Some(v) = self.folder() else {
+            return vec![];
+        };
+        let mut rels: Vec<PathBuf> = self
+            .dirty
+            .keys()
+            .filter(|rel| self.lacks_copy(v, rel, docs))
+            .cloned()
+            .collect();
         rels.sort();
         rels
     }
 
     /// The edit pending for `rel` in the vault `v` has no copy of its text (`uncopied_files`).
     fn lacks_copy(&self, v: &Path, rel: &Path, docs: &dyn Docs) -> bool {
-        self.pending_text(rel, docs).is_some_and(|text| !self.spares.iter().any(|s| s.vault == v && s.rel == rel && s.text == text))
+        self.pending_text(rel, docs).is_some_and(|text| {
+            !self
+                .spares
+                .iter()
+                .any(|s| s.vault == v && s.rel == rel && s.text == text)
+        })
     }
 
     /// A copy of every pending edit kept where it outlasts the program (`copy_pending`, with
@@ -403,29 +487,58 @@ impl Vault {
     /// edits now, and false (with why, for the user) when an edit could be kept nowhere.
     pub fn copy_pending(&self, docs: &dyn Docs, have: &[Spare]) -> (bool, Vec<Spare>, Vec<Effect>) {
         let (mut all, mut spares, mut fx) = (true, vec![], vec![]);
-        let Some(v) = self.dir() else { return (all, spares, fx) };
+        let Some(v) = self.dir() else {
+            return (all, spares, fx);
+        };
         let mut rels: Vec<PathBuf> = self.dirty.keys().cloned().collect();
         rels.sort();
         for rel in rels {
-            let Some(text) = self.pending_text(&rel, docs) else { continue };
+            let Some(text) = self.pending_text(&rel, docs) else {
+                continue;
+            };
             // (of this very vault: the same path in one inside or around it is another file)
-            let stands = |s: &Spare| if s.draft { s.holds() } else { snap_holds(&s.at, text.as_bytes()) };
-            if let Some(s) = have.iter().find(|s| s.vault == v && s.rel == rel && s.text == text && stands(s)) {
+            let stands = |s: &Spare| {
+                if s.draft {
+                    s.holds()
+                } else {
+                    snap_holds(&s.at, text.as_bytes())
+                }
+            };
+            if let Some(s) = have
+                .iter()
+                .find(|s| s.vault == v && s.rel == rel && s.text == text && stands(s))
+            {
                 spares.push(s.clone());
                 continue;
             }
             let kept = match self.draft_kept(&rel, text.as_bytes()) {
                 Ok(draft) => Ok((draft, true)),
-                Err(e) => self.snap_kept(&rel, text.as_bytes()).map(|at| (at, false)).ok_or(e),
+                Err(e) => self
+                    .snap_kept(&rel, text.as_bytes())
+                    .map(|at| (at, false))
+                    .ok_or(e),
             };
             match kept {
-                Ok((at, draft)) => spares.push(Spare { vault: v.clone(), rel, at, text, draft }),
+                Ok((at, draft)) => spares.push(Spare {
+                    vault: v.clone(),
+                    rel,
+                    at,
+                    text,
+                    draft,
+                }),
                 Err(e) => {
                     all = false;
                     // (over once the file is written: `Effect::Written`)
-                    let why = failed("The changes to “{}” could not be saved anywhere. They are kept here.", &rel, e);
+                    let why = failed(
+                        "The changes to “{}” could not be saved anywhere. They are kept here.",
+                        &rel,
+                        e,
+                    );
                     fx.push(match why {
-                        Effect::Error { msg, .. } => Effect::Error { msg, file: Some(rel) },
+                        Effect::Error { msg, .. } => Effect::Error {
+                            msg,
+                            file: Some(rel),
+                        },
                         other => other,
                     });
                 }
@@ -444,7 +557,12 @@ impl Vault {
     /// The folder `dir` leads to is asked once, here (`vaults::real`): that folder is looked
     /// at, watched, read and written from now on, whatever a link in `dir` leads to later
     /// (`folder`).
-    pub fn open_folder(&mut self, dir: PathBuf, wake: impl Fn() + Send + 'static, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+    pub fn open_folder(
+        &mut self,
+        dir: PathBuf,
+        wake: impl Fn() + Send + 'static,
+        docs: &mut dyn Docs,
+    ) -> (bool, Vec<Effect>) {
         let folder = crate::vaults::real(&dir).unwrap_or_else(|| dir.clone());
         self.open_in(dir, folder, Some(wake), docs)
     }
@@ -453,16 +571,32 @@ impl Vault {
     /// the caller found `root` to lead to (`Core::enter`: what it decided about the vault, it
     /// decided about that folder). Without a `wake` the folder is watched by nothing, as the
     /// frontend chose (`Core::watch`, `leave_unwatched`).
-    pub(crate) fn open_in(&mut self, root: PathBuf, folder: PathBuf, wake: Option<impl Fn() + Send + 'static>, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+    pub(crate) fn open_in(
+        &mut self,
+        root: PathBuf,
+        folder: PathBuf,
+        wake: Option<impl Fn() + Send + 'static>,
+        docs: &mut dyn Docs,
+    ) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
         if let Err(e) = fs::read_dir(&folder) {
-            fx.push(Effect::Error { msg: format!("{} ({e})", tr("“{}” could not be opened as a vault.").replace("{}", &root.display().to_string())), file: None });
+            fx.push(Effect::Error {
+                msg: format!(
+                    "{} ({e})",
+                    tr("“{}” could not be opened as a vault.")
+                        .replace("{}", &root.display().to_string())
+                ),
+                file: None,
+            });
             return (false, fx);
         }
         if !self.stash_into(docs, &mut fx) {
             return (false, fx);
         }
-        if fs::read_dir(&folder).map(|mut r| r.next().is_none()).unwrap_or(false) {
+        if fs::read_dir(&folder)
+            .map(|mut r| r.next().is_none())
+            .unwrap_or(false)
+        {
             // whole, and only while the name is free: a file that got there since the look
             // at the folder stays as it is, and is the note that opens
             let _ = write_new(&folder.join("Welcome.md"), crate::demo::WELCOME.as_bytes());
@@ -475,7 +609,9 @@ impl Vault {
         // by relative path: another vault's "List.base" is another file
         docs.clear();
         self.refresh_into(docs, &mut fx);
-        let first = self.resolve("Welcome").or_else(|| self.notes.first().map(|n| n.rel.clone()));
+        let first = self
+            .resolve("Welcome")
+            .or_else(|| self.notes.first().map(|n| n.rel.clone()));
         fx.push(Effect::Opened { first });
         (true, fx)
     }
@@ -492,7 +628,13 @@ impl Vault {
         if self.note(&cur).is_none() || self.note(&target).is_none() {
             return fx;
         }
-        let fail = |why: &dyn std::fmt::Display| failed("“{}” could not be written, so nothing was changed.", &target, why);
+        let fail = |why: &dyn std::fmt::Display| {
+            failed(
+                "“{}” could not be written, so nothing was changed.",
+                &target,
+                why,
+            )
+        };
         // Source, target and trash must stand in the vault for the file system as well, not
         // only by their paths: a folder on the way that is a link may lead out of it. A
         // merge writes and moves nothing out there, so it is not begun. The trash folder is made in the vault where there is none yet.
@@ -501,7 +643,14 @@ impl Vault {
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
             Ok(_) => within(&v, &bin.join("x")),
         };
-        if let Some(out) = [(&*cur, within(&v, &cur)), (&*target, within(&v, &target)), (bin, trash_within)].into_iter().find_map(|(rel, ok)| (!ok).then_some(rel)) {
+        if let Some(out) = [
+            (&*cur, within(&v, &cur)),
+            (&*target, within(&v, &target)),
+            (bin, trash_within),
+        ]
+        .into_iter()
+        .find_map(|(rel, ok)| (!ok).then_some(rel))
+        {
             let why = tr("“{}” leads out of the vault through a link").replace("{}", &rel_str(out));
             fx.push(fail(&why));
             return fx;
@@ -510,21 +659,37 @@ impl Vault {
         self.reread_unread(docs, &mut fx);
         // an edit of either note that still waits (failed save, open conflict) is not on disk:
         // merging would write around it, or over the version it conflicts with
-        if let Some(d) = [&cur, &target].into_iter().find(|r| self.dirty.contains_key(*r)) {
-            fx.push(fail(&tr("“{}” has changes that are not saved yet").replace("{}", &rel_str(d))));
+        if let Some(d) = [&cur, &target]
+            .into_iter()
+            .find(|r| self.dirty.contains_key(*r))
+        {
+            fx.push(fail(
+                &tr("“{}” has changes that are not saved yet").replace("{}", &rel_str(d)),
+            ));
             return fx;
         }
         // what another program wrote in the meantime is shown first: nothing is merged into,
         // or out of, a text that was never seen
-        if let Some(r) = [&cur, &target].into_iter().find(|r| read_text(&v.join(r)).ok() != self.note(r).map(|n| n.file_text().into_owned())) {
+        if let Some(r) = [&cur, &target].into_iter().find(|r| {
+            read_text(&v.join(r)).ok() != self.note(r).map(|n| n.file_text().into_owned())
+        }) {
             let why = tr("“{}” was changed by another program").replace("{}", &rel_str(r));
             self.refresh_into(docs, &mut fx);
             fx.push(fail(&why));
             return fx;
         }
         let src = self.note(&cur).map(|n| n.text.clone()).unwrap_or_default();
-        let body = &src[crate::props::parse(&src).map_or(0, |(_, s)| src.split('\n').take(s).map(|l| l.len() + 1).sum::<usize>().min(src.len()))..];
-        let mut t = self.note(&target).map(|n| n.text.clone()).unwrap_or_default();
+        let body = &src[crate::props::parse(&src).map_or(0, |(_, s)| {
+            src.split('\n')
+                .take(s)
+                .map(|l| l.len() + 1)
+                .sum::<usize>()
+                .min(src.len())
+        })..];
+        let mut t = self
+            .note(&target)
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
         if !t.is_empty() && !t.ends_with('\n') {
             t.push('\n');
         }
@@ -539,15 +704,17 @@ impl Vault {
         // (the Markdown links the source brings are read from its folder, and written from the target's)
         // ponytail: what the source brings is read by itself for that, not as what follows the target's text
         if cur.parent() != target.parent()
-            && let Some(from_target) = relink.urls(&cur, &t[brought..]) {
-                t.replace_range(brought.., &from_target);
-            }
+            && let Some(from_target) = relink.urls(&cur, &t[brought..])
+        {
+            t.replace_range(brought.., &from_target);
+        }
         if let Some(linked) = relink.text(&target, &t) {
             t = linked;
         }
         // what the target's file is to hold: the merged text in the target's style, the
         // source's lines with it
-        let t = crate::md::unify(&t, self.note(&target).map(|n| n.eol).unwrap_or_default()).into_owned();
+        let t = crate::md::unify(&t, self.note(&target).map(|n| n.eol).unwrap_or_default())
+            .into_owned();
         let unread = self.unread_referrer(Some(&relink), &*docs);
         drop(relink);
         if let Some(unread) = unread {
@@ -566,7 +733,10 @@ impl Vault {
         // A target that is a link is merged into the file the link leads to, which must be
         // in the vault.
         let linked_target = fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink());
-        if linked_target && !fs::canonicalize(&at).is_ok_and(|real| fs::canonicalize(&v).is_ok_and(|root| real.starts_with(root))) {
+        if linked_target
+            && !fs::canonicalize(&at)
+                .is_ok_and(|real| fs::canonicalize(&v).is_ok_and(|root| real.starts_with(root)))
+        {
             fx.push(fail(&tr("it is a link that leads out of the vault")));
             return fx;
         }
@@ -574,10 +744,16 @@ impl Vault {
         if let Some(sync) = crate::test_hooks::BEFORE_MERGE_REPLACE.take() {
             sync(&at);
         }
-        match publish(&at, &t, Some(&|disk: &str| Some(disk) == old_target.as_deref()), true) {
+        match publish(
+            &at,
+            &t,
+            Some(&|disk: &str| Some(disk) == old_target.as_deref()),
+            true,
+        ) {
             Published::Done => self.wrote(),
             Published::Changed => {
-                let why = tr("“{}” was changed by another program").replace("{}", &rel_str(&target));
+                let why =
+                    tr("“{}” was changed by another program").replace("{}", &rel_str(&target));
                 self.refresh_into(docs, &mut fx);
                 fx.push(fail(&why));
                 return fx;
@@ -593,17 +769,26 @@ impl Vault {
         // still holds the merged one: a merge asked for again would bring the source twice.
         if self.trash_into(&cur, docs, &mut fx).is_none() {
             if let Some(old) = old_target
-                && matches!(publish(&at, &old, Some(&|disk: &str| disk == t), true), Published::Done) {
-                    self.wrote();
-                    self.reload_note_into(&target, old, &mut fx);
-                }
+                && matches!(
+                    publish(&at, &old, Some(&|disk: &str| disk == t), true),
+                    Published::Done
+                )
+            {
+                self.wrote();
+                self.reload_note_into(&target, old, &mut fx);
+            }
             self.refresh_into(docs, &mut fx);
             return fx;
         }
         // the same for the links in the other notes
         // (and in the text cards of the canvases, below: asked now, while the source is still listed)
         let relink = self.retargeter(&remap);
-        let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| n.rel != cur).filter_map(|n| Some((n.rel.clone(), relink.text(&n.rel, &n.text)?))).collect();
+        let edits: Vec<(PathBuf, String)> = self
+            .notes
+            .iter()
+            .filter(|n| n.rel != cur)
+            .filter_map(|n| Some((n.rel.clone(), relink.text(&n.rel, &n.text)?)))
+            .collect();
         // the new links are edits like any other: a note waiting in a conflict is not written
         // over, and a write that fails is kept and tried again (the rescan saves them)
         for (rel, x) in edits {
@@ -618,9 +803,15 @@ impl Vault {
         // (the links and the cards that could not be written yet are edits that wait, as any)
         self.flush_into(docs, &mut fx);
         if let Some(unread) = unread.first() {
-            fx.push(Effect::Error { msg: links_unread(unread), file: None });
+            fx.push(Effect::Error {
+                msg: links_unread(unread),
+                file: None,
+            });
         }
-        fx.push(Effect::Open { rel: target, new_tab: false });
+        fx.push(Effect::Open {
+            rel: target,
+            new_tab: false,
+        });
         fx
     }
 }

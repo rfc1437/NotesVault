@@ -23,9 +23,9 @@ mod recover;
 mod tests;
 mod write;
 
-pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
 pub use read::{LinkTo, SearchLines};
 pub use recover::{Keeping, Spare};
+pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
 
 /// For `Vault::made_of`.
 pub const ALIASES: usize = 0;
@@ -60,7 +60,11 @@ impl Relink<'_> {
     /// The text `text` of the note that is at `rel` before the move, with its links as they
     /// are written after it. `None` where none of them changes.
     pub(crate) fn text(&self, rel: &Path, text: &str) -> Option<String> {
-        let wiki = if text.contains("[[") { crate::md::retarget(text, &*self.target) } else { None };
+        let wiki = if text.contains("[[") {
+            crate::md::retarget(text, &*self.target)
+        } else {
+            None
+        };
         let urls = self.urls(rel, wiki.as_deref().unwrap_or(text));
         urls.or(wiki)
     }
@@ -92,11 +96,22 @@ impl Relink<'_> {
             return None;
         }
         // a note is named with its `.md` where it was
-        let ext = written.to_lowercase().ends_with(".md") || !old.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"));
-        let spelled = if ext { new.clone() } else { new.with_extension("") };
+        let ext = written.to_lowercase().ends_with(".md")
+            || !old
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("md"));
+        let spelled = if ext {
+            new.clone()
+        } else {
+            new.with_extension("")
+        };
         let relative = || {
             let r = crate::paths::relative(dir_then, &spelled);
-            if written.starts_with("./") && !r.starts_with("../") { format!("./{r}") } else { r }
+            if written.starts_with("./") && !r.starts_with("../") {
+                format!("./{r}")
+            } else {
+                r
+            }
         };
         let s = if root {
             format!("/{}", rel_str(&spelled))
@@ -146,7 +161,14 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { template_folder: "Templates".into(), attach_folder: String::new(), unique_folder: String::new(), snap_minutes: 5, snap_days: 7, snapshots: true }
+        Config {
+            template_folder: "Templates".into(),
+            attach_folder: String::new(),
+            unique_folder: String::new(),
+            snap_minutes: 5,
+            snap_days: 7,
+            snapshots: true,
+        }
     }
 }
 
@@ -166,7 +188,11 @@ impl Config {
         use crate::settings::VaultFolder;
         match vault {
             Some(vault) => {
-                for (which, folder) in [(VaultFolder::Template, &self.template_folder), (VaultFolder::Attachment, &self.attach_folder), (VaultFolder::Unique, &self.unique_folder)] {
+                for (which, folder) in [
+                    (VaultFolder::Template, &self.template_folder),
+                    (VaultFolder::Attachment, &self.attach_folder),
+                    (VaultFolder::Unique, &self.unique_folder),
+                ] {
                     s.set_vault_folder(vault, which, folder);
                 }
             }
@@ -418,13 +444,33 @@ impl Vault {
     /// is returned, for the user to be told.
     pub fn rescan(&mut self) -> Option<PathBuf> {
         let v = self.dir()?;
-        let keep: Vec<(PathBuf, String, crate::md::Eol, Option<String>)> = self.dirty.keys().filter_map(|d| self.note(d)).map(|n| (n.rel.clone(), n.text.clone(), n.eol, n.raw.clone())).collect();
-        let mut had: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes).into_iter().map(|n| (n.rel.clone(), n)).collect();
-        let (old_files, old_folders) = (std::mem::take(&mut self.files), std::mem::take(&mut self.folders));
-        let (old_unread, other): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.unreadable).into_iter().partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
+        let keep: Vec<(PathBuf, String, crate::md::Eol, Option<String>)> = self
+            .dirty
+            .keys()
+            .filter_map(|d| self.note(d))
+            .map(|n| (n.rel.clone(), n.text.clone(), n.eol, n.raw.clone()))
+            .collect();
+        let mut had: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes)
+            .into_iter()
+            .map(|n| (n.rel.clone(), n))
+            .collect();
+        let (old_files, old_folders) = (
+            std::mem::take(&mut self.files),
+            std::mem::take(&mut self.folders),
+        );
+        let (old_unread, other): (Vec<PathBuf>, Vec<PathBuf>) =
+            std::mem::take(&mut self.unreadable)
+                .into_iter()
+                .partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
         self.unreadable = other;
         let mut found = crate::note::Found::default();
-        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut found, &mut had);
+        scan(
+            &v,
+            &v,
+            &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())],
+            &mut found,
+            &mut had,
+        );
         let blind = found.blind;
         (self.notes, self.files, self.folders) = (found.notes, found.files, found.folders);
         self.unreadable.extend(found.unreadable);
@@ -434,10 +480,17 @@ impl Vault {
         let mut new_blind = None;
         if !blind.is_empty() {
             let under = |p: &Path| blind.iter().any(|b| p.starts_with(b));
-            self.notes.extend(had.drain().map(|(_, n)| n).filter(|n| under(&n.rel)));
-            self.files.extend(old_files.into_iter().filter(|f| under(f)));
-            self.folders.extend(old_folders.into_iter().filter(|f| under(f) && !blind.contains(f)));
-            self.unreadable.extend(old_unread.into_iter().filter(|p| under(p)));
+            self.notes
+                .extend(had.drain().map(|(_, n)| n).filter(|n| under(&n.rel)));
+            self.files
+                .extend(old_files.into_iter().filter(|f| under(f)));
+            self.folders.extend(
+                old_folders
+                    .into_iter()
+                    .filter(|f| under(f) && !blind.contains(f)),
+            );
+            self.unreadable
+                .extend(old_unread.into_iter().filter(|p| under(p)));
             new_blind = blind.iter().find(|b| !self.blind.contains(b)).cloned();
             self.blind_due = Instant::now() + Duration::from_secs(5);
         }
@@ -445,7 +498,8 @@ impl Vault {
         drop(had); // the notes whose files are gone
         self.lists_gen += 1;
         self.changed_all();
-        self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
+        self.notes
+            .sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
         self.note_ix.get_mut().0 = usize::MAX; // other notes now, whatever their number
         reconcile_saved_notes(&mut self.written, self.notes.iter());
         let mut added = false;
@@ -470,7 +524,8 @@ impl Vault {
             }
         }
         if added {
-            self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
+            self.notes
+                .sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
         }
         self.files.sort();
         self.folders.sort();
@@ -506,7 +561,11 @@ impl Vault {
     }
     /// Whether there is a note or another file at `rel` (not a folder).
     pub fn holds(&self, rel: &Path) -> bool {
-        self.note(rel).is_some() || self.files.binary_search_by(|file| file.as_path().cmp(rel)).is_ok()
+        self.note(rel).is_some()
+            || self
+                .files
+                .binary_search_by(|file| file.as_path().cmp(rel))
+                .is_ok()
     }
     fn note_mut(&mut self, rel: &Path) -> Option<&mut Note> {
         self.note_at(rel).map(|i| &mut self.notes[i])
@@ -524,7 +583,11 @@ impl Vault {
     /// is made from those is made anew. An edit that changed none of them, as most do,
     /// leaves the link index, the names for completion and the backlinks as they are.
     fn reshaped(&mut self, [aliases, headings, links]: [bool; 3]) {
-        for (g, changed) in self.shape_gen.iter_mut().zip([aliases, aliases || headings, aliases || links]) {
+        for (g, changed) in
+            self.shape_gen
+                .iter_mut()
+                .zip([aliases, aliases || headings, aliases || links])
+        {
             *g += changed as u64;
         }
     }

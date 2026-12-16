@@ -12,7 +12,8 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str, files: &[(&str, &str)]) -> Self {
-        let root = std::env::temp_dir().join(format!("nv-core-vault-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("nv-core-vault-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let dir = Dir(root);
@@ -43,16 +44,33 @@ fn rels(notes: &[&Note]) -> Vec<String> {
 
 #[test]
 fn open_lists_notes_files_and_folders_in_order() {
-    let dir = Dir::new("open", &[("b.md", "b"), ("Sub/A.md", "a"), ("Sub/pic.PNG", "x"), (".trash/Gone.md", "g"), ("doc.pdf", "p")]);
+    let dir = Dir::new(
+        "open",
+        &[
+            ("b.md", "b"),
+            ("Sub/A.md", "a"),
+            ("Sub/pic.PNG", "x"),
+            (".trash/Gone.md", "g"),
+            ("doc.pdf", "p"),
+        ],
+    );
     let v = dir.open();
     assert_eq!(v.root.as_deref(), Some(dir.0.as_path()));
     assert_eq!(v.key(), dir.0);
-    assert_eq!(v.notes.iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(), ["b.md", "Sub/A.md"]);
+    assert_eq!(
+        v.notes.iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(),
+        ["b.md", "Sub/A.md"]
+    );
     assert_eq!(v.files, [PathBuf::from("Sub/pic.PNG"), "doc.pdf".into()]);
     assert_eq!(v.folders, [PathBuf::from("Sub")]);
     assert_eq!(v.note_at(Path::new("Sub/A.md")), Some(1));
-    assert_eq!(v.note(Path::new("Sub/A.md")).map(|n| n.text.as_str()), Some("a"));
-    assert!(v.note(Path::new("Gone.md")).is_none() && v.note(Path::new(".trash/Gone.md")).is_none());
+    assert_eq!(
+        v.note(Path::new("Sub/A.md")).map(|n| n.text.as_str()),
+        Some("a")
+    );
+    assert!(
+        v.note(Path::new("Gone.md")).is_none() && v.note(Path::new(".trash/Gone.md")).is_none()
+    );
     assert!(v.unreadable.is_empty() && v.blind.is_empty());
 }
 
@@ -61,13 +79,30 @@ fn no_vault_is_empty_and_reads_nothing() {
     let mut v = Vault::default();
     assert_eq!(v.rescan(), None);
     assert_eq!(v.key(), PathBuf::new());
-    assert!(v.notes.is_empty() && v.resolve("A").is_none() && v.search_hits("a").is_empty() && v.tags().is_empty() && v.tree().is_empty());
+    assert!(
+        v.notes.is_empty()
+            && v.resolve("A").is_none()
+            && v.search_hits("a").is_empty()
+            && v.tags().is_empty()
+            && v.tree().is_empty()
+    );
     assert!(v.base_index().rows.is_empty());
 }
 
 #[test]
 fn links_resolve_and_backlinks_and_outgoing_follow_them() {
-    let dir = Dir::new("links", &[("A.md", "---\naliases: [Alpha]\n---\nsee [[B]] and [[Nowhere]] and [[B]]"), ("Sub/B.md", "back to [[Alpha]] and ![[pic.png]]"), ("C.md", "[[Sub/B]] [[A]] [[C]]"), ("pic.png", "")]);
+    let dir = Dir::new(
+        "links",
+        &[
+            (
+                "A.md",
+                "---\naliases: [Alpha]\n---\nsee [[B]] and [[Nowhere]] and [[B]]",
+            ),
+            ("Sub/B.md", "back to [[Alpha]] and ![[pic.png]]"),
+            ("C.md", "[[Sub/B]] [[A]] [[C]]"),
+            ("pic.png", ""),
+        ],
+    );
     let v = dir.open();
     assert_eq!(v.resolve("B"), Some("Sub/B.md".into()));
     assert_eq!(v.resolve("sub/b"), Some("Sub/B.md".into()));
@@ -79,7 +114,13 @@ fn links_resolve_and_backlinks_and_outgoing_follow_them() {
     assert_eq!(rels(&v.backlinks(Path::new("A.md"))), ["C.md", "Sub/B.md"]);
     assert!(v.backlinks(Path::new("C.md")).is_empty());
     assert_eq!(rels(&v.backlinks(Path::new("pic.png"))), ["Sub/B.md"]);
-    assert_eq!(v.outgoing(Path::new("A.md")), [("B".to_string(), LinkTo::File(PathBuf::from("Sub/B.md"))), ("Nowhere".to_string(), LinkTo::Missing)]);
+    assert_eq!(
+        v.outgoing(Path::new("A.md")),
+        [
+            ("B".to_string(), LinkTo::File(PathBuf::from("Sub/B.md"))),
+            ("Nowhere".to_string(), LinkTo::Missing)
+        ]
+    );
     assert_eq!(v.note_link(Path::new("Sub/B.md")), "B");
     assert_eq!(v.link_to(Path::new("pic.png")), "pic.png");
     assert!(v.reads_as("Alpha", Path::new("A.md")) && !v.reads_as("Alpha", Path::new("C.md")));
@@ -91,44 +132,138 @@ fn links_resolve_and_backlinks_and_outgoing_follow_them() {
 #[test]
 fn a_markdown_link_to_a_folder_means_its_readme() {
     let text = "[one](01-team/) [two](02-context) [three](./03-empty/) [top](/) [gone](04-none/)";
-    let dir = Dir::new("folderlinks", &[("README.md", text), ("01-team/README.md", "team"), ("02-context/readme.md", "[up](../) [side](../01-team)"), ("03-empty/Other.md", "")]);
+    let dir = Dir::new(
+        "folderlinks",
+        &[
+            ("README.md", text),
+            ("01-team/README.md", "team"),
+            ("02-context/readme.md", "[up](../) [side](../01-team)"),
+            ("03-empty/Other.md", ""),
+        ],
+    );
     let mut v = dir.open();
-    let (top, file) = (Path::new("README.md"), |p: &str| LinkTo::File(PathBuf::from(p)));
+    let (top, file) = (Path::new("README.md"), |p: &str| {
+        LinkTo::File(PathBuf::from(p))
+    });
     let folder = LinkTo::Folder(PathBuf::from("03-empty"));
-    assert_eq!(v.outgoing(top), [("01-team/".to_string(), file("01-team/README.md")), ("02-context".to_string(), file("02-context/readme.md")), ("03-empty".to_string(), folder), ("/".to_string(), file("README.md")), ("04-none".to_string(), LinkTo::Missing)]);
-    assert_eq!(v.outgoing(Path::new("02-context/readme.md")), [("../".to_string(), file("README.md")), ("../01-team".to_string(), file("01-team/README.md"))]);
-    assert_eq!(rels(&v.backlinks(Path::new("01-team/README.md"))), ["02-context/readme.md", "README.md"]);
+    assert_eq!(
+        v.outgoing(top),
+        [
+            ("01-team/".to_string(), file("01-team/README.md")),
+            ("02-context".to_string(), file("02-context/readme.md")),
+            ("03-empty".to_string(), folder),
+            ("/".to_string(), file("README.md")),
+            ("04-none".to_string(), LinkTo::Missing)
+        ]
+    );
+    assert_eq!(
+        v.outgoing(Path::new("02-context/readme.md")),
+        [
+            ("../".to_string(), file("README.md")),
+            ("../01-team".to_string(), file("01-team/README.md"))
+        ]
+    );
+    assert_eq!(
+        rels(&v.backlinks(Path::new("01-team/README.md"))),
+        ["02-context/readme.md", "README.md"]
+    );
     // a click on one follows it to that file
-    assert_eq!(v.url_link(top, "01-team/#people").as_deref(), Some("/01-team/README.md#people"));
-    assert_eq!((v.url_link(top, "03-empty/"), v.url_link(top, "04-none/")), (None, None));
+    assert_eq!(
+        v.url_link(top, "01-team/#people").as_deref(),
+        Some("/01-team/README.md#people")
+    );
+    assert_eq!(
+        (v.url_link(top, "03-empty/"), v.url_link(top, "04-none/")),
+        (None, None)
+    );
     // a note of that name next to the linking note comes first
-    assert_eq!(v.link_index().resolve_url(Path::new("03-empty/Other.md"), "../01-team"), Some("01-team/README.md".into()));
+    assert_eq!(
+        v.link_index()
+            .resolve_url(Path::new("03-empty/Other.md"), "../01-team"),
+        Some("01-team/README.md".into())
+    );
     // the folder is renamed: the link names a folder, not the file, and is not rewritten
     v.rename(Path::new("01-team"), "01-people", &mut ());
-    assert!(v.note(top).unwrap().text.starts_with("[one](01-team/) "), "{}", v.note(top).unwrap().text);
+    assert!(
+        v.note(top).unwrap().text.starts_with("[one](01-team/) "),
+        "{}",
+        v.note(top).unwrap().text
+    );
 }
 
 #[test]
 fn markdown_links_count_as_links_read_from_the_folder_of_their_note() {
     let text = "[up](../B.md#part) [same](My%20Note.md)\n![p](/pic.png) [far](C) [gone](./New.md)\n[web](https://x.org) [out](../../X.md) `[code](../D.md)`";
-    let dir = Dir::new("urls", &[("Sub/A.md", text), ("Sub/My Note.md", ""), ("B.md", "b"), ("C.md", "c"), ("D.md", ""), ("pic.png", "")]);
+    let dir = Dir::new(
+        "urls",
+        &[
+            ("Sub/A.md", text),
+            ("Sub/My Note.md", ""),
+            ("B.md", "b"),
+            ("C.md", "c"),
+            ("D.md", ""),
+            ("pic.png", ""),
+        ],
+    );
     let mut v = dir.open();
     let a = Path::new("Sub/A.md");
     let to = |p: &str| Some(PathBuf::from(p));
-    assert_eq!(v.targets(v.note(a).unwrap()), ["B.md", "Sub/My Note.md", "pic.png", "C.md"].map(PathBuf::from));
+    assert_eq!(
+        v.targets(v.note(a).unwrap()),
+        ["B.md", "Sub/My Note.md", "pic.png", "C.md"].map(PathBuf::from)
+    );
     let file = |p: &str| LinkTo::File(PathBuf::from(p));
-    assert_eq!(v.outgoing(a), [("../B.md".to_string(), file("B.md")), ("My Note.md".to_string(), file("Sub/My Note.md")), ("/pic.png".to_string(), file("pic.png")), ("C".to_string(), file("C.md")), ("Sub/New.md".to_string(), LinkTo::Missing)]);
+    assert_eq!(
+        v.outgoing(a),
+        [
+            ("../B.md".to_string(), file("B.md")),
+            ("My Note.md".to_string(), file("Sub/My Note.md")),
+            ("/pic.png".to_string(), file("pic.png")),
+            ("C".to_string(), file("C.md")),
+            ("Sub/New.md".to_string(), LinkTo::Missing)
+        ]
+    );
     for linked in ["B.md", "Sub/My Note.md", "pic.png", "C.md"] {
-        assert_eq!(rels(&v.backlinks(Path::new(linked))), ["Sub/A.md"], "{linked}");
+        assert_eq!(
+            rels(&v.backlinks(Path::new(linked))),
+            ["Sub/A.md"],
+            "{linked}"
+        );
     }
     assert!(v.backlinks(Path::new("D.md")).is_empty());
-    assert_eq!(v.link_lines(v.note(a).unwrap(), Path::new("pic.png")), ["![p](/pic.png) [far](C) [gone](./New.md)"]);
+    assert_eq!(
+        v.link_lines(v.note(a).unwrap(), Path::new("pic.png")),
+        ["![p](/pic.png) [far](C) [gone](./New.md)"]
+    );
     // what a click on one follows: that very file and its section, or nothing of the vault
-    assert_eq!(v.url_link(a, "../B.md#my%20part \"a title\"").as_deref(), Some("/B.md#my part"));
-    assert_eq!(v.url_link(a, "<My Note.md>").and_then(|t| v.resolve(&t)), to("Sub/My Note.md"));
-    assert_eq!((v.url_link(a, "https://x.org"), v.url_link(a, "#part"), v.url_link(a, "./New.md")), (None, None, None));
+    assert_eq!(
+        v.url_link(a, "../B.md#my%20part \"a title\"").as_deref(),
+        Some("/B.md#my part")
+    );
+    assert_eq!(
+        v.url_link(a, "<My Note.md>").and_then(|t| v.resolve(&t)),
+        to("Sub/My Note.md")
+    );
+    assert_eq!(
+        (
+            v.url_link(a, "https://x.org"),
+            v.url_link(a, "#part"),
+            v.url_link(a, "./New.md")
+        ),
+        (None, None, None)
+    );
     let ix = v.base_index();
-    assert_eq!(ix.rows[ix.rel_index(a).unwrap()].links, ["B.md", "Sub/My Note.md", "pic.png", "C.md", "./New.md", "../../X.md"]);
+    assert_eq!(
+        ix.rows[ix.rel_index(a).unwrap()].links,
+        [
+            "B.md",
+            "Sub/My Note.md",
+            "pic.png",
+            "C.md",
+            "./New.md",
+            "../../X.md"
+        ]
+    );
     drop(ix);
     // another program writes a link: it is one after the vault is read again
     dir.write("C.md", "now [b](B.md) links");
@@ -138,21 +273,61 @@ fn markdown_links_count_as_links_read_from_the_folder_of_their_note() {
 
 #[test]
 fn unlinked_mentions_leave_out_the_note_and_the_notes_linking_to_it() {
-    let dir = Dir::new("mentions", &[("Plan.md", "the plan itself"), ("Linked.md", "[[Plan]] the plan"), ("Named.md", "about the PLAN"), ("Other.md", "nothing")]);
+    let dir = Dir::new(
+        "mentions",
+        &[
+            ("Plan.md", "the plan itself"),
+            ("Linked.md", "[[Plan]] the plan"),
+            ("Named.md", "about the PLAN"),
+            ("Other.md", "nothing"),
+        ],
+    );
     let v = dir.open();
     let found = v.unlinked_mentions(Path::new("Plan.md"), "Plan");
-    assert_eq!(found.iter().map(|i| rel_str(&v.notes[*i].rel)).collect::<Vec<_>>(), ["Named.md"]);
+    assert_eq!(
+        found
+            .iter()
+            .map(|i| rel_str(&v.notes[*i].rel))
+            .collect::<Vec<_>>(),
+        ["Named.md"]
+    );
     // asked again for the same state of the vault: the same list, not worked out anew
-    assert!(Rc::ptr_eq(&found, &v.unlinked_mentions(Path::new("Plan.md"), "Plan")));
+    assert!(Rc::ptr_eq(
+        &found,
+        &v.unlinked_mentions(Path::new("Plan.md"), "Plan")
+    ));
 }
 
 #[test]
 fn search_finds_names_and_lines_and_is_made_anew_after_an_edit() {
-    let dir = Dir::new("search", &[("Apple.md", "red"), ("B.md", "one apple\nno\nApple pie\napple tree\napple four"), ("C.md", "pear")]);
+    let dir = Dir::new(
+        "search",
+        &[
+            ("Apple.md", "red"),
+            ("B.md", "one apple\nno\nApple pie\napple tree\napple four"),
+            ("C.md", "pear"),
+        ],
+    );
     let mut v = dir.open();
     let hits = v.search_hits("apple");
-    let shown: Vec<(String, Vec<String>)> = hits.iter().map(|(i, l)| (rel_str(&v.notes[*i].rel), l.clone())).collect();
-    assert_eq!(shown, [("Apple.md".to_string(), vec![]), ("B.md".to_string(), vec!["one apple".to_string(), "Apple pie".into(), "apple tree".into()])]);
+    let shown: Vec<(String, Vec<String>)> = hits
+        .iter()
+        .map(|(i, l)| (rel_str(&v.notes[*i].rel), l.clone()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Apple.md".to_string(), vec![]),
+            (
+                "B.md".to_string(),
+                vec![
+                    "one apple".to_string(),
+                    "Apple pie".into(),
+                    "apple tree".into()
+                ]
+            )
+        ]
+    );
     assert!(Rc::ptr_eq(&hits, &v.search_hits("apple")));
     let c = Path::new("C.md");
     v.note_mut(c).unwrap().text = "an apple".into();
@@ -163,14 +338,38 @@ fn search_finds_names_and_lines_and_is_made_anew_after_an_edit() {
 /// The lines a search finds come with their numbers, all of them, from the same notes.
 #[test]
 fn search_lines_tell_where_each_hit_is() {
-    let dir = Dir::new("searchlines", &[("Apple.md", "red"), ("B.md", "one apple\nno\n  Apple pie\napple tree\napple four"), ("C.md", "pear")]);
+    let dir = Dir::new(
+        "searchlines",
+        &[
+            ("Apple.md", "red"),
+            ("B.md", "one apple\nno\n  Apple pie\napple tree\napple four"),
+            ("C.md", "pear"),
+        ],
+    );
     let mut v = dir.open();
     let found = v.search_lines("apple");
-    let shown: Vec<(String, Vec<(usize, String)>)> = found.iter().map(|(i, l)| (rel_str(&v.notes[*i].rel), l.clone())).collect();
-    let b = vec![(0, "one apple".to_string()), (2, "Apple pie".into()), (3, "apple tree".into()), (4, "apple four".into())];
-    assert_eq!(shown, [("Apple.md".to_string(), vec![]), ("B.md".to_string(), b)]);
+    let shown: Vec<(String, Vec<(usize, String)>)> = found
+        .iter()
+        .map(|(i, l)| (rel_str(&v.notes[*i].rel), l.clone()))
+        .collect();
+    let b = vec![
+        (0, "one apple".to_string()),
+        (2, "Apple pie".into()),
+        (3, "apple tree".into()),
+        (4, "apple four".into()),
+    ];
+    assert_eq!(
+        shown,
+        [("Apple.md".to_string(), vec![]), ("B.md".to_string(), b)]
+    );
     assert!(Rc::ptr_eq(&found, &v.search_lines("apple")));
-    assert_eq!(found.iter().map(|(i, _)| *i).collect::<Vec<_>>(), v.search_hits("apple").iter().map(|(i, _)| *i).collect::<Vec<_>>());
+    assert_eq!(
+        found.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        v.search_hits("apple")
+            .iter()
+            .map(|(i, _)| *i)
+            .collect::<Vec<_>>()
+    );
     let c = Path::new("C.md");
     v.note_mut(c).unwrap().text = "pear\nan apple".into();
     v.edited(c);
@@ -179,7 +378,14 @@ fn search_lines_tell_where_each_hit_is() {
 
 #[test]
 fn tags_are_counted_in_lower_case() {
-    let dir = Dir::new("tags", &[("A.md", "#Work #home"), ("B.md", "---\ntags: [work]\n---\n#work again"), ("C.md", "no tags")]);
+    let dir = Dir::new(
+        "tags",
+        &[
+            ("A.md", "#Work #home"),
+            ("B.md", "---\ntags: [work]\n---\n#work again"),
+            ("C.md", "no tags"),
+        ],
+    );
     let v = dir.open();
     let tags: Vec<(String, usize)> = v.tags().into_iter().collect();
     assert_eq!(tags, [("#home".to_string(), 1), ("#work".to_string(), 2)]);
@@ -187,13 +393,36 @@ fn tags_are_counted_in_lower_case() {
 
 #[test]
 fn names_and_tree_list_what_completion_and_the_file_list_show() {
-    let dir = Dir::new("names", &[("Note.md", "---\naliases: [Nick]\n---\n# Head"), ("Sub/Deep.md", ""), ("Sub/a.png", "")]);
+    let dir = Dir::new(
+        "names",
+        &[
+            ("Note.md", "---\naliases: [Nick]\n---\n# Head"),
+            ("Sub/Deep.md", ""),
+            ("Sub/a.png", ""),
+        ],
+    );
     let v = dir.open();
-    assert_eq!(*v.link_names(), ["Note", "Nick", "Note#Head", "Deep", "a.png"]);
+    assert_eq!(
+        *v.link_names(),
+        ["Note", "Nick", "Note#Head", "Deep", "a.png"]
+    );
     let tree = v.tree();
     assert_eq!(tree[Path::new("")].folders, [PathBuf::from("Sub")]);
-    assert_eq!(tree[Path::new("")].items, [("Note".to_string(), PathBuf::from("Note.md"), String::new())]);
-    assert_eq!(tree[Path::new("Sub")].items, [("a".to_string(), PathBuf::from("Sub/a.png"), "PNG".to_string()), ("Deep".to_string(), "Sub/Deep.md".into(), String::new())]);
+    assert_eq!(
+        tree[Path::new("")].items,
+        [("Note".to_string(), PathBuf::from("Note.md"), String::new())]
+    );
+    assert_eq!(
+        tree[Path::new("Sub")].items,
+        [
+            (
+                "a".to_string(),
+                PathBuf::from("Sub/a.png"),
+                "PNG".to_string()
+            ),
+            ("Deep".to_string(), "Sub/Deep.md".into(), String::new())
+        ]
+    );
     assert!(Rc::ptr_eq(&tree, &v.tree()) && Rc::ptr_eq(&v.link_names(), &v.link_names()));
 }
 
@@ -235,19 +464,34 @@ fn rescan_picks_up_new_and_gone_files_and_keeps_a_pending_edit() {
     v.note_mut(Path::new("A.md")).unwrap().text = "edited".into();
     v.dirty.insert("A.md".into(), Instant::now());
     assert_eq!(v.rescan(), None);
-    assert_eq!(v.notes.iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(), ["A.md", "B.md", "New.md"]);
+    assert_eq!(
+        v.notes.iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(),
+        ["A.md", "B.md", "New.md"]
+    );
     assert_eq!(v.note(Path::new("A.md")).unwrap().text, "edited");
-    assert_eq!((v.files.clone(), v.folders.clone()), (vec![PathBuf::from("Sub/pic.png")], vec![PathBuf::from("Sub")]));
+    assert_eq!(
+        (v.files.clone(), v.folders.clone()),
+        (
+            vec![PathBuf::from("Sub/pic.png")],
+            vec![PathBuf::from("Sub")]
+        )
+    );
     assert_eq!(v.resolve("New"), Some("New.md".into()));
     assert_eq!(rels(&v.backlinks(Path::new("New.md"))), ["B.md"]);
-    assert!(!Rc::ptr_eq(&names, &v.link_names()) && v.link_names().contains(&"pic.png".to_string()));
+    assert!(
+        !Rc::ptr_eq(&names, &v.link_names()) && v.link_names().contains(&"pic.png".to_string())
+    );
 }
 
 #[test]
 fn reset_forgets_the_vault_that_was_open() {
-    let (one, two) = (Dir::new("reset-one", &[("A.md", "[[B]]"), ("B.md", "")]), Dir::new("reset-two", &[("A.md", "other")]));
+    let (one, two) = (
+        Dir::new("reset-one", &[("A.md", "[[B]]"), ("B.md", "")]),
+        Dir::new("reset-two", &[("A.md", "other")]),
+    );
     let mut v = one.open();
-    v.written.insert("A.md".into(), ("[[B]]".into(), Instant::now()));
+    v.written
+        .insert("A.md".into(), ("[[B]]".into(), Instant::now()));
     v.conflicts.push("A.md".into());
     v.reset(two.0.clone());
     assert!(v.notes.is_empty() && v.written.is_empty() && v.conflicts.is_empty());
@@ -258,13 +502,26 @@ fn reset_forgets_the_vault_that_was_open() {
 
 #[test]
 fn base_index_reads_only_the_rows_of_edited_notes() {
-    let dir = Dir::new("bases", &[("A.md", "---\nstatus: open\n---\n#t [[B]]"), ("B.md", "b"), ("pic.png", "12345")]);
+    let dir = Dir::new(
+        "bases",
+        &[
+            ("A.md", "---\nstatus: open\n---\n#t [[B]]"),
+            ("B.md", "b"),
+            ("pic.png", "12345"),
+        ],
+    );
     let mut v = dir.open();
     let before = BASE_INDEX_ROWS.get();
     let ix = v.base_index();
     assert_eq!(BASE_INDEX_ROWS.get() - before, 2);
-    assert_eq!(ix.rows.iter().map(|r| rel_str(&r.rel)).collect::<Vec<_>>(), ["A.md", "B.md", "pic.png"]);
-    assert_eq!((ix.rows[0].tags.clone(), ix.rows[0].links.clone()), (vec!["#t".to_string()], vec!["B".to_string()]));
+    assert_eq!(
+        ix.rows.iter().map(|r| rel_str(&r.rel)).collect::<Vec<_>>(),
+        ["A.md", "B.md", "pic.png"]
+    );
+    assert_eq!(
+        (ix.rows[0].tags.clone(), ix.rows[0].links.clone()),
+        (vec!["#t".to_string()], vec!["B".to_string()])
+    );
     assert_eq!(ix.rows[0].source.len(), 1);
     assert_eq!((ix.rows[2].ext.as_str(), ix.rows[2].size), ("png", 5.0));
     assert!(Rc::ptr_eq(&ix, &v.base_index()));
@@ -290,7 +547,8 @@ fn base_index_reads_only_the_rows_of_edited_notes() {
 #[test]
 fn scan_leaves_out_folders_linked_into_a_loop() {
     use std::os::unix::fs::symlink;
-    let base = std::env::temp_dir().join(format!("notesvault-scan-loop-test-{}", std::process::id()));
+    let base =
+        std::env::temp_dir().join(format!("notesvault-scan-loop-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let (dir, out) = (base.join("Vault"), base.join("Outside"));
     fs::create_dir_all(dir.join("A/Deep")).unwrap();
@@ -309,42 +567,119 @@ fn scan_leaves_out_folders_linked_into_a_loop() {
     let v = Vault::open(dir.clone());
     let mut notes: Vec<String> = v.notes.iter().map(|n| rel_str(&n.rel)).collect();
     notes.sort();
-    assert_eq!(notes, ["A/Deep/N.md", "A/ToB/M.md", "B/M.md", "B/ToA/Deep/N.md", "Linked/In/O.md", "Linked2/In/O.md"]);
+    assert_eq!(
+        notes,
+        [
+            "A/Deep/N.md",
+            "A/ToB/M.md",
+            "B/M.md",
+            "B/ToA/Deep/N.md",
+            "Linked/In/O.md",
+            "Linked2/In/O.md"
+        ]
+    );
     let mut folders: Vec<String> = v.folders.iter().map(|f| rel_str(f)).collect();
     folders.sort();
-    assert_eq!(folders, ["A", "A/Deep", "A/ToB", "B", "B/ToA", "B/ToA/Deep", "Linked", "Linked/In", "Linked2", "Linked2/In"]);
+    assert_eq!(
+        folders,
+        [
+            "A",
+            "A/Deep",
+            "A/ToB",
+            "B",
+            "B/ToA",
+            "B/ToA/Deep",
+            "Linked",
+            "Linked/In",
+            "Linked2",
+            "Linked2/In"
+        ]
+    );
     let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
 fn rescan_checks_each_note_at_most_once_against_saved_baselines() {
-    let mut notes: Vec<_> = (0..64).map(|i| Note::new(format!("Note-{i}.md").into(), "saved".into())).collect();
-    let mut written: HashMap<_, _> = notes.iter().step_by(4).map(|n| (n.rel.clone(), (n.text.clone(), Instant::now()))).collect();
+    let mut notes: Vec<_> = (0..64)
+        .map(|i| Note::new(format!("Note-{i}.md").into(), "saved".into()))
+        .collect();
+    let mut written: HashMap<_, _> = notes
+        .iter()
+        .step_by(4)
+        .map(|n| (n.rel.clone(), (n.text.clone(), Instant::now())))
+        .collect();
     notes[0].text = "external edit".into();
 
     let visits = std::cell::Cell::new(0);
-    reconcile_saved_notes(&mut written, notes.iter().inspect(|_| visits.set(visits.get() + 1)));
+    reconcile_saved_notes(
+        &mut written,
+        notes.iter().inspect(|_| visits.set(visits.get() + 1)),
+    );
 
     for (i, n) in notes.iter().enumerate() {
-        assert_eq!(written.contains_key(&n.rel), i != 0 && i % 4 == 0, "{}", n.rel.display());
+        assert_eq!(
+            written.contains_key(&n.rel),
+            i != 0 && i % 4 == 0,
+            "{}",
+            n.rel.display()
+        );
     }
-    assert!(visits.get() <= notes.len(), "examined {} notes for {} scanned notes", visits.get(), notes.len());
+    assert!(
+        visits.get() <= notes.len(),
+        "examined {} notes for {} scanned notes",
+        visits.get(),
+        notes.len()
+    );
 }
 
 /// What stands in a fenced block is no heading and no tag, whatever sign fences it: tildes,
 /// and a longer fence with a shorter one inside. What follows the closing line is read again.
 #[test]
 fn fenced_code_gives_no_headings_and_no_tags() {
-    for text in ["~~~\n# Example #demo\n~~~\n# Real #tag", "````md\n```\n# Example #demo\n```\n# Still #demo\n````\n# Real #tag", "```\n# Example #demo\n~~~\n``` x\n```\n# Real #tag"] {
+    for text in [
+        "~~~\n# Example #demo\n~~~\n# Real #tag",
+        "````md\n```\n# Example #demo\n```\n# Still #demo\n````\n# Real #tag",
+        "```\n# Example #demo\n~~~\n``` x\n```\n# Real #tag",
+    ] {
         let n = Note::new(PathBuf::from("N.md"), text.to_string());
-        assert_eq!(n.headings.iter().map(|(_, h, _)| h.as_str()).collect::<Vec<_>>(), ["Real #tag"], "{text}");
+        assert_eq!(
+            n.headings
+                .iter()
+                .map(|(_, h, _)| h.as_str())
+                .collect::<Vec<_>>(),
+            ["Real #tag"],
+            "{text}"
+        );
         assert_eq!(n.tags, ["#tag"], "{text}");
         let lines: Vec<&str> = text.split('\n').collect();
         let real = lines.len() - 1;
         assert_eq!(crate::md::foldable(&lines), [0usize; 0], "{text}");
-        assert_eq!((crate::md::section(&lines, "Real #tag"), crate::md::section(&lines, "Example #demo")), (Some((real, real + 1)), None), "{text}");
-        assert_eq!(crate::md::blocks(&lines), [(0, real), (real, real + 1)], "{text}");
-        assert_eq!(crate::md::source_marks(text, 0..lines.len()).iter().filter(|m| m.3 != crate::md::Mark::Code).map(|m| m.0).collect::<Vec<_>>(), [real], "{text}");
-        assert_eq!(crate::md::slides_of(&text.replace("# Example", "---")).len(), 1, "{text}");
+        assert_eq!(
+            (
+                crate::md::section(&lines, "Real #tag"),
+                crate::md::section(&lines, "Example #demo")
+            ),
+            (Some((real, real + 1)), None),
+            "{text}"
+        );
+        assert_eq!(
+            crate::md::blocks(&lines),
+            [(0, real), (real, real + 1)],
+            "{text}"
+        );
+        assert_eq!(
+            crate::md::source_marks(text, 0..lines.len())
+                .iter()
+                .filter(|m| m.3 != crate::md::Mark::Code)
+                .map(|m| m.0)
+                .collect::<Vec<_>>(),
+            [real],
+            "{text}"
+        );
+        assert_eq!(
+            crate::md::slides_of(&text.replace("# Example", "---")).len(),
+            1,
+            "{text}"
+        );
     }
 }

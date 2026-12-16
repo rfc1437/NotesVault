@@ -43,9 +43,13 @@ impl PdfView {
                 sh.lock().unwrap().err = Some(e);
                 ctx.request_repaint();
             };
-            let Ok(data) = std::fs::read(&path) else { return fail("The file could not be read.".into()) };
+            let Ok(data) = std::fs::read(&path) else {
+                return fail("The file could not be read.".into());
+            };
             // (the pages are rendered by `notes_content::pdf`; this thread asks for them)
-            let Some(pdf) = notes_content::pdf::Pdf::open(data) else { return fail("This PDF could not be opened.".into()) };
+            let Some(pdf) = notes_content::pdf::Pdf::open(data) else {
+                return fail("This PDF could not be opened.".into());
+            };
             sh.lock().unwrap().sizes = pdf.sizes();
             ctx.request_repaint();
             let renderer = pdf.renderer();
@@ -53,13 +57,23 @@ impl PdfView {
                 if Arc::strong_count(&sh) == 1 {
                     break; // the viewer was closed: what it still asked for is not rendered
                 }
-                let Some(page) = renderer.page(i, SCALE) else { continue };
-                let img = ColorImage::from_rgba_premultiplied([page.width, page.height], &page.rgba);
+                let Some(page) = renderer.page(i, SCALE) else {
+                    continue;
+                };
+                let img =
+                    ColorImage::from_rgba_premultiplied([page.width, page.height], &page.rgba);
                 sh.lock().unwrap().done.insert(i, img);
                 ctx.request_repaint();
             }
         });
-        PdfView { shared, asked: vec![], tex: HashMap::new(), req, zoom: 1.0, seen: Instant::now() }
+        PdfView {
+            shared,
+            asked: vec![],
+            tex: HashMap::new(),
+            req,
+            zoom: 1.0,
+            seen: Instant::now(),
+        }
     }
 
     /// Ask for the picture of a page that is `near` the visible ones, once. Only the pages
@@ -81,7 +95,14 @@ impl PdfView {
         let (sizes, err) = {
             let mut sh = self.shared.lock().unwrap();
             for (i, img) in sh.done.drain() {
-                self.tex.insert(i, ui.ctx().load_texture(format!("pdf{}#{i}", id.display()), img, egui::TextureOptions::LINEAR));
+                self.tex.insert(
+                    i,
+                    ui.ctx().load_texture(
+                        format!("pdf{}#{i}", id.display()),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    ),
+                );
             }
             (sh.sizes.clone(), sh.err.clone())
         };
@@ -95,16 +116,30 @@ impl PdfView {
         }
         self.asked.resize(sizes.len(), false);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} pages", sizes.len())).size(12.5).color(p.muted));
-            if ui.small_button("−").on_hover_text(crate::i18n::tr("Zoom out")).clicked() {
+            ui.label(
+                RichText::new(format!("{} pages", sizes.len()))
+                    .size(12.5)
+                    .color(p.muted),
+            );
+            if ui
+                .small_button("−")
+                .on_hover_text(crate::i18n::tr("Zoom out"))
+                .clicked()
+            {
                 self.zoom = (self.zoom / 1.2).max(0.3);
             }
             ui.label(RichText::new(format!("{:.0}%", self.zoom * 100.0)).size(12.5));
-            if ui.small_button("+").on_hover_text(crate::i18n::tr("Zoom in")).clicked() {
+            if ui
+                .small_button("+")
+                .on_hover_text(crate::i18n::tr("Zoom in"))
+                .clicked()
+            {
                 self.zoom = (self.zoom * 1.2).min(4.0);
             }
         });
-        let mut area = egui::ScrollArea::both().id_salt(("pdf", id)).auto_shrink([false, true]);
+        let mut area = egui::ScrollArea::both()
+            .id_salt(("pdf", id))
+            .auto_shrink([false, true]);
         if let Some(h) = max_h {
             area = area.max_height(h);
         }
@@ -121,17 +156,35 @@ impl PdfView {
                         self.page_seen(i, true, true);
                     }
                     if ui.is_rect_visible(r.expand(4.0 * size.y)) {
-                        AROUND.with(|a| a.borrow_mut().entry(id.to_path_buf()).or_default().insert(i));
+                        AROUND.with(|a| {
+                            a.borrow_mut()
+                                .entry(id.to_path_buf())
+                                .or_default()
+                                .insert(i)
+                        });
                     }
                     match self.tex.get(&i) {
                         Some(t) => {
-                            ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                            ui.painter().image(
+                                t.id(),
+                                r,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                Color32::WHITE,
+                            );
                         }
                         None => {
                             ui.painter().rect_filled(r, 0.0, Color32::from_gray(245));
                         }
                     }
-                    ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
+                    ui.painter().rect_stroke(
+                        r,
+                        0.0,
+                        Stroke::new(1.0, p.border),
+                        egui::StrokeKind::Outside,
+                    );
                     ui.add_space(10.0);
                 }
             });
@@ -171,7 +224,12 @@ pub fn gc(ctx: &egui::Context) {
         // the pages that left every view of this frame give up their pictures
         for (path, around) in AROUND.with(|a| a.take()) {
             if let Some(v) = m.get_mut(&path) {
-                let gone: Vec<usize> = v.tex.keys().filter(|i| !around.contains(i)).copied().collect();
+                let gone: Vec<usize> = v
+                    .tex
+                    .keys()
+                    .filter(|i| !around.contains(i))
+                    .copied()
+                    .collect();
                 gone.into_iter().for_each(|i| v.page_seen(i, false, false));
             }
         }
@@ -196,16 +254,22 @@ fn mmss(d: Duration) -> String {
 fn start(a: &mut Audio, path: &Path) -> Result<(), String> {
     use rodio::Source;
     if a.sink.is_none() {
-        let mut s = rodio::stream::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("No audio output: {e}"))?;
+        let mut s = rodio::stream::DeviceSinkBuilder::open_default_sink()
+            .map_err(|e| format!("No audio output: {e}"))?;
         s.log_on_drop(false);
         a.sink = Some(s);
     }
     let file = std::fs::File::open(path).map_err(|_| "The file could not be read.".to_string())?;
-    let dec = rodio::Decoder::new(std::io::BufReader::new(file)).map_err(|_| "This audio format is not supported.".to_string())?;
+    let dec = rodio::Decoder::new(std::io::BufReader::new(file))
+        .map_err(|_| "This audio format is not supported.".to_string())?;
     let total = dec.total_duration();
     let player = rodio::Player::connect_new(a.sink.as_ref().unwrap().mixer());
     player.append(dec);
-    a.playing = Some(Playing { path: path.to_path_buf(), player, total });
+    a.playing = Some(Playing {
+        path: path.to_path_buf(),
+        player,
+        total,
+    });
     Ok(())
 }
 
@@ -214,44 +278,94 @@ fn audio_ui(ui: &mut egui::Ui, path: &Path, p: &Pal) {
         let mut a = a.borrow_mut();
         let mine = a.playing.as_ref().is_some_and(|pl| pl.path == path);
         let (pos, total, paused) = match (&a.playing, mine) {
-            (Some(pl), true) => (pl.player.get_pos(), pl.total, pl.player.is_paused() || pl.player.empty()),
+            (Some(pl), true) => (
+                pl.player.get_pos(),
+                pl.total,
+                pl.player.is_paused() || pl.player.empty(),
+            ),
             _ => (Duration::ZERO, None, true),
         };
         let mut err = None;
-        egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(20.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.set_width(ui.available_width().min(520.0));
-            ui.horizontal(|ui| {
-                let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                ui.painter().circle_filled(r.center(), 13.0, if resp.hovered() { p.accent } else { p.accent.gamma_multiply(0.85) });
-                crate::icons::draw(ui.painter(), r.shrink(5.0), if paused { "play" } else { "pause" }, Color32::WHITE);
-                if resp.on_hover_text(if paused { "Play" } else { "Pause" }).clicked() {
-                    match (&a.playing, mine) {
-                        (Some(pl), true) if !pl.player.empty() => {
-                            if paused {
-                                pl.player.play();
-                            } else {
-                                pl.player.pause();
+        egui::Frame::new()
+            .fill(p.side)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(20.0)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width().min(520.0));
+                ui.horizontal(|ui| {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                    ui.painter().circle_filled(
+                        r.center(),
+                        13.0,
+                        if resp.hovered() {
+                            p.accent
+                        } else {
+                            p.accent.gamma_multiply(0.85)
+                        },
+                    );
+                    crate::icons::draw(
+                        ui.painter(),
+                        r.shrink(5.0),
+                        if paused { "play" } else { "pause" },
+                        Color32::WHITE,
+                    );
+                    if resp
+                        .on_hover_text(if paused { "Play" } else { "Pause" })
+                        .clicked()
+                    {
+                        match (&a.playing, mine) {
+                            (Some(pl), true) if !pl.player.empty() => {
+                                if paused {
+                                    pl.player.play();
+                                } else {
+                                    pl.player.pause();
+                                }
                             }
-                        }
-                        _ => {
-                            if let Err(e) = start(&mut a, path) {
-                                err = Some(e);
+                            _ => {
+                                if let Err(e) = start(&mut a, path) {
+                                    err = Some(e);
+                                }
                             }
                         }
                     }
-                }
-                let tot = total.unwrap_or(Duration::ZERO);
-                ui.label(RichText::new(format!("{} / {}", mmss(pos), if total.is_some() { mmss(tot) } else { "–:––".into() })).size(12.5).monospace().color(p.muted));
-                let mut f = if tot.is_zero() { 0.0 } else { pos.as_secs_f32() / tot.as_secs_f32() };
-                ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(60.0);
-                let s = ui.add_enabled(mine && !tot.is_zero(), egui::Slider::new(&mut f, 0.0..=1.0).show_value(false));
-                if s.changed()
-                    && let Some(pl) = &a.playing {
+                    let tot = total.unwrap_or(Duration::ZERO);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} / {}",
+                            mmss(pos),
+                            if total.is_some() {
+                                mmss(tot)
+                            } else {
+                                "–:––".into()
+                            }
+                        ))
+                        .size(12.5)
+                        .monospace()
+                        .color(p.muted),
+                    );
+                    let mut f = if tot.is_zero() {
+                        0.0
+                    } else {
+                        pos.as_secs_f32() / tot.as_secs_f32()
+                    };
+                    ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(60.0);
+                    let s = ui.add_enabled(
+                        mine && !tot.is_zero(),
+                        egui::Slider::new(&mut f, 0.0..=1.0).show_value(false),
+                    );
+                    if s.changed()
+                        && let Some(pl) = &a.playing
+                    {
                         let _ = pl.player.try_seek(tot.mul_f32(f));
                     }
-                ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).size(12.5).color(p.muted));
+                    ui.label(
+                        RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
+                            .size(12.5)
+                            .color(p.muted),
+                    );
+                });
             });
-        });
         if let Some(e) = err {
             ui.label(RichText::new(e).size(12.5).color(p.muted));
         }
@@ -266,7 +380,9 @@ pub fn view(ui: &mut egui::Ui, path: &Path, p: &Pal) {
     if is_audio(path) {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
-            ui.label(crate::md::bold(RichText::new(path.file_stem().unwrap_or_default().to_string_lossy()).size(22.0)));
+            ui.label(crate::md::bold(
+                RichText::new(path.file_stem().unwrap_or_default().to_string_lossy()).size(22.0),
+            ));
             ui.add_space(12.0);
             audio_ui(ui, path, p);
         });
@@ -274,8 +390,12 @@ pub fn view(ui: &mut egui::Ui, path: &Path, p: &Pal) {
     }
     PDFS.with(|m| {
         let mut m = m.borrow_mut();
-        let v = m.entry(path.to_path_buf()).or_insert_with(|| PdfView::open(path, ui.ctx()));
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 6)).show(ui, |ui| v.ui(ui, path, p, None));
+        let v = m
+            .entry(path.to_path_buf())
+            .or_insert_with(|| PdfView::open(path, ui.ctx()));
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(16, 6))
+            .show(ui, |ui| v.ui(ui, path, p, None));
     });
 }
 
@@ -287,11 +407,17 @@ pub fn embed(ui: &mut egui::Ui, path: &Path, p: &Pal) {
     }
     PDFS.with(|m| {
         let mut m = m.borrow_mut();
-        let v = m.entry(path.to_path_buf()).or_insert_with(|| PdfView::open(path, ui.ctx()));
-        egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            v.ui(ui, path, p, Some(480.0));
-        });
+        let v = m
+            .entry(path.to_path_buf())
+            .or_insert_with(|| PdfView::open(path, ui.ctx()));
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(6.0)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                v.ui(ui, path, p, Some(480.0));
+            });
     });
 }
 
@@ -304,7 +430,14 @@ mod tests {
         use super::*;
         let ctx = egui::Context::default();
         let (req, rx) = channel::<usize>();
-        let mut v = PdfView { shared: Default::default(), asked: vec![false; 3], tex: HashMap::new(), req, zoom: 1.0, seen: Instant::now() };
+        let mut v = PdfView {
+            shared: Default::default(),
+            asked: vec![false; 3],
+            tex: HashMap::new(),
+            req,
+            zoom: 1.0,
+            seen: Instant::now(),
+        };
         for _ in 0..3 {
             v.page_seen(1, true, true);
             v.page_seen(1, false, false); // far away, the picture has not arrived
@@ -312,7 +445,8 @@ mod tests {
         v.page_seen(1, true, true);
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1]);
         let img = ColorImage::from_rgba_premultiplied([1, 1], &[255; 4]);
-        v.tex.insert(1, ctx.load_texture("t", img, egui::TextureOptions::LINEAR));
+        v.tex
+            .insert(1, ctx.load_texture("t", img, egui::TextureOptions::LINEAR));
         v.page_seen(1, false, true); // near enough to keep
         assert!(v.tex.contains_key(&1));
         v.page_seen(1, false, false);
@@ -333,41 +467,84 @@ mod shared_pdf_regressions {
         let (req, worker) = channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         shared.lock().unwrap().sizes = vec![(100.0, 100.0); 100];
-        let view = PdfView { shared: shared.clone(), asked: vec![], tex: HashMap::new(), req, zoom: 1.0, seen: Instant::now() };
+        let view = PdfView {
+            shared: shared.clone(),
+            asked: vec![],
+            tex: HashMap::new(),
+            req,
+            zoom: 1.0,
+            seen: Instant::now(),
+        };
         PDFS.with(|pdfs| pdfs.borrow_mut().insert(path.into(), view));
         let mut requests = [0; 100];
         for frame in 0..10 {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 600.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(400.0, 600.0),
+                )),
                 ..Default::default()
             };
             ctx.run_ui(input, |ui| {
-                let panes: &[usize] = if frame >= 7 { &[0] } else if frame % 2 == 0 { &[0, 1] } else { &[1, 0] };
+                let panes: &[usize] = if frame >= 7 {
+                    &[0]
+                } else if frame % 2 == 0 {
+                    &[0, 1]
+                } else {
+                    &[1, 0]
+                };
                 for &pane in panes {
                     ui.push_id(pane, |ui| {
                         if frame == 0 {
                             // Set the second pane's initial scroll position at the bottom.
                             let offset = if pane == 0 { 0.0 } else { 100_000.0 };
-                            egui::ScrollArea::both().id_salt(("pdf", path)).max_height(160.0).vertical_scroll_offset(offset).show(ui, |ui| {
-                                ui.allocate_space(Vec2::new(100.0, 15_000.0));
-                            });
+                            egui::ScrollArea::both()
+                                .id_salt(("pdf", path))
+                                .max_height(160.0)
+                                .vertical_scroll_offset(offset)
+                                .show(ui, |ui| {
+                                    ui.allocate_space(Vec2::new(100.0, 15_000.0));
+                                });
                         } else {
-                            PDFS.with(|pdfs| pdfs.borrow_mut().get_mut(path).unwrap().ui(ui, path, &crate::md::pal(false), Some(160.0)));
+                            PDFS.with(|pdfs| {
+                                pdfs.borrow_mut().get_mut(path).unwrap().ui(
+                                    ui,
+                                    path,
+                                    &crate::md::pal(false),
+                                    Some(160.0),
+                                )
+                            });
                         }
                     });
                 }
                 gc(&ctx);
-            }).textures_delta.clear();
+            })
+            .textures_delta
+            .clear();
             // Deterministic worker: each real render request finishes before the next frame.
             for i in worker.try_iter() {
                 requests[i] += 1;
-                shared.lock().unwrap().done.insert(i, ColorImage::from_rgba_premultiplied([1, 1], &[255; 4]));
+                shared
+                    .lock()
+                    .unwrap()
+                    .done
+                    .insert(i, ColorImage::from_rgba_premultiplied([1, 1], &[255; 4]));
             }
         }
         let view = PDFS.with(|pdfs| pdfs.borrow_mut().remove(path).unwrap());
-        assert!(requests[0] > 0 && requests[50..].iter().any(|&n| n > 0), "both page ranges must have been visible");
-        let repeated: Vec<_> = requests.iter().enumerate().filter(|(_, n)| **n > 1).collect();
-        assert!(repeated.is_empty(), "stationary panes repeated render requests: {repeated:?}");
+        assert!(
+            requests[0] > 0 && requests[50..].iter().any(|&n| n > 0),
+            "both page ranges must have been visible"
+        );
+        let repeated: Vec<_> = requests
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n > 1)
+            .collect();
+        assert!(
+            repeated.is_empty(),
+            "stationary panes repeated render requests: {repeated:?}"
+        );
         assert!(view.tex.contains_key(&0) && view.tex.keys().all(|&page| page < 50));
     }
 }

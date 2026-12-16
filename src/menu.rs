@@ -42,13 +42,29 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
     vec![
         (
             "Notes Vault",
-            vec![Os(Os::About), Sep, I("settings", "Preferences…", "CmdOrCtrl+,"), Sep, Os(Os::Services), Sep, Os(Os::Hide), Os(Os::HideOthers), Os(Os::ShowAll), Sep, Os(Os::Quit)],
+            vec![
+                Os(Os::About),
+                Sep,
+                I("settings", "Preferences…", "CmdOrCtrl+,"),
+                Sep,
+                Os(Os::Services),
+                Sep,
+                Os(Os::Hide),
+                Os(Os::HideOthers),
+                Os(Os::ShowAll),
+                Sep,
+                Os(Os::Quit),
+            ],
         ),
         (
             "File",
             vec![
                 I("new_note", "New Note", "CmdOrCtrl+N"),
-                I("new_note_right", "New Note to the Right", "CmdOrCtrl+Shift+N"),
+                I(
+                    "new_note_right",
+                    "New Note to the Right",
+                    "CmdOrCtrl+Shift+N",
+                ),
                 I("new_tab", "New Tab", "CmdOrCtrl+T"),
                 I("new_window", "New Window", ""),
                 Sep,
@@ -81,8 +97,23 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 I("find", "Find", "CmdOrCtrl+F"),
                 I("replace", "Replace", "CmdOrCtrl+Alt+F"),
                 Sep,
-                Sub("Substitutions", vec![I("show_subst", "Show Substitutions", ""), Sep, Check("smart_quotes", "Smart Quotes", ""), Check("smart_dashes", "Smart Dashes", ""), Check("text_replace", "Text Replacement", "")]),
-                Sub("Speech", vec![I("speak", "Start Speaking", ""), I("stop_speak", "Stop Speaking", "")]),
+                Sub(
+                    "Substitutions",
+                    vec![
+                        I("show_subst", "Show Substitutions", ""),
+                        Sep,
+                        Check("smart_quotes", "Smart Quotes", ""),
+                        Check("smart_dashes", "Smart Dashes", ""),
+                        Check("text_replace", "Text Replacement", ""),
+                    ],
+                ),
+                Sub(
+                    "Speech",
+                    vec![
+                        I("speak", "Start Speaking", ""),
+                        I("stop_speak", "Stop Speaking", ""),
+                    ],
+                ),
             ],
         ),
         (
@@ -104,7 +135,16 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 Sep,
                 I("ins_attachment", "Insert Attachment…", ""),
                 Sep,
-                Sub("Folding", vec![I("fold_all", "Fold All", ""), I("unfold_all", "Unfold All", ""), Sep, I("fold_more", "Fold More", ""), I("fold_less", "Fold Less", "")]),
+                Sub(
+                    "Folding",
+                    vec![
+                        I("fold_all", "Fold All", ""),
+                        I("unfold_all", "Unfold All", ""),
+                        Sep,
+                        I("fold_more", "Fold More", ""),
+                        I("fold_less", "Fold Less", ""),
+                    ],
+                ),
             ],
         ),
         (
@@ -155,7 +195,18 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 Os(Os::Fullscreen),
             ],
         ),
-        ("Window", vec![Os(Os::Minimize), Os(Os::Zoom), Sep, I("pop_out", "Move To New Window", ""), Sep, Check("on_top", "Always on Top", ""), Os(Os::Front)]),
+        (
+            "Window",
+            vec![
+                Os(Os::Minimize),
+                Os(Os::Zoom),
+                Sep,
+                I("pop_out", "Move To New Window", ""),
+                Sep,
+                Check("on_top", "Always on Top", ""),
+                Os(Os::Front),
+            ],
+        ),
         (
             "Help",
             vec![
@@ -227,24 +278,41 @@ fn fill_recent(sub: &muda::Submenu, items: &[(String, String)]) {
     if !items.is_empty() {
         let _ = sub.append(&PredefinedMenuItem::separator());
     }
-    let _ = sub.append(&MenuItem::with_id("clear_recent", crate::i18n::tr("Clear Recent"), !items.is_empty(), None));
+    let _ = sub.append(&MenuItem::with_id(
+        "clear_recent",
+        crate::i18n::tr("Clear Recent"),
+        !items.is_empty(),
+        None,
+    ));
 }
 
 /// Install the native menu bar and return the queue its clicks land in.
 /// `checked` gives the start state of check-mark items.
 #[cfg(target_os = "macos")]
 pub fn install(ctx: egui::Context, checked: &dyn Fn(&str) -> bool) -> Queue {
-    use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, accelerator::Accelerator};
+    use muda::{
+        CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+        accelerator::Accelerator,
+    };
     fn fill(sub: &Submenu, items: Vec<M>, checked: &dyn Fn(&str) -> bool) {
         for m in items {
             let _ = match m {
                 I(id, label, acc) => {
-                    let acc: Option<Accelerator> = if acc.is_empty() { None } else { acc.parse().ok() };
+                    let acc: Option<Accelerator> = if acc.is_empty() {
+                        None
+                    } else {
+                        acc.parse().ok()
+                    };
                     sub.append(&MenuItem::with_id(id, crate::i18n::tr(label), true, acc))
                 }
                 Check(id, label, acc) => {
-                    let acc: Option<Accelerator> = if acc.is_empty() { None } else { acc.parse().ok() };
-                    let item = CheckMenuItem::with_id(id, crate::i18n::tr(label), true, checked(id), acc);
+                    let acc: Option<Accelerator> = if acc.is_empty() {
+                        None
+                    } else {
+                        acc.parse().ok()
+                    };
+                    let item =
+                        CheckMenuItem::with_id(id, crate::i18n::tr(label), true, checked(id), acc);
                     CHECKS.with(|c| c.borrow_mut().push((id, item.clone(), (checked(id), true))));
                     sub.append(&item)
                 }
@@ -266,7 +334,12 @@ pub fn install(ctx: egui::Context, checked: &dyn Fn(&str) -> bool) -> Queue {
                     if !names.is_empty() {
                         let _ = sub.append(&PredefinedMenuItem::separator());
                     }
-                    sub.append(&MenuItem::with_id("copy_uri", crate::i18n::tr("Copy NotesVault URL"), true, None))
+                    sub.append(&MenuItem::with_id(
+                        "copy_uri",
+                        crate::i18n::tr("Copy NotesVault URL"),
+                        true,
+                        None,
+                    ))
                 }
                 Sep => sub.append(&PredefinedMenuItem::separator()),
                 Os(o) => sub.append(&match o {
@@ -315,17 +388,30 @@ fn egui_items(ui: &mut egui::Ui, items: Vec<M>, queue: &Queue, checked: &dyn Fn(
     for m in items {
         match m {
             I(id, label, acc) => {
-                if ui.add(egui::Button::new(crate::i18n::tr(label)).shortcut_text(shortcut_text(acc))).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(crate::i18n::tr(label)).shortcut_text(shortcut_text(acc)),
+                    )
+                    .clicked()
+                {
                     push(ui, id);
                 }
             }
             Check(id, label, acc) => {
-                if ui.add(egui::Button::selectable(checked(id), crate::i18n::tr(label)).shortcut_text(shortcut_text(acc))).clicked() {
+                if ui
+                    .add(
+                        egui::Button::selectable(checked(id), crate::i18n::tr(label))
+                            .shortcut_text(shortcut_text(acc)),
+                    )
+                    .clicked()
+                {
                     push(ui, id);
                 }
             }
             Sub(title, items) => {
-                ui.menu_button(crate::i18n::tr(title), |ui| egui_items(ui, items, queue, checked));
+                ui.menu_button(crate::i18n::tr(title), |ui| {
+                    egui_items(ui, items, queue, checked)
+                });
             }
             Recent => {
                 let items = RECENT.with(|r| r.borrow().clone());
@@ -334,7 +420,13 @@ fn egui_items(ui: &mut egui::Ui, items: Vec<M>, queue: &Queue, checked: &dyn Fn(
                         push(ui, id);
                     }
                 }
-                if ui.add_enabled(!items.is_empty(), egui::Button::new(crate::i18n::tr("Clear Recent"))).clicked() {
+                if ui
+                    .add_enabled(
+                        !items.is_empty(),
+                        egui::Button::new(crate::i18n::tr("Clear Recent")),
+                    )
+                    .clicked()
+                {
                     push(ui, "clear_recent");
                 }
             }
@@ -358,7 +450,9 @@ pub fn egui_menu(ui: &mut egui::Ui, queue: &Queue, checked: &dyn Fn(&str) -> boo
     let hovered = resp.hovered();
     let open = egui::Popup::menu(&resp).show(|ui| {
         for (title, items) in menus().into_iter().skip(1) {
-            ui.menu_button(crate::i18n::tr(title), |ui| egui_items(ui, items, queue, checked));
+            ui.menu_button(crate::i18n::tr(title), |ui| {
+                egui_items(ui, items, queue, checked)
+            });
         }
         ui.separator();
         if ui.button(crate::i18n::tr("Preferences…")).clicked() {
@@ -381,7 +475,21 @@ pub fn shortcuts() -> Vec<(&'static str, egui::Modifiers, egui::Key)> {
     fn walk(items: Vec<M>, out: &mut Vec<(&'static str, egui::Modifiers, egui::Key)>) {
         for m in items {
             match m {
-                I(id, _, acc) | Check(id, _, acc) if !acc.is_empty() && !["undo", "redo", "cut", "copy", "paste", "select_all", "zoom_reset", "zoom_in", "zoom_out"].contains(&id) => {
+                I(id, _, acc) | Check(id, _, acc)
+                    if !acc.is_empty()
+                        && ![
+                            "undo",
+                            "redo",
+                            "cut",
+                            "copy",
+                            "paste",
+                            "select_all",
+                            "zoom_reset",
+                            "zoom_in",
+                            "zoom_out",
+                        ]
+                        .contains(&id) =>
+                {
                     let mut mods = egui::Modifiers::NONE;
                     let mut key = None;
                     for part in acc.split('+') {

@@ -29,7 +29,10 @@ impl From<LiveEdit> for Edit {
 
 impl From<Edit> for LiveEdit {
     fn from(e: Edit) -> Self {
-        LiveEdit { start: e.start as u32, count: e.count as u32 }
+        LiveEdit {
+            start: e.start as u32,
+            count: e.count as u32,
+        }
     }
 }
 
@@ -55,7 +58,12 @@ fn opened(text: &str, lines: &[&str], edit: Edit) -> LiveBlock {
     let from = starts[s].min(text.len());
     let to = if e > s { starts[e] - 1 } else { from };
     let units = units_at(text, [from, to]);
-    LiveBlock { edit: Edit::new(s, e - s).into(), start: units[0], end: units[1], text: edit.text(lines) }
+    LiveBlock {
+        edit: Edit::new(s, e - s).into(),
+        start: units[0],
+        end: units[1],
+        text: edit.text(lines),
+    }
 }
 
 /// The block the line `line` of the note `text` belongs to (the last line, where the note
@@ -91,8 +99,14 @@ pub struct LiveTyped {
 #[uniffi::export]
 pub fn live_typed(text: String, edit: LiveEdit, buf: String, gone: bool) -> LiveTyped {
     let typed = Edit::from(edit).typed(&lines_of(&text), &buf, gone);
-    let next = typed.next.map(|next| opened(&typed.text, &lines_of(&typed.text), next));
-    LiveTyped { edit: typed.edit.into(), next, text: typed.text }
+    let next = typed
+        .next
+        .map(|next| opened(&typed.text, &lines_of(&typed.text), next));
+    LiveTyped {
+        edit: typed.edit.into(),
+        next,
+        text: typed.text,
+    }
 }
 
 /// Where the edited lines are after the note was read again.
@@ -113,7 +127,10 @@ pub enum LiveFollow {
 #[uniffi::export]
 pub fn live_follow(edit: LiveEdit, buf: String, old: String, text: String) -> LiveFollow {
     let edit = Edit::from(edit);
-    match edit.shifted(&old, &text).map_or_else(|| edit.follow(&buf, &text), Follow::Moved) {
+    match edit
+        .shifted(&old, &text)
+        .map_or_else(|| edit.follow(&buf, &text), Follow::Moved)
+    {
         Follow::Moved(edit) => LiveFollow::Moved { edit: edit.into() },
         Follow::Shows(text) => LiveFollow::Shows { text },
         Follow::Gone => LiveFollow::Gone,
@@ -136,9 +153,18 @@ pub enum LiveTo {
 /// What of a note Live Preview shows as blocks: the line its text begins at (after the
 /// properties), and which lines a fold hides (`folds`: the lines that fold what is below
 /// them, `Note::folds`).
-fn shown_of<'a>(text: &str, lines: &'a [&'a str], folds: &'a [u32]) -> (usize, impl Fn(usize) -> bool + 'a) {
+fn shown_of<'a>(
+    text: &str,
+    lines: &'a [&'a str],
+    folds: &'a [u32],
+) -> (usize, impl Fn(usize) -> bool + 'a) {
     let body = props::parse(text).map_or(0, |(_, body)| body);
-    (body, move |line: usize| folds.iter().map(|f| *f as usize).any(|f| line > f && line < fold_end(lines, f)))
+    (body, move |line: usize| {
+        folds
+            .iter()
+            .map(|f| *f as usize)
+            .any(|f| line > f && line < fold_end(lines, f))
+    })
 }
 
 /// The block the cursor opens when it leaves the editor on the lines `edit` of the note
@@ -172,15 +198,33 @@ pub struct LiveGrown {
 /// text of the note (`all`): a selection that runs on into the neighbouring blocks stays
 /// one piece of Markdown. None where that is no more than it has.
 #[uniffi::export]
-pub fn live_grow(text: String, edit: LiveEdit, up: bool, down: bool, all: bool, folds: Vec<u32>) -> Option<LiveGrown> {
+pub fn live_grow(
+    text: String,
+    edit: LiveEdit,
+    up: bool,
+    down: bool,
+    all: bool,
+    folds: Vec<u32>,
+) -> Option<LiveGrown> {
     let lines = lines_of(&text);
     let (body, hidden) = shown_of(&text, &lines, &folds);
-    let shown: Vec<(usize, usize)> = blocks(&lines).into_iter().filter(|(s, _)| *s >= body && !hidden(*s)).collect();
+    let shown: Vec<(usize, usize)> = blocks(&lines)
+        .into_iter()
+        .filter(|(s, _)| *s >= body && !hidden(*s))
+        .collect();
     let edit = Edit::from(edit);
     let (above, below) = edit.reach(&shown, up, down);
-    let to = if all { (body.min(above), lines.len()) } else { (above, below) };
+    let to = if all {
+        (body.min(above), lines.len())
+    } else {
+        (above, below)
+    };
     let grown = edit.grown(&lines, to)?;
-    Some(LiveGrown { edit: grown.edit.into(), shift: unit_of(&grown.text, grown.shift), text: grown.text })
+    Some(LiveGrown {
+        edit: grown.edit.into(),
+        shift: unit_of(&grown.text, grown.shift),
+        text: grown.text,
+    })
 }
 
 /// A tap below the text of the note `text`: its last line opens where that is blank.
@@ -197,7 +241,11 @@ pub fn live_below(text: String) -> Option<LiveBlock> {
 #[uniffi::export]
 pub fn live_append(text: String) -> LiveTyped {
     let added = Edit::append(&text);
-    LiveTyped { text: added.text, edit: added.edit.into(), next: None }
+    LiveTyped {
+        text: added.text,
+        edit: added.edit.into(),
+        next: None,
+    }
 }
 
 /// Where the cursor of the editor goes for a tap on a block as it is drawn. The block has
@@ -207,13 +255,35 @@ pub fn live_append(text: String) -> LiveTyped {
 /// is written has no place: the cursor goes behind the last span before it that has one,
 /// else before the first after it, else to the end of the lines.
 #[uniffi::export]
-pub fn live_tap(places: Vec<Option<u32>>, lens: Vec<u32>, span: u32, into: u32, start: u32, end: u32) -> u32 {
+pub fn live_tap(
+    places: Vec<Option<u32>>,
+    lens: Vec<u32>,
+    span: u32,
+    into: u32,
+    start: u32,
+    end: u32,
+) -> u32 {
     let span = span as usize;
     let len = |i: usize| lens.get(i).copied().unwrap_or(0);
-    let own = places.get(span).copied().flatten().map(|at| at + into.min(len(span)));
-    let before = || places.iter().enumerate().take(span).rev().find_map(|(i, at)| at.map(|at| at + len(i)));
+    let own = places
+        .get(span)
+        .copied()
+        .flatten()
+        .map(|at| at + into.min(len(span)));
+    let before = || {
+        places
+            .iter()
+            .enumerate()
+            .take(span)
+            .rev()
+            .find_map(|(i, at)| at.map(|at| at + len(i)))
+    };
     let after = || places.iter().skip(span + 1).find_map(|at| *at);
-    own.or_else(before).or_else(after).unwrap_or(end).clamp(start, end.max(start)) - start
+    own.or_else(before)
+        .or_else(after)
+        .unwrap_or(end)
+        .clamp(start, end.max(start))
+        - start
 }
 
 /// Where the cursor is in the text of the editor.
@@ -234,7 +304,12 @@ pub struct LiveEdge {
 #[uniffi::export]
 pub fn live_edge(buf: String, cursor: u32) -> LiveEdge {
     let at = live::edge(&buf, char_of(&buf, cursor));
-    LiveEdge { top: at.top, bottom: at.bottom, start: at.start, end: at.end }
+    LiveEdge {
+        top: at.top,
+        bottom: at.bottom,
+        start: at.start,
+        end: at.end,
+    }
 }
 
 /// A range of a text: from `start` to before `end`.
@@ -249,7 +324,15 @@ pub struct TextRange {
 pub fn find(text: String, query: String) -> Vec<TextRange> {
     let found = md::find_ranges(&text, &query);
     let units = units_at(&text, found.iter().flat_map(|(a, b)| [*a, *b]));
-    units.as_chunks::<2>().0.iter().map(|[start, end]| TextRange { start: *start, end: *end }).collect()
+    units
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[start, end]| TextRange {
+            start: *start,
+            end: *end,
+        })
+        .collect()
 }
 
 /// The hit the find is at after a step from hit `current` of `count`: forwards (1) or back

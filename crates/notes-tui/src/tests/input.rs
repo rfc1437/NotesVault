@@ -16,8 +16,19 @@ fn note(rel: &str) -> Tab {
 #[test]
 fn the_tree_opens_folders_and_notes() {
     let (_d, mut app) = app("tree", FILES, 100, 30);
-    let names = |app: &App| app.tree_rows().iter().map(|r| r.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&app), ["Projects", "Deep", "Inner", "Plan", "Board", "data", "Library", "Other", "Pic", "Report", "Sample", "Song", "Welcome"]);
+    let names = |app: &App| {
+        app.tree_rows()
+            .iter()
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&app),
+        [
+            "Projects", "Deep", "Inner", "Plan", "Board", "data", "Library", "Other", "Pic",
+            "Report", "Sample", "Song", "Welcome"
+        ]
+    );
     typ(&mut app, "<Tab>");
     assert_eq!(app.focus, Focus::Tree);
     typ(&mut app, "<Enter>");
@@ -25,19 +36,34 @@ fn the_tree_opens_folders_and_notes() {
     typ(&mut app, "lj"); // open again, down to Deep
     assert_eq!(app.tree_sel.as_deref(), Some(Path::new("Projects/Deep")));
     typ(&mut app, "hh"); // Deep closes, then up to its folder
-    assert_eq!((app.tree_sel.as_deref(), names(&app).len()), (Some(Path::new("Projects")), 12));
+    assert_eq!(
+        (app.tree_sel.as_deref(), names(&app).len()),
+        (Some(Path::new("Projects")), 12)
+    );
     typ(&mut app, "Gkk<Enter>");
-    assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len(), app.focus), (note("Sample.md"), 1, Focus::Main));
+    assert_eq!(
+        (app.core.ws.tab(), app.core.ws.tabs.len(), app.focus),
+        (note("Sample.md"), 1, Focus::Main)
+    );
     typ(&mut app, "<Tab>kkkt");
-    assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len()), (note("Other.md"), 2));
+    assert_eq!(
+        (app.core.ws.tab(), app.core.ws.tabs.len()),
+        (note("Other.md"), 2)
+    );
     // a file only another program could open is not handed to one: its tab says what it is
     typ(&mut app, "<Tab>ggjjjj");
     assert_eq!(app.tree_sel.as_deref(), Some(Path::new("data.zip")));
     typ(&mut app, "<Enter>");
-    assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len(), app.focus), (Tab::File("data.zip".into()), 2, Focus::Main));
+    assert_eq!(
+        (app.core.ws.tab(), app.core.ws.tabs.len(), app.focus),
+        (Tab::File("data.zip".into()), 2, Focus::Main)
+    );
     assert!(app.msg.as_ref().is_none_or(|m| !m.error), "{:?}", app.msg);
     let s = screen(&app);
-    assert!(s.contains("data.zip") && s.contains("The terminal cannot show this yet."), "{s}");
+    assert!(
+        s.contains("data.zip") && s.contains("The terminal cannot show this yet."),
+        "{s}"
+    );
 }
 
 /// Tabs: next and previous (`]`, `[`, `gt`, `gT`), closed (`x`, `Ctrl-w c`), and back and
@@ -45,9 +71,18 @@ fn the_tree_opens_folders_and_notes() {
 #[test]
 fn tabs_and_history_follow_the_keys() {
     let (_d, mut app) = app("tabkeys", FILES, 100, 30);
-    app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
-    app.run(Command::Open { rel: "Other.md".into(), new_tab: false });
-    assert_eq!((app.core.ws.active, app.core.ws.tab()), (1, note("Other.md")));
+    app.run(Command::Open {
+        rel: "Sample.md".into(),
+        new_tab: true,
+    });
+    app.run(Command::Open {
+        rel: "Other.md".into(),
+        new_tab: false,
+    });
+    assert_eq!(
+        (app.core.ws.active, app.core.ws.tab()),
+        (1, note("Other.md"))
+    );
     typ(&mut app, "]");
     assert_eq!(app.core.ws.active, 0);
     typ(&mut app, "[");
@@ -62,11 +97,21 @@ fn tabs_and_history_follow_the_keys() {
     typ(&mut app, "gt");
     assert_eq!((app.core.ws.active, app.core.ws.tabs.len()), (0, 2));
     typ(&mut app, "<Tab>gT");
-    assert_eq!((app.core.ws.active, app.core.ws.tabs.len(), app.focus), (1, 2, Focus::Tree));
+    assert_eq!(
+        (app.core.ws.active, app.core.ws.tabs.len(), app.focus),
+        (1, 2, Focus::Tree)
+    );
     typ(&mut app, "<Esc><C-w>");
-    assert_eq!(app.core.ws.tabs.len(), 2, "Ctrl-w alone waits for the key after it");
+    assert_eq!(
+        app.core.ws.tabs.len(),
+        2,
+        "Ctrl-w alone waits for the key after it"
+    );
     typ(&mut app, "c");
-    assert_eq!((app.core.ws.tabs.len(), app.core.ws.tab()), (1, note("Welcome.md")));
+    assert_eq!(
+        (app.core.ws.tabs.len(), app.core.ws.tab()),
+        (1, note("Welcome.md"))
+    );
     app.run(Command::NewTab);
     typ(&mut app, "x");
     assert_eq!(app.core.ws.tabs.len(), 1);
@@ -76,15 +121,34 @@ fn tabs_and_history_follow_the_keys() {
 /// to a heading shows the heading at the top (`Effect::ShowLine`).
 #[test]
 fn links_are_moved_to_and_followed() {
-    let long = format!("# Top\n\n{}## Part\n\nhere\n{}", "line\n".repeat(30), "more\n".repeat(30));
-    let files = [("Welcome.md", "See [[Long#Part]], [[Long]] and [web](https://example.org).\n"), ("Long.md", long.as_str())];
+    let long = format!(
+        "# Top\n\n{}## Part\n\nhere\n{}",
+        "line\n".repeat(30),
+        "more\n".repeat(30)
+    );
+    let files = [
+        (
+            "Welcome.md",
+            "See [[Long#Part]], [[Long]] and [web](https://example.org).\n",
+        ),
+        ("Long.md", long.as_str()),
+    ];
     let (_d, mut app) = app("links", &files, 80, 12);
     typ(&mut app, "<Enter>");
-    assert!(app.msg.as_ref().is_some_and(|m| m.text.contains("Move to a link or a task first")));
+    assert!(
+        app.msg
+            .as_ref()
+            .is_some_and(|m| m.text.contains("Move to a link or a task first"))
+    );
     typ(&mut app, "nnn");
     assert_eq!(app.view().link, Some(2));
     typ(&mut app, "<Enter>");
-    assert!(app.msg.as_ref().is_some_and(|m| m.text.contains("https://example.org")), "a web link is shown, not opened");
+    assert!(
+        app.msg
+            .as_ref()
+            .is_some_and(|m| m.text.contains("https://example.org")),
+        "a web link is shown, not opened"
+    );
     typ(&mut app, "nN"); // round to the first, back to the last, back again
     typ(&mut app, "N");
     assert_eq!(app.view().link, Some(1));
@@ -93,7 +157,11 @@ fn links_are_moved_to_and_followed() {
     let page = app.page().unwrap();
     let row = page.row_of(app.core.vault.note(Path::new("Long.md")).unwrap().headings[1].2);
     assert_eq!(app.view().scroll, row);
-    assert!(screen(&app).lines().nth(2).unwrap().contains("Part"), "{}", screen(&app));
+    assert!(
+        screen(&app).lines().nth(2).unwrap().contains("Part"),
+        "{}",
+        screen(&app)
+    );
     // scrolling
     typ(&mut app, "ggjj");
     assert_eq!(app.view().scroll, 2);
@@ -106,7 +174,10 @@ fn links_are_moved_to_and_followed() {
     assert_eq!(app.view().scroll, max, "not past the end");
     // each tab keeps where it is
     typ(&mut app, "H");
-    assert_eq!((app.core.ws.tab(), app.view().scroll), (note("Welcome.md"), 0));
+    assert_eq!(
+        (app.core.ws.tab(), app.view().scroll),
+        (note("Welcome.md"), 0)
+    );
 }
 
 /// The right sidebar: backlinks of the note, opened with `Enter`; the outline (`h` from the
@@ -114,17 +185,32 @@ fn links_are_moved_to_and_followed() {
 #[test]
 fn the_right_sidebar_lists_backlinks_and_the_outline() {
     let (_d, mut app) = app("right", FILES, 120, 14);
-    app.run(Command::Open { rel: "Sample.md".into(), new_tab: false });
+    app.run(Command::Open {
+        rel: "Sample.md".into(),
+        new_tab: false,
+    });
     typ(&mut app, "B");
-    assert_eq!((app.right, app.focus, app.right_view), (true, Focus::Right, RightView::Backlinks));
-    assert_eq!(app.backlinks().iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["Other", "Welcome"]);
+    assert_eq!(
+        (app.right, app.focus, app.right_view),
+        (true, Focus::Right, RightView::Backlinks)
+    );
+    assert_eq!(
+        app.backlinks()
+            .iter()
+            .map(|b| b.0.as_str())
+            .collect::<Vec<_>>(),
+        ["Other", "Welcome"]
+    );
     assert!(screen(&app).contains("Linked mentions  2"));
     // (the views before the first are the last ones, git's two; the outline is before those)
     typ(&mut app, "hhh");
     assert_eq!(app.right_view, RightView::Outline);
     typ(&mut app, "j<Enter>");
     let row = app.page().unwrap().row_of(app.outline()[1].2);
-    assert!(row > 0 && app.view().scroll == row.min(app.page().unwrap().lines.len() - app.main_size().1));
+    assert!(
+        row > 0
+            && app.view().scroll == row.min(app.page().unwrap().lines.len() - app.main_size().1)
+    );
     // (over git's views to the first again)
     typ(&mut app, "lll<Enter>");
     assert_eq!(app.core.ws.tab(), note("Other.md"));
@@ -151,11 +237,21 @@ fn the_help_lists_the_key_table() {
     for b in KEYS {
         assert!(s.contains(b.help), "{} is not in the help", b.help);
     }
-    assert!(s.contains("Movement (everywhere)") && s.contains("j / ↓") && s.contains("Ctrl-f / PgDn"), "the vim key first, then the other");
+    assert!(
+        s.contains("Movement (everywhere)") && s.contains("j / ↓") && s.contains("Ctrl-f / PgDn"),
+        "the vim key first, then the other"
+    );
     assert!(s.contains("Window keys: then h, l, w, W, p, c") && s.contains("Close current tab"));
-    assert!(s.contains("Esc, q or ? closes"), "the title tells how to close it");
+    assert!(
+        s.contains("Esc, q or ? closes"),
+        "the title tells how to close it"
+    );
     typ(&mut app, "jj");
-    assert_eq!(app.overlay, Some(Overlay::Help { scroll: 0 }), "it all fits: nothing to scroll");
+    assert_eq!(
+        app.overlay,
+        Some(Overlay::Help { scroll: 0 }),
+        "it all fits: nothing to scroll"
+    );
     // it moves as everywhere, no further than its end
     app.size = (100, 30);
     let scroll = |app: &App| match app.overlay {
@@ -193,18 +289,43 @@ fn the_help_lists_the_key_table() {
 #[test]
 fn the_table_is_looked_up_as_the_terminal_reports_keys() {
     let k = |code, mods| key(code, mods);
-    assert_eq!(lookup(Ctx::Main, &k(KeyCode::Char('G'), KeyModifiers::SHIFT)), Some(Act::Bottom));
-    assert_eq!(lookup(Ctx::Main, &k(KeyCode::Char('G'), KeyModifiers::NONE)), Some(Act::Bottom));
-    assert_eq!(lookup(Ctx::Tree, &k(KeyCode::Char('?'), KeyModifiers::SHIFT)), Some(Act::Help));
-    assert_eq!(lookup(Ctx::Main, &k(KeyCode::BackTab, KeyModifiers::SHIFT)), Some(Act::FocusPrev));
-    assert_eq!(lookup(Ctx::Tree, &k(KeyCode::Char('j'), KeyModifiers::NONE)), Some(Act::Down));
-    assert_eq!(lookup(Ctx::Help, &k(KeyCode::Char('x'), KeyModifiers::NONE)), None, "the help takes no other keys");
+    assert_eq!(
+        lookup(Ctx::Main, &k(KeyCode::Char('G'), KeyModifiers::SHIFT)),
+        Some(Act::Bottom)
+    );
+    assert_eq!(
+        lookup(Ctx::Main, &k(KeyCode::Char('G'), KeyModifiers::NONE)),
+        Some(Act::Bottom)
+    );
+    assert_eq!(
+        lookup(Ctx::Tree, &k(KeyCode::Char('?'), KeyModifiers::SHIFT)),
+        Some(Act::Help)
+    );
+    assert_eq!(
+        lookup(Ctx::Main, &k(KeyCode::BackTab, KeyModifiers::SHIFT)),
+        Some(Act::FocusPrev)
+    );
+    assert_eq!(
+        lookup(Ctx::Tree, &k(KeyCode::Char('j'), KeyModifiers::NONE)),
+        Some(Act::Down)
+    );
+    assert_eq!(
+        lookup(Ctx::Help, &k(KeyCode::Char('x'), KeyModifiers::NONE)),
+        None,
+        "the help takes no other keys"
+    );
     let mut up = k(KeyCode::Char('q'), KeyModifiers::NONE);
     up.kind = KeyEventKind::Release;
     assert_eq!(lookup(Ctx::Main, &up), None);
     // no key is bound twice in one place
     for (i, a) in KEYS.iter().enumerate() {
-        assert!(!KEYS[..i].iter().any(|b| b.ctx == a.ctx && b.code == a.code && b.mods == a.mods), "{:?} twice", a.code);
+        assert!(
+            !KEYS[..i]
+                .iter()
+                .any(|b| b.ctx == a.ctx && b.code == a.code && b.mods == a.mods),
+            "{:?} twice",
+            a.code
+        );
     }
 }
 
@@ -213,11 +334,17 @@ fn the_table_is_looked_up_as_the_terminal_reports_keys() {
 fn quitting_saves_the_session() {
     let (d, mut app) = app("quit", FILES, 100, 20);
     app.core.store = Some(notes_core::settings::Store::at(d.0.join("data")));
-    app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
+    app.run(Command::Open {
+        rel: "Sample.md".into(),
+        new_tab: true,
+    });
     typ(&mut app, "q");
     assert!(app.quit);
     let saved = fs::read_to_string(d.0.join("data/settings.json")).unwrap();
-    assert!(saved.contains("Sample.md") && saved.contains("Welcome.md"), "{saved}");
+    assert!(
+        saved.contains("Sample.md") && saved.contains("Welcome.md"),
+        "{saved}"
+    );
 }
 
 /// The mouse: a click in the tree opens what it hits, the wheel scrolls the note, a click on
@@ -225,13 +352,28 @@ fn quitting_saves_the_session() {
 #[test]
 fn the_mouse_clicks_and_scrolls() {
     let long = "line\n".repeat(80);
-    let (_d, mut app) = app("mouse", &[("Welcome.md", "w"), ("Long.md", long.as_str())], 80, 12);
+    let (_d, mut app) = app(
+        "mouse",
+        &[("Welcome.md", "w"), ("Long.md", long.as_str())],
+        80,
+        12,
+    );
     // the tree: row 3 of the screen is its first row, Long
     app.apply(Act::Click(4, 3));
-    assert_eq!((app.core.ws.tab(), app.focus), (note("Long.md"), Focus::Main));
-    app.apply(Act::Wheel { x: 40, y: 6, down: true });
+    assert_eq!(
+        (app.core.ws.tab(), app.focus),
+        (note("Long.md"), Focus::Main)
+    );
+    app.apply(Act::Wheel {
+        x: 40,
+        y: 6,
+        down: true,
+    });
     assert_eq!(app.view().scroll, 3);
-    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: true });
+    app.run(Command::Open {
+        rel: "Welcome.md".into(),
+        new_tab: true,
+    });
     app.apply(Act::Click(2, 0));
     assert_eq!(app.core.ws.tab(), note("Long.md"));
 }
@@ -239,13 +381,21 @@ fn the_mouse_clicks_and_scrolls() {
 use notes_core::command::Command;
 
 fn held_text(app: &App) -> String {
-    app.core.vault.note(Path::new("Sub/N.md")).unwrap().text.clone()
+    app.core
+        .vault
+        .note(Path::new("Sub/N.md"))
+        .unwrap()
+        .text
+        .clone()
 }
 
 /// The question of a quit held back is on the screen, over what else is there.
 fn asked_on_screen(app: &App) -> bool {
     let s = screen(app);
-    s.contains("Not quit: not all could be saved") && s.contains("y Quit anyway") && s.contains("q Try again") && s.contains("Esc Stay")
+    s.contains("Not quit: not all could be saved")
+        && s.contains("y Quit anyway")
+        && s.contains("q Try again")
+        && s.contains("Esc Stay")
 }
 
 /// A quit that could not save asks, over all else and with why: here from the editor, where
@@ -257,9 +407,20 @@ fn a_held_quit_asks_and_y_quits_without_what_could_not_be_saved() {
     assert_eq!(app.ctx(), Ctx::Editor(crate::editor::Vim::Normal));
     typ(&mut app, "<C-c>");
     assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| !l.edits.is_empty()));
-    assert!(app.quit_why.iter().any(|w| w.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.quit_why);
+    assert!(
+        app.quit_why
+            .iter()
+            .any(|w| w.contains("“Sub/N.md” could not be saved anywhere")),
+        "{:?}",
+        app.quit_why
+    );
     assert!(asked_on_screen(&app), "{}", screen(&app));
-    assert!(screen(&app).contains("could not be saved anywhere") && screen(&app).contains("Quitting now loses the changes to “Sub/N.md”."), "{}", screen(&app));
+    assert!(
+        screen(&app).contains("could not be saved anywhere")
+            && screen(&app).contains("Quitting now loses the changes to “Sub/N.md”."),
+        "{}",
+        screen(&app)
+    );
     // (an effect that comes meanwhile does not hide the question: it is drawn from the state)
     app.msg = None;
     assert!(asked_on_screen(&app));
@@ -275,7 +436,10 @@ fn a_held_quit_asks_and_y_quits_without_what_could_not_be_saved() {
 /// gives up, and a `y` held down too is no answer (where the terminal tells it is held).
 #[test]
 fn a_burst_of_the_key_to_quit_never_quits_without_the_edit() {
-    for (name, code, mods) in [("q", KeyCode::Char('q'), KeyModifiers::NONE), ("ctrl-c", KeyCode::Char('c'), KeyModifiers::CONTROL)] {
+    for (name, code, mods) in [
+        ("q", KeyCode::Char('q'), KeyModifiers::NONE),
+        ("ctrl-c", KeyCode::Char('c'), KeyModifiers::CONTROL),
+    ] {
         let (_d, mut app) = held_edit(&format!("quit-burst-{name}"));
         // (the editor takes `q` as text: the note is left first)
         typ(&mut app, "<Esc>");
@@ -288,9 +452,15 @@ fn a_burst_of_the_key_to_quit_never_quits_without_the_edit() {
                 k.kind = KeyEventKind::Repeat;
             }
             app.key(k);
-            assert!(!app.quit, "{name}: a burst of the key quit without the edit after {i}");
+            assert!(
+                !app.quit,
+                "{name}: a burst of the key quit without the edit after {i}"
+            );
         }
-        assert!(app.quit_ask.is_some() && app.quit_why == why && asked_on_screen(&app), "{name}: the question stands as it was asked");
+        assert!(
+            app.quit_ask.is_some() && app.quit_why == why && asked_on_screen(&app),
+            "{name}: the question stands as it was asked"
+        );
         assert_eq!(held_text(&app), "n typed");
         let mut y = key(KeyCode::Char('y'), KeyModifiers::NONE);
         y.kind = KeyEventKind::Repeat;
@@ -311,10 +481,24 @@ fn a_held_quit_ends_with_esc_or_other_input() {
     typ(&mut app, "<C-c>");
     assert!(app.quit_ask.is_some());
     typ(&mut app, "<Esc>");
-    assert!(!app.quit && app.quit_ask.is_none() && app.quit_why.is_empty() && !asked_on_screen(&app), "{}", screen(&app));
-    assert_eq!(app.ctx(), Ctx::Editor(crate::editor::Vim::Normal), "the Esc was the question's");
+    assert!(
+        !app.quit && app.quit_ask.is_none() && app.quit_why.is_empty() && !asked_on_screen(&app),
+        "{}",
+        screen(&app)
+    );
+    assert_eq!(
+        app.ctx(),
+        Ctx::Editor(crate::editor::Vim::Normal),
+        "the Esc was the question's"
+    );
     // the failure itself is still said, until the edit is saved
-    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.msg);
+    assert!(
+        app.msg
+            .as_ref()
+            .is_some_and(|m| m.error && m.text.contains("“Sub/N.md” could not be saved anywhere")),
+        "{:?}",
+        app.msg
+    );
     // `y` is vim's again; more is typed, and a quit holds again with the new text
     typ(&mut app, "yy");
     assert!(!app.quit);
@@ -323,12 +507,20 @@ fn a_held_quit_ends_with_esc_or_other_input() {
     assert!(app.quit_ask.is_none() && !app.quit);
     assert_eq!(held_text(&app), "n typed more");
     typ(&mut app, "<C-c>");
-    assert!(!app.quit && app.quit_ask.is_some(), "the quit left with an edit made after the question");
+    assert!(
+        !app.quit && app.quit_ask.is_some(),
+        "the quit left with an edit made after the question"
+    );
     // so do a move, the mouse and pasted text
     typ(&mut app, "j");
     assert_eq!(app.quit_ask, None);
     typ(&mut app, "<C-c>");
-    app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::ScrollDown, column: 40, row: 6, modifiers: KeyModifiers::NONE });
+    app.mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::ScrollDown,
+        column: 40,
+        row: 6,
+        modifiers: KeyModifiers::NONE,
+    });
     assert_eq!(app.quit_ask, None);
     typ(&mut app, "<C-c>");
     app.paste("x".into());
@@ -348,8 +540,16 @@ fn a_held_quit_is_over_when_the_write_goes_through() {
     assert!(app.quit_ask.is_some());
     fs::create_dir(d.vault().join("Sub")).unwrap();
     app.tick(std::time::Instant::now() + std::time::Duration::from_secs(120));
-    assert_eq!(fs::read_to_string(d.vault().join("Sub/N.md")).unwrap(), "n typed");
-    assert!(app.quit_ask.is_none() && app.msg.is_none() && !asked_on_screen(&app), "{:?} {}", app.msg, screen(&app));
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Sub/N.md")).unwrap(),
+        "n typed"
+    );
+    assert!(
+        app.quit_ask.is_none() && app.msg.is_none() && !asked_on_screen(&app),
+        "{:?} {}",
+        app.msg,
+        screen(&app)
+    );
     typ(&mut app, "<C-c>");
     assert!(app.quit && app.left_unsaved.is_none());
 }
@@ -364,7 +564,10 @@ fn a_quit_tried_again_saves_what_can_be_saved_by_then() {
     fs::create_dir(d.vault().join("Sub")).unwrap();
     typ(&mut app, "q");
     assert!(app.quit);
-    assert_eq!(fs::read_to_string(d.vault().join("Sub/N.md")).unwrap(), "n typed");
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Sub/N.md")).unwrap(),
+        "n typed"
+    );
 }
 
 /// Settings and tabs that cannot be written hold the quit as well: the user reads why, `q`
@@ -376,13 +579,30 @@ fn settings_that_cannot_be_saved_hold_the_quit() {
     let data = d.0.join("data");
     app.core.store = Some(notes_core::settings::Store::at(&data));
     fs::create_dir_all(data.join("settings.json.lock")).unwrap();
-    app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
+    app.run(Command::Open {
+        rel: "Sample.md".into(),
+        new_tab: true,
+    });
     typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| l.edits.is_empty() && l.settings));
+    assert!(
+        !app.quit
+            && app
+                .quit_ask
+                .as_ref()
+                .is_some_and(|l| l.edits.is_empty() && l.settings)
+    );
     let m = app.msg.clone().expect("why");
-    assert!(m.error && m.text.starts_with("The settings could not be saved."), "{m:?}");
+    assert!(
+        m.error && m.text.starts_with("The settings could not be saved."),
+        "{m:?}"
+    );
     let s = screen(&app);
-    assert!(asked_on_screen(&app) && s.contains("The settings could not be saved.") && s.contains("loses the changes to the settings"), "{s}");
+    assert!(
+        asked_on_screen(&app)
+            && s.contains("The settings could not be saved.")
+            && s.contains("loses the changes to the settings"),
+        "{s}"
+    );
     // tried again: asked again
     typ(&mut app, "q");
     assert!(!app.quit && app.quit_ask.is_some() && !data.join("settings.json").exists());
@@ -390,7 +610,11 @@ fn settings_that_cannot_be_saved_hold_the_quit() {
     fs::remove_dir(data.join("settings.json.lock")).unwrap();
     typ(&mut app, "q");
     assert!(app.quit);
-    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Sample.md"));
+    assert!(
+        fs::read_to_string(data.join("settings.json"))
+            .unwrap()
+            .contains("Sample.md")
+    );
 
     // `y` quits without them, once the question was on the screen
     let (d, mut app) = app_again("quit-settings-anyway");
@@ -410,9 +634,19 @@ fn settings_that_cannot_be_saved_hold_the_quit() {
     app.run(Command::SetPref(notes_core::settings::Pref::Reading(true)));
     app.tick(std::time::Instant::now());
     assert!(app.quit_ask.is_none() && app.msg.is_none(), "{:?}", app.msg);
-    app.msg = Some(crate::app::Msg { text: "Something else failed.".into(), error: true, file: None, until: None, settings: false });
+    app.msg = Some(crate::app::Msg {
+        text: "Something else failed.".into(),
+        error: true,
+        file: None,
+        until: None,
+        settings: false,
+    });
     app.take_in(vec![notes_core::vault::Effect::SettingsWritten]);
-    assert!(app.msg.as_ref().is_some_and(|m| m.text == "Something else failed."));
+    assert!(
+        app.msg
+            .as_ref()
+            .is_some_and(|m| m.text == "Something else failed.")
+    );
 }
 
 fn app_again(name: &str) -> (Dir, App) {
@@ -424,11 +658,28 @@ fn app_again(name: &str) -> (Dir, App) {
 
 /// Three notes of long names in a folder that is gone: none of their edits can be kept.
 fn held_edits(name: &str, w: u16, h: u16) -> (Dir, App) {
-    let files = ["Sub/A note with a rather long name.md", "Sub/Another note of the same folder.md", "Sub/N.md"];
-    let (d, mut app) = app(name, &[("Welcome.md", "w"), (files[0], "a"), (files[1], "b"), (files[2], "n")], w, h);
+    let files = [
+        "Sub/A note with a rather long name.md",
+        "Sub/Another note of the same folder.md",
+        "Sub/N.md",
+    ];
+    let (d, mut app) = app(
+        name,
+        &[
+            ("Welcome.md", "w"),
+            (files[0], "a"),
+            (files[1], "b"),
+            (files[2], "n"),
+        ],
+        w,
+        h,
+    );
     // (edited by the core, all three before any is saved)
     for f in files {
-        app.run(Command::SetText { rel: f.into(), text: "typed".into() });
+        app.run(Command::SetText {
+            rel: f.into(),
+            text: "typed".into(),
+        });
     }
     fs::remove_dir_all(d.vault().join("Sub")).unwrap();
     // (no snapshots either: a file stands where their folder was)
@@ -449,12 +700,23 @@ fn held_edits(name: &str, w: u16, h: u16) -> (Dir, App) {
 fn the_question_of_a_held_quit_is_whole_on_a_small_terminal() {
     use notes_core::i18n::{set_lang, tr};
     for lang in [0, 1] {
-        for (w, h) in [(30, 6), (31, 7), (46, 7), (55, 13), (56, 14), (80, 10), (100, 20)] {
+        for (w, h) in [
+            (30, 6),
+            (31, 7),
+            (46, 7),
+            (55, 13),
+            (56, 14),
+            (80, 10),
+            (100, 20),
+        ] {
             let at = format!("{w}×{h}, language {lang}");
             let keys = |app: &App, retry: bool| {
                 let s = screen(app);
                 for (key, what) in [("y", "Quit anyway"), ("q", "Try again"), ("Esc", "Stay")] {
-                    assert!(s.contains(&format!("{key} {}", tr(what))) == (retry || key != "q"), "{key} {what} at {at}:\n{s}");
+                    assert!(
+                        s.contains(&format!("{key} {}", tr(what))) == (retry || key != "q"),
+                        "{key} {what} at {at}:\n{s}"
+                    );
                 }
             };
             // one file: named in full, in a sentence that is whole
@@ -464,8 +726,22 @@ fn the_question_of_a_held_quit_is_whole_on_a_small_terminal() {
             typ(&mut app, "<C-c>");
             keys(&app, true);
             let s = quit_text(&app);
-            let whole = if lang == 0 { ["Quitting now loses the changes to “Sub/N.md”.", "Lost on quitting: “Sub/N.md”."] } else { ["Wer jetzt beendet, verliert die Änderungen an „Sub/N.md“.", "Beim Beenden verloren: „Sub/N.md“."] };
-            assert!(whole.iter().any(|t| s.contains(t)), "what is lost, at {at}:\n{}", screen(&app));
+            let whole = if lang == 0 {
+                [
+                    "Quitting now loses the changes to “Sub/N.md”.",
+                    "Lost on quitting: “Sub/N.md”.",
+                ]
+            } else {
+                [
+                    "Wer jetzt beendet, verliert die Änderungen an „Sub/N.md“.",
+                    "Beim Beenden verloren: „Sub/N.md“.",
+                ]
+            };
+            assert!(
+                whole.iter().any(|t| s.contains(t)),
+                "what is lost, at {at}:\n{}",
+                screen(&app)
+            );
             typ(&mut app, "y");
             assert!(app.quit, "the question at {at} cannot be answered");
 
@@ -476,22 +752,57 @@ fn the_question_of_a_held_quit_is_whole_on_a_small_terminal() {
             assert!(app.quit_why.len() >= 6, "{:?}", app.quit_why);
             keys(&app, true);
             let s = quit_text(&app);
-            let lost = if lang == 0 { ["loses the changes to 3 files (“Sub/A note", "Lost on quitting: 3 files (“Sub/A note"] } else { ["verliert die Änderungen an 3 Dateien („Sub/A note", "Beim Beenden verloren: 3 Dateien („Sub/A note"] };
-            assert!(lost.iter().any(|t| s.contains(t)), "what is lost, at {at}:\n{}", screen(&app));
+            let lost = if lang == 0 {
+                [
+                    "loses the changes to 3 files (“Sub/A note",
+                    "Lost on quitting: 3 files (“Sub/A note",
+                ]
+            } else {
+                [
+                    "verliert die Änderungen an 3 Dateien („Sub/A note",
+                    "Beim Beenden verloren: 3 Dateien („Sub/A note",
+                ]
+            };
+            assert!(
+                lost.iter().any(|t| s.contains(t)),
+                "what is lost, at {at}:\n{}",
+                screen(&app)
+            );
             typ(&mut app, "y");
             assert!(app.quit, "the question at {at} cannot be answered");
 
             // the settings, with the system's words for why (the path of the lock file)
             let (_d, mut app) = app_again(&format!("quit-small-settings-{lang}-{w}-{h}"));
             app.size = (w, h);
-            app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
+            app.run(Command::Open {
+                rel: "Sample.md".into(),
+                new_tab: true,
+            });
             set_lang(lang);
             typ(&mut app, "q");
-            assert!(app.quit_why.iter().any(|t| t.len() > 100), "{:?}", app.quit_why);
+            assert!(
+                app.quit_why.iter().any(|t| t.len() > 100),
+                "{:?}",
+                app.quit_why
+            );
             keys(&app, true);
             let s = quit_text(&app);
-            let whole = if lang == 0 { ["loses the changes to the settings and the open tabs; the notes are saved.", "Lost on quitting: the settings and the open tabs."] } else { ["verliert die Änderungen an den Einstellungen und den offenen Tabs; die Notizen sind gespeichert.", "Beim Beenden verloren: Einstellungen und offene Tabs."] };
-            assert!(whole.iter().any(|t| s.contains(t)), "what is lost, at {at}:\n{}", screen(&app));
+            let whole = if lang == 0 {
+                [
+                    "loses the changes to the settings and the open tabs; the notes are saved.",
+                    "Lost on quitting: the settings and the open tabs.",
+                ]
+            } else {
+                [
+                    "verliert die Änderungen an den Einstellungen und den offenen Tabs; die Notizen sind gespeichert.",
+                    "Beim Beenden verloren: Einstellungen und offene Tabs.",
+                ]
+            };
+            assert!(
+                whole.iter().any(|t| s.contains(t)),
+                "what is lost, at {at}:\n{}",
+                screen(&app)
+            );
             typ(&mut app, "y");
             assert!(app.quit, "the question at {at} cannot be answered");
             set_lang(0);

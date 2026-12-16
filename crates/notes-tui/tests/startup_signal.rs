@@ -13,11 +13,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn a_signal_while_the_app_starts_gives_the_terminal_back() {
     let root = std::env::temp_dir().join(format!("nv-tui-startup-signal-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    for (n, sig) in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT].into_iter().enumerate() {
+    for (n, sig) in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT]
+        .into_iter()
+        .enumerate()
+    {
         let (vault, home) = (root.join(format!("V{n}")), root.join(format!("home{n}")));
         fs::create_dir_all(&vault).unwrap();
         fs::create_dir_all(&home).unwrap();
@@ -53,21 +59,34 @@ fn a_signal_while_the_app_starts_gives_the_terminal_back() {
         // waits for the lock to keep the damaged file aside, for ten seconds, the terminal
         // taken. (Both places a build looks for its data folder: a test build's, a release's.)
         let mut locks = vec![];
-        for data in [home.join(format!("notesvault-test-data-{}", child.id())), home.join("notesvault")] {
+        for data in [
+            home.join(format!("notesvault-test-data-{}", child.id())),
+            home.join("notesvault"),
+        ] {
             fs::create_dir_all(&data).unwrap();
             fs::write(data.join("settings.json"), "{ not json").unwrap();
             let lock = File::create(data.join("settings.json.lock")).unwrap();
             lock.lock().unwrap();
             locks.push((data, lock));
         }
-        File::from(master.try_clone().unwrap()).write_all(b"\n").unwrap();
-        wait("the terminal is taken", || find(&seen.lock().unwrap(), ENTER).is_some());
+        File::from(master.try_clone().unwrap())
+            .write_all(b"\n")
+            .unwrap();
+        wait("the terminal is taken", || {
+            find(&seen.lock().unwrap(), ENTER).is_some()
+        });
         assert_eq!(modes(&slave), (false, false), "raw mode");
         // the start goes no further: it waits for the lock
         std::thread::sleep(Duration::from_millis(300));
-        assert!(child.try_wait().unwrap().is_none(), "the program ended by itself");
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the program ended by itself"
+        );
         assert!(find(&seen.lock().unwrap(), LEAVE).is_none());
-        assert!(fs::read_dir(&vault).unwrap().next().is_none(), "the start is past the settings: the vault was opened");
+        assert!(
+            fs::read_dir(&vault).unwrap().next().is_none(),
+            "the start is past the settings: the vault was opened"
+        );
 
         let sent = Instant::now();
         // SAFETY: a signal to our own child, which has not been waited for
@@ -79,16 +98,38 @@ fn a_signal_while_the_app_starts_gives_the_terminal_back() {
         });
         let status = status.unwrap();
         // (well before the wait for the lock is over: the signal ended it, not the start)
-        assert!(sent.elapsed() < Duration::from_secs(3), "{:?}", sent.elapsed());
-        assert_eq!(status.signal(), Some(sig), "ended as the signal ends a program: {status:?}");
-        assert_eq!(modes(&slave), (true, true), "canonical mode and echo are back");
+        assert!(
+            sent.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            sent.elapsed()
+        );
+        assert_eq!(
+            status.signal(),
+            Some(sig),
+            "ended as the signal ends a program: {status:?}"
+        );
+        assert_eq!(
+            modes(&slave),
+            (true, true),
+            "canonical mode and echo are back"
+        );
         let out = seen.lock().unwrap().clone();
         let (enter, leave) = (find(&out, ENTER).unwrap(), find(&out, LEAVE));
-        assert!(leave.is_some_and(|l| l > enter), "the alternate screen was not left: {:?}", String::from_utf8_lossy(&out));
+        assert!(
+            leave.is_some_and(|l| l > enter),
+            "the alternate screen was not left: {:?}",
+            String::from_utf8_lossy(&out)
+        );
         // nothing of the start was done meanwhile
-        assert!(fs::read_dir(&vault).unwrap().next().is_none(), "the vault was opened");
+        assert!(
+            fs::read_dir(&vault).unwrap().next().is_none(),
+            "the vault was opened"
+        );
         for (data, _) in &locks {
-            let mut names: Vec<_> = fs::read_dir(data).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            let mut names: Vec<_> = fs::read_dir(data)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
             names.sort();
             assert_eq!(names, ["settings.json", "settings.json.lock"]);
             assert_eq!(fs::read(data.join("settings.json")).unwrap(), b"{ not json");

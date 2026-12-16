@@ -103,7 +103,13 @@ pub struct PropertyType {
 /// property editor of the window lists them (`props::KINDS`).
 #[uniffi::export]
 pub fn property_kinds() -> Vec<PropertyType> {
-    props::KINDS.iter().map(|(kind, name)| PropertyType { kind: (*kind).into(), name: tr(name).to_string() }).collect()
+    props::KINDS
+        .iter()
+        .map(|(kind, name)| PropertyType {
+            kind: (*kind).into(),
+            name: tr(name).to_string(),
+        })
+        .collect()
 }
 
 /// A preference (`notes_core::settings::Pref`): set with `Command::SetPref`, read with
@@ -111,28 +117,56 @@ pub fn property_kinds() -> Vec<PropertyType> {
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum Pref {
     /// new tabs open in Reading view
-    Reading { on: bool },
+    Reading {
+        on: bool,
+    },
     /// new tabs are edited in Source mode (else Live Preview)
-    SourceMode { on: bool },
+    SourceMode {
+        on: bool,
+    },
     /// the note is shown in a column of a readable width
-    Readable { on: bool },
+    Readable {
+        on: bool,
+    },
     /// the changes of a file are shown side by side (else in one column)
-    DiffSplit { on: bool },
-    SmartQuotes { on: bool },
-    SmartDashes { on: bool },
-    TextReplace { on: bool },
+    DiffSplit {
+        on: bool,
+    },
+    SmartQuotes {
+        on: bool,
+    },
+    SmartDashes {
+        on: bool,
+    },
+    TextReplace {
+        on: bool,
+    },
     /// an entry of `Prefs::languages`
-    Language { index: u32 },
-    TemplateFolder { folder: String },
-    AttachmentFolder { folder: String },
-    UniqueFolder { folder: String },
+    Language {
+        index: u32,
+    },
+    TemplateFolder {
+        folder: String,
+    },
+    AttachmentFolder {
+        folder: String,
+    },
+    UniqueFolder {
+        folder: String,
+    },
     /// minutes between two snapshots of a note (1 to 120)
-    SnapshotMinutes { minutes: u32 },
+    SnapshotMinutes {
+        minutes: u32,
+    },
     /// days a snapshot is kept (1 to 365)
-    SnapshotDays { days: u32 },
+    SnapshotDays {
+        days: u32,
+    },
     /// megabytes of a text or data file that are shown (`NotesApp::text_file`); 0: as many
     /// as are read at all
-    ViewTextMb { megabytes: u32 },
+    ViewTextMb {
+        megabytes: u32,
+    },
 }
 
 impl From<Pref> for CorePref {
@@ -151,7 +185,9 @@ impl From<Pref> for CorePref {
             Pref::UniqueFolder { folder } => CorePref::UniqueFolder(folder),
             Pref::SnapshotMinutes { minutes } => CorePref::SnapshotMinutes(minutes),
             Pref::SnapshotDays { days } => CorePref::SnapshotDays(days),
-            Pref::ViewTextMb { megabytes } => CorePref::Limit(notes_core::content::Limit::ViewTextMb, megabytes),
+            Pref::ViewTextMb { megabytes } => {
+                CorePref::Limit(notes_core::content::Limit::ViewTextMb, megabytes)
+            }
         }
     }
 }
@@ -162,82 +198,161 @@ impl From<Pref> for CorePref {
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum Command {
     /// Show a file of the vault, in a new tab or in the active one.
-    Open { rel: String, new_tab: bool },
+    Open {
+        rel: String,
+        new_tab: bool,
+    },
     /// Show the note at its line `line` (`Effect::ShowLine`): a search result.
-    OpenAt { rel: String, line: u32, new_tab: bool },
+    OpenAt {
+        rel: String,
+        line: u32,
+        new_tab: bool,
+    },
     /// Follow a link: `Note`, `Note#Heading`, `Note#^block`, `#Heading`. Where it means no
     /// note, a note of that name is made.
-    OpenLink { target: String },
+    OpenLink {
+        target: String,
+    },
     /// Show the graph of the notes (`NotesApp::graph_step`), in a new tab or in the active one.
-    ShowGraph { new_tab: bool },
+    ShowGraph {
+        new_tab: bool,
+    },
     /// A new note in this folder (empty: the vault's own).
-    NewNote { folder: String },
+    NewNote {
+        folder: String,
+    },
     /// A new canvas in the vault's own folder, shown in a tab (`NotesApp::canvas`).
     NewCanvas,
     /// A new base in this folder, shown in a tab (`NotesApp::base`); none: the folder of
     /// the file shown.
-    NewBase { folder: Option<String> },
+    NewBase {
+        folder: Option<String>,
+    },
     /// A new folder in this one (empty: the vault's own).
-    NewFolder { parent: String },
+    NewFolder {
+        parent: String,
+    },
     NewTab,
     /// Today's daily note.
     Daily,
     RandomNote,
     /// A note named by the current time.
     UniqueNote,
-    Rename { rel: String, name: String },
+    Rename {
+        rel: String,
+        name: String,
+    },
     /// Move a file or folder into another folder (empty: the vault's own).
-    Move { from: String, to_folder: String },
+    Move {
+        from: String,
+        to_folder: String,
+    },
     /// Move a file or folder to the vault's trash.
-    Trash { rel: String },
+    Trash {
+        rel: String,
+    },
     /// Check or uncheck the task in line `line` of the note.
-    ToggleTask { rel: String, line: u32 },
+    ToggleTask {
+        rel: String,
+        line: u32,
+    },
     /// The note holds `text` now, as typed: saved shortly after the last of these.
-    SetText { rel: String, text: String },
+    SetText {
+        rel: String,
+        text: String,
+    },
     /// Insert `text` into the note before line `at` (none: at the end).
-    InsertText { rel: String, at: Option<u32>, text: String },
+    InsertText {
+        rel: String,
+        at: Option<u32>,
+        text: String,
+    },
     /// Insert the template into the note shown, before line `at` (none: at the end).
-    InsertTemplate { template: String, at: Option<u32> },
+    InsertTemplate {
+        template: String,
+        at: Option<u32>,
+    },
     /// Insert a new base into the note shown, before line `at` (none: at the end).
-    InsertBase { at: Option<u32> },
+    InsertBase {
+        at: Option<u32>,
+    },
     /// Append the file shown to this note, point links at it, and trash the file shown.
-    MergeInto { target: String },
+    MergeInto {
+        target: String,
+    },
     /// Move what is selected of the note (`start` to `end`, in UTF-16 units of its text as
     /// `NotesApp::note` gives it) into a new note, linked from where it was.
-    Extract { rel: String, start: u32, end: u32 },
+    Extract {
+        rel: String,
+        start: u32,
+        end: u32,
+    },
     /// Bookmark this file, or take the bookmark away; none: the file shown.
-    ToggleBookmark { rel: Option<String> },
-    SelectTab { index: u32 },
+    ToggleBookmark {
+        rel: Option<String>,
+    },
+    SelectTab {
+        index: u32,
+    },
     /// Close this tab; none: the active one.
-    CloseTab { index: Option<u32> },
+    CloseTab {
+        index: Option<u32>,
+    },
     /// Put the tab at `from` into slot `to` (before the tab now at that index).
-    MoveTab { from: u32, to: u32 },
+    MoveTab {
+        from: u32,
+        to: u32,
+    },
     Back,
     Forward,
     ToggleReading,
     ToggleLiveSource,
-    SetMode { mode: Mode },
+    SetMode {
+        mode: Mode,
+    },
     /// Leave the open vault for the one in this folder of Documents, with the tabs it had.
     /// A folder that was copied there and is no known vault yet becomes one.
-    SwitchVault { dir: String },
+    SwitchVault {
+        dir: String,
+    },
     /// The vault is no longer listed; its tabs are forgotten. Its folder stays.
-    ForgetVault { dir: String },
+    ForgetVault {
+        dir: String,
+    },
     /// Make a vault folder `name` in Documents and open it.
-    CreateVault { name: String },
+    CreateVault {
+        name: String,
+    },
     /// Read the whole vault again (nothing watches it: IPHONEPLAN.md, D4).
     Reload,
     /// The property `key` of the note is what `text` says, typed as its editor shows it
     /// (`Property::text`; a list as its items between commas), or is removed (none). What
     /// the property editor does not understand stays as it is.
-    SetProperty { rel: String, key: String, text: Option<String> },
+    SetProperty {
+        rel: String,
+        key: String,
+        text: Option<String>,
+    },
     /// Add the property `key` to the note, empty.
-    AddProperty { rel: String, key: String },
+    AddProperty {
+        rel: String,
+        key: String,
+    },
     /// Give the property `key` another type.
-    RetypeProperty { rel: String, key: String, to: PropertyKind },
+    RetypeProperty {
+        rel: String,
+        key: String,
+        to: PropertyKind,
+    },
     /// Put this text (a snapshot's, `NotesApp::snapshot_text`) in place of the note.
-    RestoreSnapshot { rel: String, text: String },
+    RestoreSnapshot {
+        rel: String,
+        text: String,
+    },
     /// Change a preference, and save the settings.
-    SetPref { pref: Pref },
+    SetPref {
+        pref: Pref,
+    },
 
     // ---------- git ----------
     //
@@ -247,15 +362,25 @@ pub enum Command {
     GitInit,
     /// Commit all of the vault as it is, with this message, after all that was typed is
     /// saved. A merge that is going on is concluded by it (also without a message).
-    GitCommit { message: String },
+    GitCommit {
+        message: String,
+    },
     /// Who makes the commits of this repository (`GitOutcome::NeedsIdentity`): written to
     /// its settings, and the commit that waited for it goes on.
-    GitIdentity { name: String, email: String },
+    GitIdentity {
+        name: String,
+        email: String,
+    },
     /// Where the remote `origin` of the repository is: an `https://` address.
-    GitSetRemote { url: String },
+    GitSetRemote {
+        url: String,
+    },
     /// Clone the repository at `url` into a new folder `name` of Documents (empty: the
     /// name the address ends in), and open it as a vault. Needs no vault to be open.
-    GitClone { url: String, name: String },
+    GitClone {
+        url: String,
+        name: String,
+    },
     GitFetch,
     /// Check the remote for what waits to be pulled, in the background.
     GitCheck,
@@ -268,32 +393,55 @@ pub enum Command {
     GitMerge,
     /// The file (none: the one shown), which a merge left in conflict, is settled as it is
     /// saved. `anyway`: also where it still holds the marks of the two sides.
-    GitResolve { rel: Option<String>, anyway: bool },
+    GitResolve {
+        rel: Option<String>,
+        anyway: bool,
+    },
     /// Give up the merge that is going on: the files it changed are as the last commit has
     /// them again. Asked of the user first. `expect`: where the repository stood when they
     /// were asked (`GitConflicts::standing`, as it was then): the merge is given up only
     /// where it stands so still; none: whichever merge is going on.
-    GitAbortMerge { expect: Option<GitStanding> },
+    GitAbortMerge {
+        expect: Option<GitStanding>,
+    },
     /// Keep `user` and `secret` in the Keychain as what signs in at the git remote at `host`
     /// (`GitOutcome::NeedsSignIn`; none: the host of the repository's remote), and do
     /// again what failed for the want of it.
-    GitSignIn { host: Option<String>, user: String, secret: Password },
+    GitSignIn {
+        host: Option<String>,
+        user: String,
+        secret: Password,
+    },
     /// Forget what signs in at `host` (none: the host of the repository's remote).
-    GitSignOut { host: Option<String> },
+    GitSignOut {
+        host: Option<String>,
+    },
     /// Keep `user` and `secret` as the sign-in of the vault `dir` alone (`VaultRow::dir`),
     /// for the host of its remote: offered there before the one kept for the host.
-    VaultSignIn { dir: String, user: String, secret: Password },
+    VaultSignIn {
+        dir: String,
+        user: String,
+        secret: Password,
+    },
     /// Forget the sign-in the vault `dir` has of its own.
-    VaultSignOut { dir: String },
+    VaultSignOut {
+        dir: String,
+    },
     /// Read the next page of the history that is shown (`GitLog::more`).
     GitLogMore,
     /// Show the changes of this file that are not committed, in a tab (`TabKind::Diff`);
     /// none: of the file the active tab shows. An error where it has none.
-    GitChanges { rel: Option<String> },
+    GitChanges {
+        rel: Option<String>,
+    },
     /// Show what changed in the file in a tab (`NotesApp::git_diff`): in the commit `rev`
     /// (`GitCommit::id`) against the one before it, or (none) in the vault against the
     /// last commit.
-    ShowDiff { rel: String, rev: Option<String>, new_tab: bool },
+    ShowDiff {
+        rel: String,
+        rev: Option<String>,
+        new_tab: bool,
+    },
 }
 
 /// A file of the vault as Swift names it (`paths::rel_str` gives that name).
@@ -307,10 +455,24 @@ impl Command {
     pub(crate) fn into_core(self, host: &Host) -> Result<CoreCommand, String> {
         let line = |n: u32| n as usize;
         Ok(match self {
-            Command::Open { rel: r, new_tab } => CoreCommand::Open { rel: rel(&r), new_tab },
-            Command::OpenAt { rel: r, line: l, new_tab } => CoreCommand::OpenAt { rel: rel(&r), line: line(l), new_tab },
+            Command::Open { rel: r, new_tab } => CoreCommand::Open {
+                rel: rel(&r),
+                new_tab,
+            },
+            Command::OpenAt {
+                rel: r,
+                line: l,
+                new_tab,
+            } => CoreCommand::OpenAt {
+                rel: rel(&r),
+                line: line(l),
+                new_tab,
+            },
             Command::OpenLink { target } => CoreCommand::OpenLink(target),
-            Command::ShowGraph { new_tab } => CoreCommand::Show { tab: notes_core::workspace::Tab::Graph, new_tab },
+            Command::ShowGraph { new_tab } => CoreCommand::Show {
+                tab: notes_core::workspace::Tab::Graph,
+                new_tab,
+            },
             Command::NewNote { folder } => CoreCommand::NewNote(rel(&folder)),
             Command::NewCanvas => CoreCommand::NewCanvas,
             Command::NewBase { folder } => CoreCommand::NewBase(folder.as_deref().map(rel)),
@@ -321,23 +483,45 @@ impl Command {
             Command::RandomNote => CoreCommand::RandomNote,
             Command::UniqueNote => CoreCommand::UniqueNote,
             Command::Rename { rel: r, name } => CoreCommand::Rename { rel: rel(&r), name },
-            Command::Move { from, to_folder } => CoreCommand::Move { from: rel(&from), to_folder: rel(&to_folder) },
+            Command::Move { from, to_folder } => CoreCommand::Move {
+                from: rel(&from),
+                to_folder: rel(&to_folder),
+            },
             Command::Trash { rel: r } => CoreCommand::Trash(rel(&r)),
-            Command::ToggleTask { rel: r, line: l } => CoreCommand::ToggleTask { rel: rel(&r), line: line(l) },
+            Command::ToggleTask { rel: r, line: l } => CoreCommand::ToggleTask {
+                rel: rel(&r),
+                line: line(l),
+            },
             Command::SetText { rel: r, text } => CoreCommand::SetText { rel: rel(&r), text },
-            Command::InsertText { rel: r, at, text } => CoreCommand::InsertText { rel: rel(&r), at: at.map(line), text },
-            Command::InsertTemplate { template, at } => CoreCommand::InsertTemplate { template: rel(&template), at: at.map(line) },
+            Command::InsertText { rel: r, at, text } => CoreCommand::InsertText {
+                rel: rel(&r),
+                at: at.map(line),
+                text,
+            },
+            Command::InsertTemplate { template, at } => CoreCommand::InsertTemplate {
+                template: rel(&template),
+                at: at.map(line),
+            },
             Command::MergeInto { target } => CoreCommand::MergeInto(rel(&target)),
             Command::Extract { rel: r, start, end } => {
                 let r = rel(&r);
                 // (of a note that is not there, nothing is moved: the core looks)
-                let range = host.core.vault.note(&r).map_or((0, 0), |n| (byte_of(&n.text, start), byte_of(&n.text, end)));
+                let range = host
+                    .core
+                    .vault
+                    .note(&r)
+                    .map_or((0, 0), |n| (byte_of(&n.text, start), byte_of(&n.text, end)));
                 CoreCommand::Extract { rel: r, range }
             }
-            Command::ToggleBookmark { rel: r } => CoreCommand::ToggleBookmark(r.as_deref().map(rel)),
+            Command::ToggleBookmark { rel: r } => {
+                CoreCommand::ToggleBookmark(r.as_deref().map(rel))
+            }
             Command::SelectTab { index } => CoreCommand::SelectTab(index as usize),
             Command::CloseTab { index } => CoreCommand::CloseTab(index.map(|i| i as usize)),
-            Command::MoveTab { from, to } => CoreCommand::MoveTab { from: from as usize, to: to as usize },
+            Command::MoveTab { from, to } => CoreCommand::MoveTab {
+                from: from as usize,
+                to: to as usize,
+            },
             Command::Back => CoreCommand::Back,
             Command::Forward => CoreCommand::Forward,
             Command::ToggleReading => CoreCommand::ToggleReading,
@@ -345,7 +529,10 @@ impl Command {
             Command::SetMode { mode } => CoreCommand::SetMode(mode.into()),
             Command::SwitchVault { dir } => CoreCommand::SwitchVault(host.vault_folder(&dir)),
             Command::ForgetVault { dir } => CoreCommand::ForgetVault(host.vault_folder(&dir)),
-            Command::CreateVault { name } => CoreCommand::CreateVault { parent: host.documents.clone(), name },
+            Command::CreateVault { name } => CoreCommand::CreateVault {
+                parent: host.documents.clone(),
+                name,
+            },
             Command::Reload => CoreCommand::Reload,
             Command::SetProperty { rel: r, key, text } => {
                 let r = rel(&r);
@@ -356,32 +543,68 @@ impl Command {
                 CoreCommand::SetProperty { rel: r, key, value }
             }
             Command::AddProperty { rel: r, key } => CoreCommand::AddProperty { rel: rel(&r), key },
-            Command::RetypeProperty { rel: r, key, to } => CoreCommand::RetypeProperty { rel: rel(&r), key, to: to.into() },
-            Command::RestoreSnapshot { rel: r, text } => CoreCommand::RestoreSnapshot { rel: rel(&r), text },
+            Command::RetypeProperty { rel: r, key, to } => CoreCommand::RetypeProperty {
+                rel: rel(&r),
+                key,
+                to: to.into(),
+            },
+            Command::RestoreSnapshot { rel: r, text } => {
+                CoreCommand::RestoreSnapshot { rel: rel(&r), text }
+            }
             Command::SetPref { pref } => CoreCommand::SetPref(pref.into()),
             Command::GitInit => CoreCommand::GitInit,
             Command::GitCommit { message } => CoreCommand::GitCommit { message },
             Command::GitIdentity { name, email } => CoreCommand::GitIdentity { name, email },
             Command::GitSetRemote { url } => CoreCommand::GitSetRemote { url },
             // (into Documents, wherever else is named: every vault of the app is there)
-            Command::GitClone { url, name } => CoreCommand::GitClone { url, parent: host.documents.clone(), name },
+            Command::GitClone { url, name } => CoreCommand::GitClone {
+                url,
+                parent: host.documents.clone(),
+                name,
+            },
             Command::GitFetch => CoreCommand::GitFetch,
             Command::GitCheck => CoreCommand::GitCheck,
             Command::GitPull => CoreCommand::GitPull,
             Command::GitPush => CoreCommand::GitPush,
             Command::GitCancel => CoreCommand::GitCancel,
             Command::GitMerge => CoreCommand::GitMerge,
-            Command::GitResolve { rel: r, anyway } => CoreCommand::GitResolve { rel: r.as_deref().map(rel), anyway },
+            Command::GitResolve { rel: r, anyway } => CoreCommand::GitResolve {
+                rel: r.as_deref().map(rel),
+                anyway,
+            },
             // (as it stood when the user was asked: git's worker gives up nothing where it
             // finds the repository otherwise, and says so)
-            Command::GitAbortMerge { expect } => CoreCommand::GitAbortMerge { expect: expect.map(Into::into) },
-            Command::GitSignIn { host: at, user, secret } => CoreCommand::GitSignIn { host: at, user, secret: secret.0 },
+            Command::GitAbortMerge { expect } => CoreCommand::GitAbortMerge {
+                expect: expect.map(Into::into),
+            },
+            Command::GitSignIn {
+                host: at,
+                user,
+                secret,
+            } => CoreCommand::GitSignIn {
+                host: at,
+                user,
+                secret: secret.0,
+            },
             Command::GitSignOut { host: at } => CoreCommand::GitSignOut { host: at },
-            Command::VaultSignIn { dir, user, secret } => CoreCommand::VaultSignIn { vault: host.vault_folder(&dir), user, secret: secret.0 },
-            Command::VaultSignOut { dir } => CoreCommand::VaultSignOut { vault: host.vault_folder(&dir) },
+            Command::VaultSignIn { dir, user, secret } => CoreCommand::VaultSignIn {
+                vault: host.vault_folder(&dir),
+                user,
+                secret: secret.0,
+            },
+            Command::VaultSignOut { dir } => CoreCommand::VaultSignOut {
+                vault: host.vault_folder(&dir),
+            },
             Command::GitLogMore => CoreCommand::GitLogMore,
             Command::GitChanges { rel: r } => CoreCommand::GitChanges(r.as_deref().map(rel)),
-            Command::ShowDiff { rel: r, rev, new_tab } => CoreCommand::Show { tab: notes_core::workspace::Tab::Diff { rel: rel(&r), rev }, new_tab },
+            Command::ShowDiff {
+                rel: r,
+                rev,
+                new_tab,
+            } => CoreCommand::Show {
+                tab: notes_core::workspace::Tab::Diff { rel: rel(&r), rev },
+                new_tab,
+            },
         })
     }
 
@@ -390,22 +613,37 @@ impl Command {
     /// scripts').
     pub(crate) fn listed(cmd: &CoreCommand) -> Option<Command> {
         Some(match cmd {
-            CoreCommand::NewNote(folder) => Command::NewNote { folder: rel_str(folder) },
+            CoreCommand::NewNote(folder) => Command::NewNote {
+                folder: rel_str(folder),
+            },
             CoreCommand::NewCanvas => Command::NewCanvas,
-            CoreCommand::NewBase(folder) => Command::NewBase { folder: folder.as_deref().map(rel_str) },
-            CoreCommand::InsertBase { at } => Command::InsertBase { at: at.map(|l| l as u32) },
-            CoreCommand::Show { tab: notes_core::workspace::Tab::Graph, new_tab } => Command::ShowGraph { new_tab: *new_tab },
+            CoreCommand::NewBase(folder) => Command::NewBase {
+                folder: folder.as_deref().map(rel_str),
+            },
+            CoreCommand::InsertBase { at } => Command::InsertBase {
+                at: at.map(|l| l as u32),
+            },
+            CoreCommand::Show {
+                tab: notes_core::workspace::Tab::Graph,
+                new_tab,
+            } => Command::ShowGraph { new_tab: *new_tab },
             CoreCommand::ToggleReading => Command::ToggleReading,
             CoreCommand::ToggleLiveSource => Command::ToggleLiveSource,
             CoreCommand::Daily => Command::Daily,
             CoreCommand::NewTab => Command::NewTab,
-            CoreCommand::CloseTab(i) => Command::CloseTab { index: i.map(|i| i as u32) },
+            CoreCommand::CloseTab(i) => Command::CloseTab {
+                index: i.map(|i| i as u32),
+            },
             CoreCommand::Back => Command::Back,
             CoreCommand::Forward => Command::Forward,
-            CoreCommand::ToggleBookmark(r) => Command::ToggleBookmark { rel: r.as_deref().map(rel_str) },
+            CoreCommand::ToggleBookmark(r) => Command::ToggleBookmark {
+                rel: r.as_deref().map(rel_str),
+            },
             CoreCommand::RandomNote => Command::RandomNote,
             CoreCommand::UniqueNote => Command::UniqueNote,
-            CoreCommand::GitChanges(r) => Command::GitChanges { rel: r.as_deref().map(rel_str) },
+            CoreCommand::GitChanges(r) => Command::GitChanges {
+                rel: r.as_deref().map(rel_str),
+            },
             CoreCommand::GitInit => Command::GitInit,
             CoreCommand::GitFetch => Command::GitFetch,
             CoreCommand::GitCheck => Command::GitCheck,
@@ -414,11 +652,19 @@ impl Command {
             CoreCommand::GitCancel => Command::GitCancel,
             CoreCommand::GitSignOut { host } => Command::GitSignOut { host: host.clone() },
             CoreCommand::GitMerge => Command::GitMerge,
-            CoreCommand::GitResolve { rel: r, anyway } => Command::GitResolve { rel: r.as_deref().map(rel_str), anyway: *anyway },
+            CoreCommand::GitResolve { rel: r, anyway } => Command::GitResolve {
+                rel: r.as_deref().map(rel_str),
+                anyway: *anyway,
+            },
             // what the palette lists while a history or a diff tab is shown (`command::git`)
             CoreCommand::GitLogMore => Command::GitLogMore,
-            CoreCommand::Open { rel: r, new_tab } => Command::Open { rel: rel_str(r), new_tab: *new_tab },
-            CoreCommand::SetPref(CorePref::DiffSplit(on)) => Command::SetPref { pref: Pref::DiffSplit { on: *on } },
+            CoreCommand::Open { rel: r, new_tab } => Command::Open {
+                rel: rel_str(r),
+                new_tab: *new_tab,
+            },
+            CoreCommand::SetPref(CorePref::DiffSplit(on)) => Command::SetPref {
+                pref: Pref::DiffSplit { on: *on },
+            },
             _ => return None,
         })
     }
@@ -428,7 +674,12 @@ impl Command {
 /// (`props::typed`: by the type the property has). A property the note has not yet is a
 /// text.
 fn typed(host: &Host, rel: &Path, key: &str, text: &str) -> Result<props::Val, String> {
-    let held = host.core.vault.note(rel).and_then(|n| props::parse(&n.text)).and_then(|(ps, _)| ps.into_iter().find(|p| p.key == key));
+    let held = host
+        .core
+        .vault
+        .note(rel)
+        .and_then(|n| props::parse(&n.text))
+        .and_then(|(ps, _)| ps.into_iter().find(|p| p.key == key));
     match held {
         Some(prop) => props::typed(&prop, text).map_err(|why| tr(why).to_string()),
         None => Ok(props::Val::Text(text.to_string(), false)),
@@ -442,29 +693,48 @@ fn typed(host: &Host, rel: &Path, key: &str, text: &str) -> Result<props::Val, S
 pub enum Effect {
     /// Something failed that the user must know about. `file`: the file whose save failed;
     /// the message is over once that file is written (`Written`).
-    Error { message: String, file: Option<String> },
+    Error {
+        message: String,
+        file: Option<String>,
+    },
     /// The file holds what the vault has now: a message about a failed save of it is over.
-    Written { rel: String },
+    Written {
+        rel: String,
+    },
     /// The settings and the tabs could not be written; `SettingsWritten` ends the message.
-    SettingsError { message: String },
+    SettingsError {
+        message: String,
+    },
     SettingsWritten,
     /// A save wrote this note.
-    NoteSaved { rel: String },
+    NoteSaved {
+        rel: String,
+    },
     /// The file changed on disk and here at once: it waits for the user's answer
     /// (`NotesApp::answer_conflict`, in the order of `NotesApp::conflicts`); no save writes it before.
-    Conflict { rel: String },
+    Conflict {
+        rel: String,
+    },
     /// The note took the text its file holds now: an editor of it follows.
-    NoteReloaded { rel: String },
+    NoteReloaded {
+        rel: String,
+    },
     /// The open canvas or base took what its file holds now, and the changes made here
     /// are dropped: what is shown of it is asked for again (`NotesApp::canvas`,
     /// `NotesApp::base`).
-    DocReloaded { rel: String },
+    DocReloaded {
+        rel: String,
+    },
     /// The open canvases and bases at this path or inside it are gone from disk: nothing
     /// more is held of them, and their tabs are gone.
-    DocGone { rel: String },
+    DocGone {
+        rel: String,
+    },
     /// A file that is no note, canvas or base changed on disk: what is shown of it is read
     /// anew.
-    FileChanged { rel: String },
+    FileChanged {
+        rel: String,
+    },
     /// The vault was read again (`Command::Reload`, and after git wrote files: a pull, a
     /// merge, a merge given up): what is shown of notes and files that are gone goes, and
     /// every note may hold another text now — an editor asks for the one it shows again
@@ -472,20 +742,33 @@ pub enum Effect {
     /// another on disk is told by itself (`DocReloaded`).
     Rescanned,
     /// The file or folder `from`, and all inside it, is at `to` now.
-    Moved { from: String, to: String },
+    Moved {
+        from: String,
+        to: String,
+    },
     /// The file or folder at this path went to the trash.
-    Trashed { rel: String },
+    Trashed {
+        rel: String,
+    },
     /// A note was changed by a command (not typed), or the tab shown is another one now: a
     /// block being edited on its own is left; an editor of the whole text shows the new one.
     StopEditing,
     /// Another vault is open and read: nothing shown of the last one stays. `first` is the
     /// note shown first; none: an empty tab.
-    Opened { first: Option<String> },
+    Opened {
+        first: Option<String>,
+    },
     /// The note `rel`, shown now, is to be scrolled to its line `line`; what was folded
     /// over it is open (`Note::folds`).
-    ShowLine { rel: String, line: u32 },
+    ShowLine {
+        rel: String,
+        line: u32,
+    },
     /// Git could not do what it was asked: what was being done, and why not.
-    GitProblem { title: String, detail: String },
+    GitProblem {
+        title: String,
+        detail: String,
+    },
     /// A merge stopped at files both sides changed, and the repository is read with them:
     /// `NotesApp::git_conflicts` tells which, and what to say.
     GitConflicts,
@@ -497,7 +780,10 @@ pub enum Effect {
     GitProgress,
     /// How the last thing ended that git did to the repository, and what is said of it in
     /// the language of the interface (empty: nothing, or it was said as a problem).
-    GitOutcome { outcome: GitOutcome, text: String },
+    GitOutcome {
+        outcome: GitOutcome,
+        text: String,
+    },
 }
 
 impl Effect {
@@ -506,7 +792,10 @@ impl Effect {
     pub(crate) fn of(e: CoreEffect) -> Option<Effect> {
         let r = |p: PathBuf| rel_str(&p);
         Some(match e {
-            CoreEffect::Error { msg, file } => Effect::Error { message: msg, file: file.map(r) },
+            CoreEffect::Error { msg, file } => Effect::Error {
+                message: msg,
+                file: file.map(r),
+            },
             CoreEffect::Written(rel) => Effect::Written { rel: r(rel) },
             CoreEffect::SettingsError(message) => Effect::SettingsError { message },
             CoreEffect::SettingsWritten => Effect::SettingsWritten,
@@ -515,16 +804,27 @@ impl Effect {
             CoreEffect::NoteReloaded(rel) => Effect::NoteReloaded { rel: r(rel) },
             CoreEffect::FileChanged(rel) => Effect::FileChanged { rel: r(rel) },
             CoreEffect::Rescanned => Effect::Rescanned,
-            CoreEffect::Moved { from, to } => Effect::Moved { from: r(from), to: r(to) },
+            CoreEffect::Moved { from, to } => Effect::Moved {
+                from: r(from),
+                to: r(to),
+            },
             CoreEffect::Trashed(rel) => Effect::Trashed { rel: r(rel) },
             CoreEffect::StopEditing => Effect::StopEditing,
-            CoreEffect::Opened { first } => Effect::Opened { first: first.map(r) },
-            CoreEffect::ShowLine { rel, line } => Effect::ShowLine { rel: r(rel), line: line as u32 },
+            CoreEffect::Opened { first } => Effect::Opened {
+                first: first.map(r),
+            },
+            CoreEffect::ShowLine { rel, line } => Effect::ShowLine {
+                rel: r(rel),
+                line: line as u32,
+            },
             // the core's thread looks again by itself (`thread`): Swift never ticks
             CoreEffect::WakeAfter(_) => return None,
             // the core acted on these already (it read the vault again, it shows the file):
             // `Rescanned`, `StopEditing` and the getters tell what came of it
-            CoreEffect::Rescan | CoreEffect::Reread | CoreEffect::Created(_) | CoreEffect::Open { .. } => return None,
+            CoreEffect::Rescan
+            | CoreEffect::Reread
+            | CoreEffect::Created(_)
+            | CoreEffect::Open { .. } => return None,
             CoreEffect::DocReloaded(rel) => Effect::DocReloaded { rel: r(rel) },
             CoreEffect::Gone(rel) => Effect::DocGone { rel: r(rel) },
             // a canvas no tab shows, held for an edit made from outside it and let go of

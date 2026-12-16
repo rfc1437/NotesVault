@@ -11,7 +11,11 @@ use notes_script::highlight::Kind;
 pub(crate) fn syntax_color(kind: Kind, p: &Pal) -> Color32 {
     // ponytail: strings, numbers and names are one green, orange and blue for all light and
     // one for all dark themes; give `Pal` colours of its own for them if a theme asks for it
-    let dark = [p.bg.r(), p.bg.g(), p.bg.b()].into_iter().map(u32::from).sum::<u32>() < 384;
+    let dark = [p.bg.r(), p.bg.g(), p.bg.b()]
+        .into_iter()
+        .map(u32::from)
+        .sum::<u32>()
+        < 384;
     let c = |d: u32, l: u32| {
         let h = if dark { d } else { l };
         Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8)
@@ -29,7 +33,11 @@ pub(crate) fn syntax_color(kind: Kind, p: &Pal) -> Color32 {
 /// colour of what it is.
 pub(crate) fn python_job(text: &str, size: f32, p: &Pal) -> LayoutJob {
     let mut job = LayoutJob::default();
-    let format = |color: Color32| TextFormat { font_id: FontId::monospace(size), color, ..Default::default() };
+    let format = |color: Color32| TextFormat {
+        font_id: FontId::monospace(size),
+        color,
+        ..Default::default()
+    };
     let mut at = 0;
     for (a, b, kind) in notes_script::highlight::spans(text) {
         // (never back: a part is appended once, whatever the reader says of where it is)
@@ -47,7 +55,9 @@ pub(crate) fn python_job(text: &str, size: f32, p: &Pal) -> LayoutJob {
 impl App {
     /// The editor of the script at `rel`: its text in a fixed-width font, as it is typed.
     pub(crate) fn script_view(&mut self, ui: &mut egui::Ui, rel: &Path, p: &Pal) {
-        let Some(mut text) = self.scripts.text(rel).map(str::to_string) else { return };
+        let Some(mut text) = self.scripts.text(rel).map(str::to_string) else {
+            return;
+        };
         let size = self.font_size;
         let id = self.editor_id(ui.ctx(), "script", rel);
         // a tab key indents by four blanks, as the lines of a new script are: Python takes
@@ -61,34 +71,66 @@ impl App {
                 }
             });
         }
-        egui::ScrollArea::both().id_salt(("script", rel)).auto_shrink(false).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 8, bottom: 120 }).show(ui, |ui| {
-                // ponytail: coloured anew every frame, as a note is; keep the job by the text's revision if long scripts get slow
-                let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
-                    let mut job = python_job(b.as_str(), size, p);
-                    job.wrap.max_width = wrap;
-                    ui.fonts_mut(|f| f.layout_job(job))
-                };
-                let r = ui.add(egui::TextEdit::multiline(&mut text).id(id).font(FontId::monospace(size)).text_color(p.text).frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(30).lock_focus(true).layouter(&mut lay));
-                if r.changed() && self.scripts.edit(rel, text) {
-                    // pending like any edit: saved shortly, held back by a conflict
-                    self.core.vault.edit_doc(rel);
-                }
+        egui::ScrollArea::both()
+            .id_salt(("script", rel))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 24,
+                        right: 24,
+                        top: 8,
+                        bottom: 120,
+                    })
+                    .show(ui, |ui| {
+                        // ponytail: coloured anew every frame, as a note is; keep the job by the text's revision if long scripts get slow
+                        let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
+                            let mut job = python_job(b.as_str(), size, p);
+                            job.wrap.max_width = wrap;
+                            ui.fonts_mut(|f| f.layout_job(job))
+                        };
+                        let r = ui.add(
+                            egui::TextEdit::multiline(&mut text)
+                                .id(id)
+                                .font(FontId::monospace(size))
+                                .text_color(p.text)
+                                .frame(egui::Frame::NONE)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(30)
+                                .lock_focus(true)
+                                .layouter(&mut lay),
+                        );
+                        if r.changed() && self.scripts.edit(rel, text) {
+                            // pending like any edit: saved shortly, held back by a conflict
+                            self.core.vault.edit_doc(rel);
+                        }
+                    });
             });
-        });
     }
 
     /// What the last run of the script at `rel` printed, as Markdown (links, tags and web
     /// addresses in it are followed as in a note), under how the run stands and what can be
     /// done about it. While the script runs, what it prints is added block by block
     /// (`notes_script::committed`); nothing of it is kept in the vault.
-    pub(crate) fn output_view(&mut self, ui: &mut egui::Ui, rel: &Path, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
+    pub(crate) fn output_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        rel: &Path,
+        vault: &Path,
+        p: &Pal,
+        acts: &mut Vec<Act>,
+    ) {
         let tr = crate::i18n::tr;
         let size = self.font_size;
         let avail = ui.available_width();
-        let width = if self.readable { 700.0f32.min(avail - 48.0) } else { avail - 80.0 };
+        let width = if self.readable {
+            700.0f32.min(avail - 48.0)
+        } else {
+            avail - 80.0
+        };
         let side = ((avail - width) / 2.0).max(16.0);
-        let run = notes_script::run_of(&self.core, rel).map(|r| (r.text().to_string(), r.status(), r.state.clone()));
+        let run = notes_script::run_of(&self.core, rel)
+            .map(|r| (r.text().to_string(), r.status(), r.state.clone()));
         let cmd = |acts: &mut Vec<Act>, c: Command| acts.push(Act::Cmd(c));
         ui.horizontal(|ui| {
             ui.add_space(side);
@@ -97,7 +139,11 @@ impl App {
                     ui.label(RichText::new(tr("This script was not run yet.")).color(p.muted));
                 }
                 Some((_, status, state)) => {
-                    let color = if matches!(state, State::Failed(_)) { p.accent } else { p.muted };
+                    let color = if matches!(state, State::Failed(_)) {
+                        p.accent
+                    } else {
+                        p.muted
+                    };
                     ui.label(RichText::new(status).color(color));
                     if matches!(state, State::Running) {
                         ui.spinner();
@@ -108,23 +154,52 @@ impl App {
             match run.as_ref().map(|r| &r.2) {
                 Some(State::Asking(_)) => {
                     if ui.button(tr("Allow")).clicked() {
-                        cmd(acts, Command::AllowScript { rel: rel.to_path_buf(), allow: true });
+                        cmd(
+                            acts,
+                            Command::AllowScript {
+                                rel: rel.to_path_buf(),
+                                allow: true,
+                            },
+                        );
                     }
                     if ui.button(tr("Stop")).clicked() {
-                        cmd(acts, Command::AllowScript { rel: rel.to_path_buf(), allow: false });
+                        cmd(
+                            acts,
+                            Command::AllowScript {
+                                rel: rel.to_path_buf(),
+                                allow: false,
+                            },
+                        );
                     }
                 }
                 // what the script asks the user: a choice of its options, or a text to type
                 Some(State::Input(q)) => {
-                    let answer = |acts: &mut Vec<Act>, answer: String| cmd(acts, Command::AnswerScript { rel: rel.to_path_buf(), answer });
+                    let answer = |acts: &mut Vec<Act>, answer: String| {
+                        cmd(
+                            acts,
+                            Command::AnswerScript {
+                                rel: rel.to_path_buf(),
+                                answer,
+                            },
+                        )
+                    };
                     if q.options.is_empty() {
                         // (the text typed so far is this question's: another one starts with its own default)
-                        let id = ui.scope_id().with(("script answer", rel, &q.text, self.core.ws.active));
+                        let id = ui.scope_id().with((
+                            "script answer",
+                            rel,
+                            &q.text,
+                            self.core.ws.active,
+                        ));
                         let typed = ui.data_mut(|d| d.get_temp::<String>(id));
                         // (the field has the keys when the question comes up, and is left like any other)
                         let fresh = typed.is_none();
                         let mut text = typed.unwrap_or_else(|| q.default.clone());
-                        let field = ui.add(egui::TextEdit::singleline(&mut text).id(id.with("field")).desired_width(240.0));
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut text)
+                                .id(id.with("field"))
+                                .desired_width(240.0),
+                        );
                         if fresh {
                             field.request_focus();
                         }
@@ -165,23 +240,33 @@ impl App {
         let mut clicks = vec![];
         // (while the script runs, the view follows what is printed as long as it is at its
         // end, and stays where the user scrolled to; a finished output is read from its top)
-        let running = matches!(run.as_ref().map(|r| &r.2), Some(State::Running | State::Asking(_) | State::Input(_)));
+        let running = matches!(
+            run.as_ref().map(|r| &r.2),
+            Some(State::Running | State::Asking(_) | State::Input(_))
+        );
         let text = run.map(|r| r.0).unwrap_or_default();
-        egui::ScrollArea::vertical().id_salt(("output", rel)).auto_shrink(false).stick_to_bottom(running).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.add_space(side);
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    ui.add_space(12.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    let lines: Vec<&str> = text.split('\n').collect();
-                    let resolve = |t: &str| self.core.vault.resolve(t);
-                    let rx = Rx { lines: &lines, ..Rx::new(p, size, vault, &resolve) };
-                    md::render(ui, &lines, 0, &rx, &mut clicks);
-                    ui.add_space(60.0);
+        egui::ScrollArea::vertical()
+            .id_salt(("output", rel))
+            .auto_shrink(false)
+            .stick_to_bottom(running)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(side);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.add_space(12.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let lines: Vec<&str> = text.split('\n').collect();
+                        let resolve = |t: &str| self.core.vault.resolve(t);
+                        let rx = Rx {
+                            lines: &lines,
+                            ..Rx::new(p, size, vault, &resolve)
+                        };
+                        md::render(ui, &lines, 0, &rx, &mut clicks);
+                        ui.add_space(60.0);
+                    });
                 });
             });
-        });
         for c in clicks {
             match c {
                 Click::Link(t) => acts.push(Act::OpenLink(t)),
@@ -209,11 +294,36 @@ mod tests {
         assert_eq!(job.text, text);
         let color = |part: &str| {
             let at = text.find(part).unwrap();
-            job.sections.iter().find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0).unwrap().format.color
+            job.sections
+                .iter()
+                .find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0)
+                .unwrap()
+                .format
+                .color
         };
-        assert_eq!((color("import"), color("vault"), color("# notes"), color("print")), (p.accent, p.text, p.faint, p.text));
-        let colors = [color("import"), color("\"ü\""), color("# notes"), color("1)"), color("vault")];
-        assert!(colors.iter().enumerate().all(|(i, c)| colors[..i].iter().all(|d| d != c)), "{colors:?}");
+        assert_eq!(
+            (
+                color("import"),
+                color("vault"),
+                color("# notes"),
+                color("print")
+            ),
+            (p.accent, p.text, p.faint, p.text)
+        );
+        let colors = [
+            color("import"),
+            color("\"ü\""),
+            color("# notes"),
+            color("1)"),
+            color("vault"),
+        ];
+        assert!(
+            colors
+                .iter()
+                .enumerate()
+                .all(|(i, c)| colors[..i].iter().all(|d| d != c)),
+            "{colors:?}"
+        );
         assert_eq!(python_job("", 14.0, &p).text, "");
     }
 
@@ -226,18 +336,39 @@ mod tests {
         let rel = Path::new("Scripts/a.py");
         let mut app = App::new();
         let ask = |app: &mut App, options: &[&str], default: &str| {
-            let q = Question { text: "Which notes?".into(), options: options.iter().map(|o| o.to_string()).collect(), default: default.into() };
-            notes_script::scripts_mut(&mut app.core).unwrap().runs.put(Run::stand_in(rel.into(), "so far\n", State::Input(q)));
+            let q = Question {
+                text: "Which notes?".into(),
+                options: options.iter().map(|o| o.to_string()).collect(),
+                default: default.into(),
+            };
+            notes_script::scripts_mut(&mut app.core)
+                .unwrap()
+                .runs
+                .put(Run::stand_in(rel.into(), "so far\n", State::Input(q)));
         };
         let click = |app: &mut App, label: &str| {
             let (ctx, mut acts) = (egui::Context::default(), vec![]);
-            let found = click_label(&ctx, label, |ui| app.output_view(ui, rel, Path::new(""), &md::pal(true), &mut acts));
-            let answers: Vec<String> = acts.into_iter().filter_map(|a| if let Act::Cmd(Command::AnswerScript { answer, .. }) = a { Some(answer) } else { None }).collect();
+            let found = click_label(&ctx, label, |ui| {
+                app.output_view(ui, rel, Path::new(""), &md::pal(true), &mut acts)
+            });
+            let answers: Vec<String> = acts
+                .into_iter()
+                .filter_map(|a| {
+                    if let Act::Cmd(Command::AnswerScript { answer, .. }) = a {
+                        Some(answer)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             (found, answers)
         };
         ask(&mut app, &["all", "open"], "");
         assert_eq!(click(&mut app, "open"), (true, vec!["open".to_string()]));
-        assert!(click(&mut app, "Which notes?").1.is_empty(), "the question is no button");
+        assert!(
+            click(&mut app, "Which notes?").1.is_empty(),
+            "the question is no button"
+        );
         ask(&mut app, &[], "Weekly");
         assert_eq!(click(&mut app, "OK"), (true, vec!["Weekly".to_string()]));
     }
@@ -264,8 +395,14 @@ mod tests {
         app.core.vault.edit_doc(&a);
         app.flush();
         assert_eq!(fs::read_to_string(dir.join(&a)).unwrap(), "print(2)\r\n");
-        app.run_cmd(Command::Rename { rel: a.clone(), name: "b".into() });
-        assert_eq!((app.tab(), app.scripts.text(&b), app.scripts.is_open(&a)), (Tab::Script(b.clone()), Some("print(2)\n"), false));
+        app.run_cmd(Command::Rename {
+            rel: a.clone(),
+            name: "b".into(),
+        });
+        assert_eq!(
+            (app.tab(), app.scripts.text(&b), app.scripts.is_open(&a)),
+            (Tab::Script(b.clone()), Some("print(2)\n"), false)
+        );
         assert_eq!(fs::read_to_string(dir.join(&b)).unwrap(), "print(2)\r\n");
         app.run_cmd(Command::CloseTab(None));
         assert!(!app.scripts.is_open(&b), "a closed script is let go");

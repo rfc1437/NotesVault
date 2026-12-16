@@ -11,12 +11,22 @@ pub struct Theme {
 impl Theme {
     /// Colour unless `NO_COLOR` is set to anything but the empty text.
     pub fn from_env() -> Self {
-        Theme { color: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) }
+        Theme {
+            color: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
+        }
     }
 
     /// `s`, without its colours where there are none.
     fn s(&self, s: Style) -> Style {
-        if self.color { s } else { Style { fg: None, bg: None, ..s } }
+        if self.color {
+            s
+        } else {
+            Style {
+                fg: None,
+                bg: None,
+                ..s
+            }
+        }
     }
     fn fg(&self, c: Color) -> Style {
         self.s(Style::new().fg(c))
@@ -46,7 +56,11 @@ impl Theme {
     /// a wiki link; `exists`: its note or file is there (else it is made when followed)
     pub fn link(&self, exists: bool) -> Style {
         let s = self.fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
-        if exists { s } else { s.add_modifier(Modifier::DIM) }
+        if exists {
+            s
+        } else {
+            s.add_modifier(Modifier::DIM)
+        }
     }
     pub fn url(&self) -> Style {
         self.fg(Color::Blue).add_modifier(Modifier::UNDERLINED)
@@ -83,7 +97,11 @@ impl Theme {
         })
     }
     pub fn mark(&self) -> Style {
-        if self.color { Style::new().fg(Color::Black).bg(Color::Yellow) } else { Style::new().add_modifier(Modifier::REVERSED) }
+        if self.color {
+            Style::new().fg(Color::Black).bg(Color::Yellow)
+        } else {
+            Style::new().add_modifier(Modifier::REVERSED)
+        }
     }
     pub fn strike(&self) -> Style {
         Style::new().add_modifier(Modifier::CROSSED_OUT | Modifier::DIM)
@@ -100,7 +118,14 @@ impl Theme {
         self.fg(Color::Yellow).add_modifier(Modifier::DIM)
     }
     pub fn error(&self) -> Style {
-        if self.color { Style::new().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD) } else { Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD) }
+        if self.color {
+            Style::new()
+                .fg(Color::White)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        }
     }
     pub fn bar(&self) -> Style {
         Style::new().add_modifier(Modifier::REVERSED)

@@ -69,7 +69,10 @@ impl Lang {
 }
 
 /// The extensions of the pictures the views show (lower case).
-pub const IMAGES: [&str; 15] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "tif", "tiff", "ico", "qoi", "pnm", "pbm", "pgm", "ppm"];
+pub const IMAGES: [&str; 15] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "tif", "tiff", "ico", "qoi", "pnm", "pbm",
+    "pgm", "ppm",
+];
 /// The extensions of the sound files the player plays (lower case).
 pub const AUDIO: [&str; 8] = ["mp3", "wav", "m4a", "ogg", "flac", "webm", "3gp", "aac"];
 
@@ -201,24 +204,102 @@ mod tests {
         assert_eq!(kind("feed.xml"), Kind::Text(Lang::Xml));
         assert_eq!(kind("t.csv"), Kind::Text(Lang::Csv));
         assert_eq!(kind("t.tsv"), Kind::Text(Lang::Tsv));
-        assert_eq!((kind("B.XLSX"), kind("old.xls"), kind("o.ods"), converted(Kind::Sheets), converted(Kind::Text(Lang::Csv))), (Kind::Sheets, Kind::Sheets, Kind::Sheets, true, false));
-        assert_eq!(markdown("a.xlsx", sheets::fixture::xlsx(&[("S", &[&["a"]])]), 0).as_deref(), Some("## S
+        assert_eq!(
+            (
+                kind("B.XLSX"),
+                kind("old.xls"),
+                kind("o.ods"),
+                converted(Kind::Sheets),
+                converted(Kind::Text(Lang::Csv))
+            ),
+            (Kind::Sheets, Kind::Sheets, Kind::Sheets, true, false)
+        );
+        assert_eq!(
+            markdown("a.xlsx", sheets::fixture::xlsx(&[("S", &[&["a"]])]), 0).as_deref(),
+            Some(
+                "## S
 
 | a |
 | --- |
-"));
-        assert_eq!((kind("Letter.DOCX"), kind("m.docm"), kind("old.doc"), converted(Kind::Document)), (Kind::Document, Kind::Document, Kind::Other, true));
-        assert!(markdown("a.docx", docx::fixture::sample(), 0).unwrap().starts_with("# Report\n\nFruit is **good**."));
-        assert_eq!((kind("Talk.PPTX"), kind("show.ppsx"), kind("old.ppt"), converted(Kind::Slides)), (Kind::Slides, Kind::Slides, Kind::Other, true));
-        assert!(markdown("a.pptx", pptx::fixture::sample(), 0).unwrap().starts_with("## 1. Fruit report\n"));
-        assert_eq!((document("a.pptx", pptx::fixture::sample()).map(|d| d.pictures.len()), document("a.docx", pptx::fixture::sample()), document("a.txt", vec![])), (Some(1), None, None));
-        assert_eq!((markdown("a.xlsx", b"no".to_vec(), 0), markdown("a.csv", b"a".to_vec(), 0)), (None, None));
-        assert_eq!((kind("page.html"), kind("OLD.HTM")), (Kind::Text(Lang::Html), Kind::Text(Lang::Html)));
-        assert_eq!((mime("a/Page.HTML"), mime("s.css"), mime("p.jpeg"), mime("x.bin"), mime("noext")), ("text/html", "text/css", "image/jpeg", "application/octet-stream", "application/octet-stream"));
-        for other in ["x.zip", "x.md", "x.canvas", "x.py", "x.xhtml", "noext", ".json", "a.b/c", "x.tga"] {
+"
+            )
+        );
+        assert_eq!(
+            (
+                kind("Letter.DOCX"),
+                kind("m.docm"),
+                kind("old.doc"),
+                converted(Kind::Document)
+            ),
+            (Kind::Document, Kind::Document, Kind::Other, true)
+        );
+        assert!(
+            markdown("a.docx", docx::fixture::sample(), 0)
+                .unwrap()
+                .starts_with("# Report\n\nFruit is **good**.")
+        );
+        assert_eq!(
+            (
+                kind("Talk.PPTX"),
+                kind("show.ppsx"),
+                kind("old.ppt"),
+                converted(Kind::Slides)
+            ),
+            (Kind::Slides, Kind::Slides, Kind::Other, true)
+        );
+        assert!(
+            markdown("a.pptx", pptx::fixture::sample(), 0)
+                .unwrap()
+                .starts_with("## 1. Fruit report\n")
+        );
+        assert_eq!(
+            (
+                document("a.pptx", pptx::fixture::sample()).map(|d| d.pictures.len()),
+                document("a.docx", pptx::fixture::sample()),
+                document("a.txt", vec![])
+            ),
+            (Some(1), None, None)
+        );
+        assert_eq!(
+            (
+                markdown("a.xlsx", b"no".to_vec(), 0),
+                markdown("a.csv", b"a".to_vec(), 0)
+            ),
+            (None, None)
+        );
+        assert_eq!(
+            (kind("page.html"), kind("OLD.HTM")),
+            (Kind::Text(Lang::Html), Kind::Text(Lang::Html))
+        );
+        assert_eq!(
+            (
+                mime("a/Page.HTML"),
+                mime("s.css"),
+                mime("p.jpeg"),
+                mime("x.bin"),
+                mime("noext")
+            ),
+            (
+                "text/html",
+                "text/css",
+                "image/jpeg",
+                "application/octet-stream",
+                "application/octet-stream"
+            )
+        );
+        for other in [
+            "x.zip", "x.md", "x.canvas", "x.py", "x.xhtml", "noext", ".json", "a.b/c", "x.tga",
+        ] {
             assert_eq!(kind(other), Kind::Other, "{other}");
         }
         assert!(is_svg("A.SVG") && !is_svg("a.png"));
-        assert_eq!((extension("a.tar.GZ"), extension("dir.x/file"), extension(".hidden")), ("gz".to_string(), String::new(), String::new()));
+        assert_eq!(
+            (
+                extension("a.tar.GZ"),
+                extension("dir.x/file"),
+                extension(".hidden")
+            ),
+            ("gz".to_string(), String::new(), String::new())
+        );
     }
 }

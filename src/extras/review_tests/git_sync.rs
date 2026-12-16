@@ -3,21 +3,39 @@ use crate::git::Chip;
 use notes_git::test_hooks::{commit, init, upstream_of, waker};
 
 /// The colour each name of `names` is drawn in by `draw`; none: it is not drawn.
-fn colours<const N: usize>(names: [&str; N], mut draw: impl FnMut(&mut egui::Ui)) -> [Option<Color32>; N] {
+fn colours<const N: usize>(
+    names: [&str; N],
+    mut draw: impl FnMut(&mut egui::Ui),
+) -> [Option<Color32>; N] {
     let painted = painted(|ui| draw(ui));
-    names.map(|name| painted.iter().find(|(text, _)| text == name).map(|(_, colour)| *colour))
+    names.map(|name| {
+        painted
+            .iter()
+            .find(|(text, _)| text == name)
+            .map(|(_, colour)| *colour)
+    })
 }
 
 /// Every text `draw` paints, with its colour, in the order it is painted (in every layer:
 /// a notice is an area of its own — drawn from its second frame on, the first measures it).
 fn painted(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, Color32)> {
     let ctx = egui::Context::default();
-    let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), ..Default::default() };
+    let input = || egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+        ..Default::default()
+    };
     ctx.run_ui(input(), |ui| draw(ui)).textures_delta.clear();
     let mut out = ctx.run_ui(input(), |ui| draw(ui));
     out.textures_delta.clear();
     let text = |s: &egui::epaint::ClippedShape| match &s.shape {
-        egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.job.sections.first().map_or(t.fallback_color, |s| s.format.color))),
+        egui::Shape::Text(t) => Some((
+            t.galley.text().to_string(),
+            t.galley
+                .job
+                .sections
+                .first()
+                .map_or(t.fallback_color, |s| s.format.color),
+        )),
         _ => None,
     };
     out.shapes.iter().filter_map(text).collect()
@@ -26,7 +44,8 @@ fn painted(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, Color32)> {
 /// A vault in the folder `name` of the test's own, with `files`, made a repository with one
 /// commit of them.
 fn repository(name: &str, files: &[(&str, &str)]) -> Vault {
-    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-sync-{name}-{}", std::process::id()));
+    let root = notes_core::test_hooks::temp_dir()
+        .join(format!("nv-review-git-sync-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     for (file, text) in files {
         fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
@@ -76,7 +95,10 @@ fn reread(app: &mut App, woken: &notes_git::test_hooks::Woken, there: impl Fn(&A
     app.core.git = Some(git);
     // (that very reading first: what was known before may be `there` already)
     let asked = notes_git::test_hooks::readings(&app.core).0;
-    assert!(asked > before, "the repository was not asked to be read again");
+    assert!(
+        asked > before,
+        "the repository was not asked to be read again"
+    );
     while notes_git::test_hooks::readings(&app.core).1 < asked || !there(app) {
         woken.wait();
         frame(app);
@@ -85,7 +107,14 @@ fn reread(app: &mut App, woken: &notes_git::test_hooks::Woken, there: impl Fn(&A
 
 /// How many commits wait to be pulled, as the repository was read last.
 fn behind(app: &App) -> Option<usize> {
-    app.core.git.as_ref()?.state().repo()?.upstream.as_ref().map(|upstream| upstream.behind)
+    app.core
+        .git
+        .as_ref()?
+        .state()
+        .repo()?
+        .upstream
+        .as_ref()
+        .map(|upstream| upstream.behind)
 }
 
 /// A name in the file tree and in the bookmarks is coloured by what git knows of it: a
@@ -95,10 +124,32 @@ fn behind(app: &App) -> Option<usize> {
 /// the tree.
 #[test]
 fn the_file_tree_colours_what_waits_on_the_remote() {
-    let files = ["Welcome.md", "Theirs.md", "Both.md", "Mine.md", "Mixed/Theirs too.md", "Mixed/Mine too.md", "Far/Clash.md", "Far/Plain.md", "Coming/Read.md", "Gone.md"];
+    let files = [
+        "Welcome.md",
+        "Theirs.md",
+        "Both.md",
+        "Mine.md",
+        "Mixed/Theirs too.md",
+        "Mixed/Mine too.md",
+        "Far/Clash.md",
+        "Far/Plain.md",
+        "Coming/Read.md",
+        "Gone.md",
+    ];
     let vault = repository("tree", &files.map(|file| (file, "before\n")));
     let changed = Some("theirs\n");
-    upstream_of(&vault.0, &[("Theirs.md", changed), ("Both.md", changed), ("Mixed/Theirs too.md", changed), ("Far/Clash.md", changed), ("Coming/Read.md", changed), ("New.md", changed), ("Gone.md", changed)]);
+    upstream_of(
+        &vault.0,
+        &[
+            ("Theirs.md", changed),
+            ("Both.md", changed),
+            ("Mixed/Theirs too.md", changed),
+            ("Far/Clash.md", changed),
+            ("Coming/Read.md", changed),
+            ("New.md", changed),
+            ("Gone.md", changed),
+        ],
+    );
     // (deleted here, in a commit of its own: changed on both sides)
     fs::remove_file(vault.0.join("Gone.md")).unwrap();
     commit(&vault.0);
@@ -108,34 +159,109 @@ fn the_file_tree_colours_what_waits_on_the_remote() {
     let (mut app, _woken) = read(&vault.0);
     app.core.ws.collapsed.clear();
     let p = pal(true);
-    let names = ["Theirs", "Both", "Mine", "Mixed", "Theirs too", "Mine too", "Far", "Clash", "Coming", "Read", "New"];
-    let told = colours(names, |ui| app.file_tree(ui, Path::new(""), 0, &mut vec![], &p));
+    let names = [
+        "Theirs",
+        "Both",
+        "Mine",
+        "Mixed",
+        "Theirs too",
+        "Mine too",
+        "Far",
+        "Clash",
+        "Coming",
+        "Read",
+        "New",
+    ];
+    let told = colours(names, |ui| {
+        app.file_tree(ui, Path::new(""), 0, &mut vec![], &p)
+    });
     let (blue, red, yellow) = (Some(p.incoming), Some(p.deleted), Some(p.modified));
-    assert_eq!(told, [blue, red, yellow, yellow, blue, yellow, red, red, blue, blue, None]);
+    assert_eq!(
+        told,
+        [
+            blue, red, yellow, yellow, blue, yellow, red, red, blue, blue, None
+        ]
+    );
     // (a file nothing is known of, as it always was)
-    let plain = colours(["Plain"], |ui| app.file_tree(ui, Path::new(""), 0, &mut vec![], &p))[0];
-    assert!(plain.is_some_and(|colour| ![p.incoming, p.deleted, p.modified].contains(&colour)), "{plain:?}");
+    let plain = colours(["Plain"], |ui| {
+        app.file_tree(ui, Path::new(""), 0, &mut vec![], &p)
+    })[0];
+    assert!(
+        plain.is_some_and(|colour| ![p.incoming, p.deleted, p.modified].contains(&colour)),
+        "{plain:?}"
+    );
     // a closed folder keeps its colour
     app.core.ws.collapsed.insert("Far".into());
-    assert_eq!(colours(["Far", "Clash"], |ui| app.file_tree(ui, Path::new(""), 0, &mut vec![], &p)), [red, None]);
+    assert_eq!(
+        colours(["Far", "Clash"], |ui| app.file_tree(
+            ui,
+            Path::new(""),
+            0,
+            &mut vec![],
+            &p
+        )),
+        [red, None]
+    );
     // (the bookmarks ask the same of each name: `Core::git_mark`)
-    assert_eq!((app.core.git_mark(Path::new("Theirs.md")), app.core.git_mark(Path::new("Both.md"))), (Some(notes_core::git::Mark::Incoming), Some(notes_core::git::Mark::Clash)));
+    assert_eq!(
+        (
+            app.core.git_mark(Path::new("Theirs.md")),
+            app.core.git_mark(Path::new("Both.md"))
+        ),
+        (
+            Some(notes_core::git::Mark::Incoming),
+            Some(notes_core::git::Mark::Clash)
+        )
+    );
 
     // The Git panel lists them below the changes here: what clashes, then the rest. A click
     // shows what a pull would bring to the file in a tab — also to one the remote added, or
     // one deleted here.
     let panel = painted(|ui| app.git_view(ui, &p, &mut vec![]));
-    let at = |text: &str, colour: Color32| panel.iter().position(|told| *told == (text.to_string(), colour)).unwrap_or_else(|| panic!("{text}: {panel:?}"));
-    let (clashing, coming) = (at("Changed here and on the remote", p.muted), at("Incoming", p.muted));
-    assert!(clashing < at("Both.md", p.deleted) && clashing < at("Clash.md", p.deleted) && clashing < at("Gone.md", p.deleted), "{panel:?}");
-    assert!(coming > at("Clash.md", p.deleted) && [at("Theirs.md", p.incoming), at("New.md", p.incoming), at("Read.md", p.incoming)].iter().all(|row| *row > coming), "{panel:?}");
+    let at = |text: &str, colour: Color32| {
+        panel
+            .iter()
+            .position(|told| *told == (text.to_string(), colour))
+            .unwrap_or_else(|| panic!("{text}: {panel:?}"))
+    };
+    let (clashing, coming) = (
+        at("Changed here and on the remote", p.muted),
+        at("Incoming", p.muted),
+    );
+    assert!(
+        clashing < at("Both.md", p.deleted)
+            && clashing < at("Clash.md", p.deleted)
+            && clashing < at("Gone.md", p.deleted),
+        "{panel:?}"
+    );
+    assert!(
+        coming > at("Clash.md", p.deleted)
+            && [
+                at("Theirs.md", p.incoming),
+                at("New.md", p.incoming),
+                at("Read.md", p.incoming)
+            ]
+            .iter()
+            .all(|row| *row > coming),
+        "{panel:?}"
+    );
     let ctx = egui::Context::default();
     let mut acts = vec![];
-    let rev = app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(notes_core::git::Repo::incoming_rev).expect("commits wait");
+    let rev = app
+        .core
+        .git
+        .as_ref()
+        .and_then(|git| git.state().repo())
+        .and_then(notes_core::git::Repo::incoming_rev)
+        .expect("commits wait");
     for name in ["Theirs.md", "New.md", "Gone.md"] {
         acts.clear();
         assert!(click_label(&ctx, name, |ui| app.git_view(ui, &p, &mut acts)));
-        assert!(matches!(&acts[..], [Act::Cmd(Command::Show { tab: Tab::Diff { rel, rev: Some(of) }, new_tab: false })] if rel == Path::new(name) && *of == rev), "{name}: {}", acts.len());
+        assert!(
+            matches!(&acts[..], [Act::Cmd(Command::Show { tab: Tab::Diff { rel, rev: Some(of) }, new_tab: false })] if rel == Path::new(name) && *of == rev),
+            "{name}: {}",
+            acts.len()
+        );
     }
 }
 
@@ -144,36 +270,91 @@ fn the_file_tree_colours_what_waits_on_the_remote() {
 /// file is opened from it where it is in the vault.
 #[test]
 fn what_a_pull_would_bring_to_a_file_is_shown_in_a_diff_tab() {
-    let vault = repository("diff", &[("Welcome.md", "w\n"), ("Theirs.md", "one\ntwo\n")]);
-    upstream_of(&vault.0, &[("Theirs.md", Some("one\ntwo, theirs\n")), ("New.md", Some("new\n"))]);
+    let vault = repository(
+        "diff",
+        &[("Welcome.md", "w\n"), ("Theirs.md", "one\ntwo\n")],
+    );
+    upstream_of(
+        &vault.0,
+        &[
+            ("Theirs.md", Some("one\ntwo, theirs\n")),
+            ("New.md", Some("new\n")),
+        ],
+    );
     let (mut app, woken) = read(&vault.0);
     let (p, ctx) = (pal(true), egui::Context::default());
-    let rev = app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(notes_core::git::Repo::incoming_rev).expect("commits wait");
+    let rev = app
+        .core
+        .git
+        .as_ref()
+        .and_then(|git| git.state().repo())
+        .and_then(notes_core::git::Repo::incoming_rev)
+        .expect("commits wait");
     // the tab as it is drawn once what it asks for is read
     let shown = |app: &mut App, rel: &str| {
-        app.apply(Act::Cmd(Command::Show { tab: Tab::Diff { rel: rel.into(), rev: Some(rev.clone()) }, new_tab: false }), &ctx);
-        assert_eq!(notes_core::workspace::tab_title(&app.tab()), format!("{rel} (incoming)"));
+        app.apply(
+            Act::Cmd(Command::Show {
+                tab: Tab::Diff {
+                    rel: rel.into(),
+                    rev: Some(rev.clone()),
+                },
+                new_tab: false,
+            }),
+            &ctx,
+        );
+        assert_eq!(
+            notes_core::workspace::tab_title(&app.tab()),
+            format!("{rel} (incoming)")
+        );
         let mut acts = vec![];
         painted(|ui| app.diff_view(ui, Path::new(rel), Some(&rev), &p, &mut acts));
         // (asked in each of the two frames `painted` makes)
-        assert!(!acts.is_empty() && acts.iter().all(|act| matches!(act, Act::Cmd(Command::GitDiff { .. }))), "{}", acts.len());
+        assert!(
+            !acts.is_empty()
+                && acts
+                    .iter()
+                    .all(|act| matches!(act, Act::Cmd(Command::GitDiff { .. }))),
+            "{}",
+            acts.len()
+        );
         app.apply(acts.remove(0), &ctx);
         // (a frame first: the tab may ask for what it shows only with one)
-        if app.core.git_diff(Path::new(rel), Some(&rev)).is_none_or(|held| held.reading) {
+        if app
+            .core
+            .git_diff(Path::new(rel), Some(&rev))
+            .is_none_or(|held| held.reading)
+        {
             frame(app);
         }
-        while app.core.git_diff(Path::new(rel), Some(&rev)).is_none_or(|held| held.reading) {
+        while app
+            .core
+            .git_diff(Path::new(rel), Some(&rev))
+            .is_none_or(|held| held.reading)
+        {
             woken.wait();
             frame(app);
         }
         painted(|ui| app.diff_view(ui, Path::new(rel), Some(&rev), &p, &mut vec![]))
     };
     let texts = shown(&mut app, "Theirs.md");
-    let has = |texts: &[(String, Color32)], text: &str, colour: Color32| texts.iter().any(|told| *told == (text.to_string(), colour));
-    assert!(has(&texts, "What a pull would bring to the file.", p.muted), "{texts:?}");
-    assert!(has(&texts, "two", p.deleted) && has(&texts, "two, theirs", p.added) && texts.iter().any(|(t, _)| t == "Open file"), "{texts:?}");
+    let has = |texts: &[(String, Color32)], text: &str, colour: Color32| {
+        texts.iter().any(|told| *told == (text.to_string(), colour))
+    };
+    assert!(
+        has(&texts, "What a pull would bring to the file.", p.muted),
+        "{texts:?}"
+    );
+    assert!(
+        has(&texts, "two", p.deleted)
+            && has(&texts, "two, theirs", p.added)
+            && texts.iter().any(|(t, _)| t == "Open file"),
+        "{texts:?}"
+    );
     let texts = shown(&mut app, "New.md");
-    assert!(has(&texts, "new", p.added) && !texts.iter().any(|(t, _)| t == "Open file"), "not in the vault: {texts:?}");
+    assert!(
+        has(&texts, "new", p.added) && !texts.iter().any(|(t, _)| t == "Open file"),
+        "not in the vault: {texts:?}"
+    );
 }
 
 /// The sync chip of the vault bar says how many commits wait to be pulled, in blue — red
@@ -187,7 +368,10 @@ fn the_sync_chip_says_what_waits_and_how_the_last_check_went() {
     let (mut app, woken) = read(&vault.0);
     let p = pal(true);
     let chip = |app: &App| painted(|ui| app.sync_chip(ui, &p, &mut vec![]));
-    assert!(app.chip().is_none() && chip(&app).is_empty(), "nothing to say");
+    assert!(
+        app.chip().is_none() && chip(&app).is_empty(),
+        "nothing to say"
+    );
 
     // a commit waits
     upstream_of(&vault.0, &[("Theirs.md", Some("theirs\n"))]);
@@ -196,7 +380,9 @@ fn the_sync_chip_says_what_waits_and_how_the_last_check_went() {
     assert_eq!(chip(&app), [("↓1".to_string(), p.incoming)]);
     // and the file it changes is changed here too
     fs::write(vault.0.join("Theirs.md"), "mine\n").unwrap();
-    reread(&mut app, &woken, |app| app.chip() == Some(Chip::Behind(1, true)));
+    reread(&mut app, &woken, |app| {
+        app.chip() == Some(Chip::Behind(1, true))
+    });
     assert_eq!(chip(&app), [("↓1".to_string(), p.deleted)]);
 
     // a vault whose remote cannot be reached, checked: while it is, and after
@@ -217,12 +403,19 @@ fn the_sync_chip_says_what_waits_and_how_the_last_check_went() {
         woken.wait();
         frame(&mut app);
     }
-    let Some(Chip::Failed(why)) = app.chip() else { panic!("{:?}", app.chip()) };
+    let Some(Chip::Failed(why)) = app.chip() else {
+        panic!("{:?}", app.chip())
+    };
     assert!(why.starts_with("The remote could not be checked:"), "{why}");
     assert_eq!(chip(&app), [("!".to_string(), p.faint)]);
     assert!(click_label(&ctx, "!", |ui| app.sync_chip(ui, &p, &mut acts)));
     assert!(click_label(&ctx, "Check now", |ui| app.sync_chip(ui, &p, &mut acts)));
-    assert!(acts.iter().any(|act| matches!(act, Act::Cmd(Command::GitCheck))), "{}", acts.len());
+    assert!(
+        acts.iter()
+            .any(|act| matches!(act, Act::Cmd(Command::GitCheck))),
+        "{}",
+        acts.len()
+    );
 }
 
 /// What waits to be pulled is told in a notice once it is announced (`Effect::GitIncoming`):
@@ -232,13 +425,34 @@ fn the_sync_chip_says_what_waits_and_how_the_last_check_went() {
 /// by itself once nothing waits any more, and with the vault.
 #[test]
 fn the_notice_says_what_waits_with_and_without_a_possible_pull() {
-    let vault = repository("notice", &[("Welcome.md", "w\n"), ("Theirs.md", "before\n")]);
-    upstream_of(&vault.0, &[("Theirs.md", Some("theirs\n")), ("New.md", Some("new\n"))]);
+    let vault = repository(
+        "notice",
+        &[("Welcome.md", "w\n"), ("Theirs.md", "before\n")],
+    );
+    upstream_of(
+        &vault.0,
+        &[("Theirs.md", Some("theirs\n")), ("New.md", Some("new\n"))],
+    );
     let (mut app, woken) = read(&vault.0);
     let (p, ctx) = (pal(true), egui::Context::default());
     let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
-    let announce = |app: &mut App| app.take_in(vec![notes_core::vault::Effect::GitIncoming { commits: 1, files: 2, clashes: 0, upstream: "origin/trunk".into() }], None);
-    let texts = |app: &mut App| painted(|ui| app.incoming_ui(&ui.ctx().clone(), main, &p, &mut vec![])).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+    let announce = |app: &mut App| {
+        app.take_in(
+            vec![notes_core::vault::Effect::GitIncoming {
+                commits: 1,
+                files: 2,
+                clashes: 0,
+                upstream: "origin/trunk".into(),
+            }],
+            None,
+        )
+    };
+    let texts = |app: &mut App| {
+        painted(|ui| app.incoming_ui(&ui.ctx().clone(), main, &p, &mut vec![]))
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
     assert!(texts(&mut app).is_empty(), "nothing was announced");
 
     // announced while a dialog is open: shown once it is closed
@@ -252,22 +466,56 @@ fn the_notice_says_what_waits_with_and_without_a_possible_pull() {
     assert!(texts(&mut app).is_empty() && app.git_ui.incoming);
     app.help = false;
     let shown = texts(&mut app);
-    assert!(["1 new commit on origin/trunk", "2 files", "Pull", "Show changes"].iter().all(|text| shown.iter().any(|t| t == text)), "{shown:?}");
-    assert!(!shown.iter().any(|t| t == "Commit your changes before you pull."), "{shown:?}");
+    assert!(
+        [
+            "1 new commit on origin/trunk",
+            "2 files",
+            "Pull",
+            "Show changes"
+        ]
+        .iter()
+        .all(|text| shown.iter().any(|t| t == text)),
+        "{shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|t| t == "Commit your changes before you pull."),
+        "{shown:?}"
+    );
     // stays, whatever else is drawn, until it is answered: Pull is the palette's
     assert!(app.git_ui.incoming);
     let mut acts = vec![];
-    assert!(click_label(&ctx, "Pull", |ui| app.incoming_ui(&ui.ctx().clone(), main, &p, &mut acts)));
+    assert!(click_label(&ctx, "Pull", |ui| app.incoming_ui(
+        &ui.ctx().clone(),
+        main,
+        &p,
+        &mut acts
+    )));
     assert!(matches!(&acts[..], [Act::Cmd(Command::GitPull)]) && !app.git_ui.incoming);
 
     // a change here: no pull can begin, and what to do first is said in its place
     fs::write(vault.0.join("Theirs.md"), "mine\n").unwrap();
-    reread(&mut app, &woken, |app| app.chip() == Some(Chip::Behind(1, true)));
+    reread(&mut app, &woken, |app| {
+        app.chip() == Some(Chip::Behind(1, true))
+    });
     announce(&mut app);
     let shown = texts(&mut app);
-    assert!(shown.iter().any(|t| t == "Commit your changes before you pull.") && !shown.iter().any(|t| t == "Pull") && shown.iter().any(|t| t == "2 files · 1 also changed here"), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == "Commit your changes before you pull.")
+            && !shown.iter().any(|t| t == "Pull")
+            && shown.iter().any(|t| t == "2 files · 1 also changed here"),
+        "{shown:?}"
+    );
     let mut acts = vec![];
-    assert!(click_label(&ctx, "Show changes", |ui| app.incoming_ui(&ui.ctx().clone(), main, &p, &mut acts)));
+    assert!(click_label(&ctx, "Show changes", |ui| app.incoming_ui(
+        &ui.ctx().clone(),
+        main,
+        &p,
+        &mut acts
+    )));
     assert!(matches!(&acts[..], [Act::RightView(RightView::Git)]) && !app.git_ui.incoming);
 
     // nothing waits any more (merged by other means): closed by itself
@@ -296,9 +544,32 @@ fn the_checks_of_the_remote_are_set_on_the_git_settings_page() {
     use notes_core::settings::Pref;
     let (_vault, app) = Vault::open("git-sync-settings", &[("Welcome.md", b"w\n")]);
     let (p, ctx) = (pal(true), egui::Context::default());
-    let page: Vec<String> = painted(|ui| app.git_settings_ui(ui, &p, &mut vec![])).into_iter().map(|(text, _)| text).collect();
-    assert!(["Check the remote in the background", "Minutes between checks", "5"].iter().all(|text| page.iter().any(|t| t == text)), "{page:?}");
+    let page: Vec<String> = painted(|ui| app.git_settings_ui(ui, &p, &mut vec![]))
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert!(
+        [
+            "Check the remote in the background",
+            "Minutes between checks",
+            "5"
+        ]
+        .iter()
+        .all(|text| page.iter().any(|t| t == text)),
+        "{page:?}"
+    );
     let mut acts = vec![];
-    assert!(click_label(&ctx, "Check the remote in the background", |ui| app.git_settings_ui(ui, &p, &mut acts)));
-    assert!(matches!(&acts[..], [Act::Cmd(Command::SetPref(Pref::GitAutoFetch(false)))]), "{}", acts.len());
+    assert!(click_label(
+        &ctx,
+        "Check the remote in the background",
+        |ui| app.git_settings_ui(ui, &p, &mut acts)
+    ));
+    assert!(
+        matches!(
+            &acts[..],
+            [Act::Cmd(Command::SetPref(Pref::GitAutoFetch(false)))]
+        ),
+        "{}",
+        acts.len()
+    );
 }

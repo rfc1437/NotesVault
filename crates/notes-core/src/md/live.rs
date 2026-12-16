@@ -82,7 +82,11 @@ pub fn edge(buf: &str, cursor: usize) -> Edge {
 /// The block (start, end-exclusive) of `blocks` that `line` belongs to. A blank line
 /// between blocks is a line of its own.
 pub fn block_of(blocks: &[(usize, usize)], line: usize) -> (usize, usize) {
-    blocks.iter().copied().find(|(s, e)| line >= *s && line < *e).unwrap_or((line, line + 1))
+    blocks
+        .iter()
+        .copied()
+        .find(|(s, e)| line >= *s && line < *e)
+        .unwrap_or((line, line + 1))
 }
 
 /// The byte each of `lines` begins at in the text they were split from, and after the last
@@ -143,7 +147,11 @@ impl Edit {
         let new: Vec<&str> = text.split('\n').collect();
         let block: Vec<&str> = buf.split('\n').collect();
         let is = |i: usize| new.get(i..i + c) == Some(&block[..]);
-        match if is(s) { Some(s) } else { (0..new.len()).find(|&i| is(i)) } {
+        match if is(s) {
+            Some(s)
+        } else {
+            (0..new.len()).find(|&i| is(i))
+        } {
             Some(i) => Follow::Moved(Edit::new(i, c)),
             None if s < new.len() => Follow::Shows(new[s..(s + c).min(new.len())].join("\n")),
             None => Follow::Gone,
@@ -154,9 +162,14 @@ impl Edit {
     /// was set): they are as far from its end as they were. None where they or what is
     /// below them changed too (`follow` looks for their text then).
     pub fn shifted(self, old: &str, text: &str) -> Option<Edit> {
-        let (was, now): (Vec<&str>, Vec<&str>) = (old.split('\n').collect(), text.split('\n').collect());
-        let tail = was.len().checked_sub(self.start).filter(|t| *t <= now.len())?;
-        (was[self.start..] == now[now.len() - tail..]).then(|| Edit::new(now.len() - tail, self.count))
+        let (was, now): (Vec<&str>, Vec<&str>) =
+            (old.split('\n').collect(), text.split('\n').collect());
+        let tail = was
+            .len()
+            .checked_sub(self.start)
+            .filter(|t| *t <= now.len())?;
+        (was[self.start..] == now[now.len() - tail..])
+            .then(|| Edit::new(now.len() - tail, self.count))
     }
 
     /// The editor holds `buf` now: the note of `lines` with it in place of these lines.
@@ -165,17 +178,32 @@ impl Edit {
     pub fn typed(self, lines: &[&str], buf: &str, gone: bool) -> Typed {
         let mut all = lines.to_vec();
         let gone = gone && all.len() > self.count;
-        let new: Vec<&str> = if gone { vec![] } else { buf.split('\n').collect() };
+        let new: Vec<&str> = if gone {
+            vec![]
+        } else {
+            buf.split('\n').collect()
+        };
         let count = new.len();
         all.splice(self.start.min(all.len())..self.end().min(all.len()), new);
         let next = gone.then(|| Edit::new(self.start.min(all.len() - 1), 1));
-        Typed { text: all.join("\n"), edit: Edit::new(self.start, count), next }
+        Typed {
+            text: all.join("\n"),
+            edit: Edit::new(self.start, count),
+            next,
+        }
     }
 
     /// The lines the cursor opens when it leaves the editor: `to` where, in a note of
     /// `lines` lines in `blocks` whose text begins at line `body`; `hidden` tells the lines
     /// a fold hides. None where there is no such line.
-    pub fn step(self, to: To, blocks: &[(usize, usize)], lines: usize, body: usize, hidden: impl Fn(usize) -> bool) -> Option<Edit> {
+    pub fn step(
+        self,
+        to: To,
+        blocks: &[(usize, usize)],
+        lines: usize,
+        body: usize,
+        hidden: impl Fn(usize) -> bool,
+    ) -> Option<Edit> {
         let visible = |l: &usize| !hidden(*l);
         let line = match to {
             To::First => (body..lines).find(visible),
@@ -190,8 +218,17 @@ impl Edit {
     /// The lines (start, end-exclusive) the editor reaches over when it grows over the
     /// block above it (`up`) and the one below (`down`), of the blocks that are `shown`.
     pub fn reach(self, shown: &[(usize, usize)], up: bool, down: bool) -> (usize, usize) {
-        let above = shown.iter().rev().find(|b| b.1 <= self.start).filter(|_| up).map_or(self.start, |b| b.0.min(self.start));
-        let below = shown.iter().find(|b| b.0 >= self.end()).filter(|_| down).map_or(self.end(), |b| b.1.max(self.end()));
+        let above = shown
+            .iter()
+            .rev()
+            .find(|b| b.1 <= self.start)
+            .filter(|_| up)
+            .map_or(self.start, |b| b.0.min(self.start));
+        let below = shown
+            .iter()
+            .find(|b| b.0 >= self.end())
+            .filter(|_| down)
+            .map_or(self.end(), |b| b.1.max(self.end()));
         (above, below)
     }
 
@@ -210,7 +247,10 @@ impl Edit {
     /// A click below the text of a note of `lines`: its last line opens where that is
     /// blank. None: a line is to be added first.
     pub fn below(lines: &[&str]) -> Option<Edit> {
-        lines.last().is_some_and(|l| l.trim().is_empty()).then(|| Edit::new(lines.len() - 1, 1))
+        lines
+            .last()
+            .is_some_and(|l| l.trim().is_empty())
+            .then(|| Edit::new(lines.len() - 1, 1))
     }
 
     /// A click below the text of the note `text` whose last line is not blank (`below`
@@ -221,7 +261,11 @@ impl Edit {
             text.push('\n');
         }
         let last = text.split('\n').count() - 1;
-        Typed { text, edit: Edit::new(last, 1), next: None }
+        Typed {
+            text,
+            edit: Edit::new(last, 1),
+            next: None,
+        }
     }
 }
 
@@ -236,7 +280,10 @@ pub struct Piece {
 
 impl Piece {
     pub fn of(s: &str) -> Self {
-        Piece { src: s.as_ptr() as usize, len: s.len() }
+        Piece {
+            src: s.as_ptr() as usize,
+            len: s.len(),
+        }
     }
 
     /// The piece was drawn from `copy`, a copy of the Markdown `src`: it shows that
@@ -251,7 +298,9 @@ impl Piece {
     /// The byte of `block` the piece begins at; none for a piece of another text.
     pub fn offset(&self, block: &str) -> Option<usize> {
         let base = block.as_ptr() as usize;
-        (base..=base + block.len()).contains(&self.src).then(|| self.src - base)
+        (base..=base + block.len())
+            .contains(&self.src)
+            .then(|| self.src - base)
     }
 
     /// The character of `block` that is `chars` characters into the piece.
@@ -285,13 +334,20 @@ mod tests {
         assert_eq!(block_of(&bl, 0), (0, 3));
         assert_eq!(block_of(&bl, 3), (3, 4));
         assert_eq!(block_of(&bl, 4), (4, 5), "the blank line between");
-        assert_eq!(block_of(&bl, 7), (5, 10), "a blank line in a fence is the fence's");
+        assert_eq!(
+            block_of(&bl, 7),
+            (5, 10),
+            "a blank line in a fence is the fence's"
+        );
         assert_eq!(block_of(&bl, 10), (10, 11));
         // the bytes of each block are its lines, multi-byte text before them or not
         let text = "zäh\n\n| ü | b |\n| - | - |\n末";
         let ls = lines(text);
         let starts = line_starts(&ls);
-        let shown: Vec<&str> = blocks(&ls).into_iter().map(|b| &text[span(&starts, b)]).collect();
+        let shown: Vec<&str> = blocks(&ls)
+            .into_iter()
+            .map(|b| &text[span(&starts, b)])
+            .collect();
         assert_eq!(shown, ["zäh", "| ü | b |\n| - | - |", "末"]);
     }
 
@@ -300,17 +356,63 @@ mod tests {
         let ls = lines("one\ntwo\nthree");
         let e = Edit::new(1, 1);
         assert_eq!(e.text(&ls), "two");
-        assert_eq!(Edit::new(2, 5).text(&ls), "three", "no further than the note");
+        assert_eq!(
+            Edit::new(2, 5).text(&ls),
+            "three",
+            "no further than the note"
+        );
         assert_eq!(Edit::new(7, 1).text(&ls), "");
         // typing: more lines, fewer, at the start and the end of the note
-        assert_eq!(e.typed(&ls, "zwei\n2", false), Typed { text: "one\nzwei\n2\nthree".into(), edit: Edit::new(1, 2), next: None });
-        assert_eq!(Edit::new(0, 2).typed(&ls, "1+2", false), Typed { text: "1+2\nthree".into(), edit: Edit::new(0, 1), next: None });
-        assert_eq!(Edit::new(2, 1).typed(&ls, "", false), Typed { text: "one\ntwo\n".into(), edit: Edit::new(2, 1), next: None });
+        assert_eq!(
+            e.typed(&ls, "zwei\n2", false),
+            Typed {
+                text: "one\nzwei\n2\nthree".into(),
+                edit: Edit::new(1, 2),
+                next: None
+            }
+        );
+        assert_eq!(
+            Edit::new(0, 2).typed(&ls, "1+2", false),
+            Typed {
+                text: "1+2\nthree".into(),
+                edit: Edit::new(0, 1),
+                next: None
+            }
+        );
+        assert_eq!(
+            Edit::new(2, 1).typed(&ls, "", false),
+            Typed {
+                text: "one\ntwo\n".into(),
+                edit: Edit::new(2, 1),
+                next: None
+            }
+        );
         // the line was cut: it leaves the note, the next one opens (the last, at the end)
-        assert_eq!(e.typed(&ls, "", true), Typed { text: "one\nthree".into(), edit: Edit::new(1, 0), next: Some(Edit::new(1, 1)) });
-        assert_eq!(Edit::new(2, 1).typed(&ls, "", true), Typed { text: "one\ntwo".into(), edit: Edit::new(2, 0), next: Some(Edit::new(1, 1)) });
+        assert_eq!(
+            e.typed(&ls, "", true),
+            Typed {
+                text: "one\nthree".into(),
+                edit: Edit::new(1, 0),
+                next: Some(Edit::new(1, 1))
+            }
+        );
+        assert_eq!(
+            Edit::new(2, 1).typed(&ls, "", true),
+            Typed {
+                text: "one\ntwo".into(),
+                edit: Edit::new(2, 0),
+                next: Some(Edit::new(1, 1))
+            }
+        );
         // (all the note has stays one empty line)
-        assert_eq!(Edit::new(0, 3).typed(&ls, "", true), Typed { text: String::new(), edit: Edit::new(0, 1), next: None });
+        assert_eq!(
+            Edit::new(0, 3).typed(&ls, "", true),
+            Typed {
+                text: String::new(),
+                edit: Edit::new(0, 1),
+                next: None
+            }
+        );
     }
 
     #[test]
@@ -320,7 +422,11 @@ mod tests {
         let (a, b) = e.bytes(text, "zwölf Bäume", 2, 8);
         assert_eq!(&text[a..b], "ölf Bä");
         let (a, b) = e.bytes(text, "zwölf Bäume", 11, 40);
-        assert_eq!((&text[..a], b), ("größe\nzwölf Bäume", a), "past the end is the end");
+        assert_eq!(
+            (&text[..a], b),
+            ("größe\nzwölf Bäume", a),
+            "past the end is the end"
+        );
         assert_eq!(byte_at("aä末b", 3), 6);
     }
 
@@ -329,23 +435,44 @@ mod tests {
         let e = Edit::new(1, 1);
         // untouched, moved down, moved up
         assert_eq!(e.follow("two", "one\ntwo\nthree"), Follow::Moved(e));
-        assert_eq!(e.follow("two", "zero\none\ntwo\nthree"), Follow::Moved(Edit::new(2, 1)));
-        assert_eq!(e.follow("two", "two\nthree"), Follow::Moved(Edit::new(0, 1)));
+        assert_eq!(
+            e.follow("two", "zero\none\ntwo\nthree"),
+            Follow::Moved(Edit::new(2, 1))
+        );
+        assert_eq!(
+            e.follow("two", "two\nthree"),
+            Follow::Moved(Edit::new(0, 1))
+        );
         // where the text stands twice, the lines it was at are kept
         assert_eq!(e.follow("same", "same\nsame"), Follow::Moved(e));
         // gone from the note: the editor shows what is in its place
-        assert_eq!(e.follow("two", "one\nzwei\nthree"), Follow::Shows("zwei".into()));
+        assert_eq!(
+            e.follow("two", "one\nzwei\nthree"),
+            Follow::Shows("zwei".into())
+        );
         // the range shrinks with the note: two lines edited, one left of them
-        assert_eq!(Edit::new(1, 2).follow("two\nthree", "one\nzwölf"), Follow::Shows("zwölf".into()));
-        assert_eq!(Edit::new(1, 2).follow("two\nthree", "über\ntwo\nthree\n"), Follow::Moved(Edit::new(1, 2)));
+        assert_eq!(
+            Edit::new(1, 2).follow("two\nthree", "one\nzwölf"),
+            Follow::Shows("zwölf".into())
+        );
+        assert_eq!(
+            Edit::new(1, 2).follow("two\nthree", "über\ntwo\nthree\n"),
+            Follow::Moved(Edit::new(1, 2))
+        );
         // the note ends before them
         assert_eq!(Edit::new(2, 1).follow("three", "one\nzwei"), Follow::Gone);
         // lines put above one of two lines that are alike: it is the one it was
-        let (old, new) = ("# A\n- [ ] TODO\n# B\n- [ ] TODO\n", "---\ndue:\n---\n# A\n- [ ] TODO\n# B\n- [ ] TODO\n");
+        let (old, new) = (
+            "# A\n- [ ] TODO\n# B\n- [ ] TODO\n",
+            "---\ndue:\n---\n# A\n- [ ] TODO\n# B\n- [ ] TODO\n",
+        );
         assert_eq!(Edit::new(3, 1).shifted(old, new), Some(Edit::new(6, 1)));
         assert_eq!(Edit::new(3, 1).shifted(new, old), Some(Edit::new(0, 1)));
         assert_eq!(Edit::new(6, 1).shifted(new, old), Some(Edit::new(3, 1)));
-        assert_eq!(Edit::new(3, 1).shifted(old, "# A\n- [ ] TODO\n# B\n- [x] TODO\n"), None);
+        assert_eq!(
+            Edit::new(3, 1).shifted(old, "# A\n- [ ] TODO\n# B\n- [x] TODO\n"),
+            None
+        );
         assert_eq!(Edit::new(9, 1).shifted(old, new), None);
     }
 
@@ -356,10 +483,22 @@ mod tests {
         let bl = blocks(&ls);
         let step = |e: Edit, to| e.step(to, &bl, ls.len(), 3, |_| false);
         let table = Edit::new(5, 2);
-        assert_eq!(step(table, To::Above), Some(Edit::new(4, 1)), "the blank line");
+        assert_eq!(
+            step(table, To::Above),
+            Some(Edit::new(4, 1)),
+            "the blank line"
+        );
         assert_eq!(step(table, To::Below), Some(Edit::new(7, 1)));
-        assert_eq!(step(Edit::new(4, 1), To::Below), Some(table), "a table opens whole");
-        assert_eq!(step(Edit::new(7, 1), To::Above), Some(table), "from below too");
+        assert_eq!(
+            step(Edit::new(4, 1), To::Below),
+            Some(table),
+            "a table opens whole"
+        );
+        assert_eq!(
+            step(Edit::new(7, 1), To::Above),
+            Some(table),
+            "from below too"
+        );
         // the edges of the note: nothing above the first line of the text (the properties
         // are not its), nothing below the last
         assert_eq!(step(Edit::new(3, 1), To::Above), None);
@@ -372,8 +511,14 @@ mod tests {
         assert_eq!(folded(Edit::new(3, 1), To::Below), Some(Edit::new(7, 1)));
         assert_eq!(folded(Edit::new(7, 1), To::Above), Some(Edit::new(3, 1)));
         // a note of one line
-        assert_eq!(Edit::new(0, 1).step(To::Below, &[(0, 1)], 1, 0, |_| false), None);
-        assert_eq!(Edit::new(0, 1).step(To::Above, &[(0, 1)], 1, 0, |_| false), None);
+        assert_eq!(
+            Edit::new(0, 1).step(To::Below, &[(0, 1)], 1, 0, |_| false),
+            None
+        );
+        assert_eq!(
+            Edit::new(0, 1).step(To::Above, &[(0, 1)], 1, 0, |_| false),
+            None
+        );
     }
 
     #[test]
@@ -383,16 +528,53 @@ mod tests {
         let shown = blocks(&ls);
         let e = Edit::new(4, 1);
         assert_eq!(e.reach(&shown, false, false), (4, 5));
-        assert_eq!(e.reach(&shown, true, false), (2, 5), "the table above, whole");
-        assert_eq!(e.reach(&shown, false, true), (4, 7), "over the blank line to the next block");
-        assert_eq!(Edit::new(0, 1).reach(&shown, true, true), (0, 4), "nothing above the first");
-        assert_eq!(Edit::new(6, 1).reach(&shown, true, true), (4, 7), "nothing below the last");
+        assert_eq!(
+            e.reach(&shown, true, false),
+            (2, 5),
+            "the table above, whole"
+        );
+        assert_eq!(
+            e.reach(&shown, false, true),
+            (4, 7),
+            "over the blank line to the next block"
+        );
+        assert_eq!(
+            Edit::new(0, 1).reach(&shown, true, true),
+            (0, 4),
+            "nothing above the first"
+        );
+        assert_eq!(
+            Edit::new(6, 1).reach(&shown, true, true),
+            (4, 7),
+            "nothing below the last"
+        );
         // the cursor keeps its place in what the editor held: it moves by what came before
         assert_eq!(e.grown(&ls, (4, 5)), None);
-        assert_eq!(e.grown(&ls, (2, 5)), Some(Grown { edit: Edit::new(2, 3), text: "| a |\n| - |\nmid".into(), shift: 12 }));
-        assert_eq!(e.grown(&ls, (4, 7)), Some(Grown { edit: Edit::new(4, 3), text: "mid\n\n末尾".into(), shift: 0 }));
+        assert_eq!(
+            e.grown(&ls, (2, 5)),
+            Some(Grown {
+                edit: Edit::new(2, 3),
+                text: "| a |\n| - |\nmid".into(),
+                shift: 12
+            })
+        );
+        assert_eq!(
+            e.grown(&ls, (4, 7)),
+            Some(Grown {
+                edit: Edit::new(4, 3),
+                text: "mid\n\n末尾".into(),
+                shift: 0
+            })
+        );
         // characters, not bytes; and no further than the note
-        assert_eq!(Edit::new(2, 2).grown(&ls, (0, 99)), Some(Grown { edit: Edit::new(0, 7), text: text.into(), shift: 5 }));
+        assert_eq!(
+            Edit::new(2, 2).grown(&ls, (0, 99)),
+            Some(Grown {
+                edit: Edit::new(0, 7),
+                text: text.into(),
+                shift: 5
+            })
+        );
     }
 
     #[test]
@@ -402,19 +584,80 @@ mod tests {
         assert_eq!(Edit::below(&lines("one")), None);
         assert_eq!(Edit::below(&lines("")), Some(Edit::new(0, 1)));
         // no blank line there: one is added, and opens
-        assert_eq!(Edit::append("one"), Typed { text: "one\n".into(), edit: Edit::new(1, 1), next: None });
-        assert_eq!(Edit::append("one\ntwo"), Typed { text: "one\ntwo\n".into(), edit: Edit::new(2, 1), next: None });
-        assert_eq!(Edit::append(""), Typed { text: String::new(), edit: Edit::new(0, 1), next: None });
+        assert_eq!(
+            Edit::append("one"),
+            Typed {
+                text: "one\n".into(),
+                edit: Edit::new(1, 1),
+                next: None
+            }
+        );
+        assert_eq!(
+            Edit::append("one\ntwo"),
+            Typed {
+                text: "one\ntwo\n".into(),
+                edit: Edit::new(2, 1),
+                next: None
+            }
+        );
+        assert_eq!(
+            Edit::append(""),
+            Typed {
+                text: String::new(),
+                edit: Edit::new(0, 1),
+                next: None
+            }
+        );
     }
 
     #[test]
     fn the_cursor_is_at_an_edge_of_the_editor() {
         let buf = "äb\ncd";
-        assert_eq!(edge(buf, 0), Edge { top: true, bottom: false, start: true, end: false });
-        assert_eq!(edge(buf, 2), Edge { top: true, bottom: false, start: false, end: false });
-        assert_eq!(edge(buf, 3), Edge { top: false, bottom: true, start: false, end: false });
-        assert_eq!(edge(buf, 5), Edge { top: false, bottom: true, start: false, end: true });
-        assert_eq!(edge("", 0), Edge { top: true, bottom: true, start: true, end: true });
+        assert_eq!(
+            edge(buf, 0),
+            Edge {
+                top: true,
+                bottom: false,
+                start: true,
+                end: false
+            }
+        );
+        assert_eq!(
+            edge(buf, 2),
+            Edge {
+                top: true,
+                bottom: false,
+                start: false,
+                end: false
+            }
+        );
+        assert_eq!(
+            edge(buf, 3),
+            Edge {
+                top: false,
+                bottom: true,
+                start: false,
+                end: false
+            }
+        );
+        assert_eq!(
+            edge(buf, 5),
+            Edge {
+                top: false,
+                bottom: true,
+                start: false,
+                end: true
+            }
+        );
+        assert_eq!(
+            edge("", 0),
+            Edge {
+                top: true,
+                bottom: true,
+                start: true,
+                end: true
+            }
+        );
     }
 
     #[test]
@@ -424,7 +667,10 @@ mod tests {
         let fett = Piece::of(&block[8..12]);
         assert_eq!(fett.offset(block), Some(8));
         let at = fett.cursor(block, 2).unwrap();
-        assert_eq!(block.chars().skip(at).collect::<String>(), "tt** [[Note|Zür]]\nnext");
+        assert_eq!(
+            block.chars().skip(at).collect::<String>(),
+            "tt** [[Note|Zür]]\nnext"
+        );
         // past what is drawn: after its last character
         assert_eq!(fett.cursor(block, 9), Some(block[..12].chars().count()));
         // multi-byte text in the piece and before it
@@ -432,7 +678,10 @@ mod tests {
         let at = alias.cursor(block, 2).unwrap();
         assert_eq!(block.chars().skip(at).collect::<String>(), "r]]\nnext");
         // the end of the block is a place in it
-        assert_eq!(Piece::of(&block[block.len()..]).cursor(block, 0), Some(block.chars().count()));
+        assert_eq!(
+            Piece::of(&block[block.len()..]).cursor(block, 0),
+            Some(block.chars().count())
+        );
         // a piece of another text (an embed, a copy) is none of this block
         let other = String::from(block);
         assert_eq!(Piece::of(&other[8..12]).offset(block), None);

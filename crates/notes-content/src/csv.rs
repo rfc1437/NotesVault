@@ -45,9 +45,18 @@ pub fn delimiter(text: &str) -> char {
         counts.push(row);
     }
     // the one every line has, most often; else the one there is most of
-    let score = |i: usize| (counts.iter().map(|r| r[i]).min().unwrap_or(0), counts.iter().map(|r| r[i]).sum::<usize>());
+    let score = |i: usize| {
+        (
+            counts.iter().map(|r| r[i]).min().unwrap_or(0),
+            counts.iter().map(|r| r[i]).sum::<usize>(),
+        )
+    };
     let best = (0..4).max_by_key(|i| (score(*i), 4 - i)).unwrap_or(0);
-    if score(best) == (0, 0) { ',' } else { TRIED[best] }
+    if score(best) == (0, 0) {
+        ','
+    } else {
+        TRIED[best]
+    }
 }
 
 /// The table of `text`, its values between `delimiter` (none: `delimiter(text)`). Every
@@ -94,7 +103,11 @@ pub fn parse(text: &str, delimiter: Option<char>) -> Table {
     // an empty line is a row of one empty value: no row of a table
     rows.retain(|r| !(r.len() == 1 && r[0].is_empty()));
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-    Table { rows, cols, delimiter: d }
+    Table {
+        rows,
+        cols,
+        delimiter: d,
+    }
 }
 
 #[cfg(test)]
@@ -109,7 +122,14 @@ mod tests {
     /// and no row for the last line break or an empty line.
     #[test]
     fn csv_is_read_into_rows() {
-        assert_eq!(rows("a,b,c\r\n1,\"x, y\",\"say \"\"hi\"\"\"\n\n\"two\nlines\",,\n"), [vec!["a", "b", "c"], vec!["1", "x, y", "say \"hi\""], vec!["two\nlines", "", ""]]);
+        assert_eq!(
+            rows("a,b,c\r\n1,\"x, y\",\"say \"\"hi\"\"\"\n\n\"two\nlines\",,\n"),
+            [
+                vec!["a", "b", "c"],
+                vec!["1", "x, y", "say \"hi\""],
+                vec!["two\nlines", "", ""]
+            ]
+        );
         assert_eq!(parse("a,b\n1\n", None).cols, 2);
         assert_eq!(rows(""), Vec::<Vec<String>>::new());
         assert!(rows("\"\"\n").is_empty() && rows("\n\n").is_empty());

@@ -41,7 +41,11 @@ fn tag_end(b: &[u8], from: usize) -> usize {
 /// follow each other without a gap.
 fn nodes(text: &str) -> Vec<(usize, usize, Node)> {
     let b = text.as_bytes();
-    let after = |from: usize, end: &str| text[from..].find(end).map_or(b.len(), |e| from + e + end.len());
+    let after = |from: usize, end: &str| {
+        text[from..]
+            .find(end)
+            .map_or(b.len(), |e| from + e + end.len())
+    };
     let mut out = vec![];
     let mut i = 0;
     while i < b.len() {
@@ -66,13 +70,27 @@ fn nodes(text: &str) -> Vec<(usize, usize, Node)> {
             ((k + 1).min(b.len()), Node::Meta)
         } else if rest.starts_with("</") {
             (tag_end(b, i), Node::Close)
-        } else if b[i] == b'<' && b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b':') || !c.is_ascii()) {
+        } else if b[i] == b'<'
+            && b.get(i + 1).is_some_and(|c| {
+                c.is_ascii_alphabetic() || matches!(c, b'_' | b':') || !c.is_ascii()
+            })
+        {
             let end = tag_end(b, i);
-            (end, if end >= 2 && b[end - 1] == b'>' && b[end - 2] == b'/' { Node::Empty } else { Node::Open })
+            (
+                end,
+                if end >= 2 && b[end - 1] == b'>' && b[end - 2] == b'/' {
+                    Node::Empty
+                } else {
+                    Node::Open
+                },
+            )
         } else {
             // text, to the next `<` (one that begins nothing is text itself)
             let first = rest.chars().next().map_or(1, char::len_utf8);
-            (rest[first..].find('<').map_or(b.len(), |e| i + first + e), Node::Text)
+            (
+                rest[first..].find('<').map_or(b.len(), |e| i + first + e),
+                Node::Text,
+            )
         };
         // (a `<` that is text and the text after it are one part)
         match out.last_mut() {
@@ -98,7 +116,9 @@ pub fn spans(text: &str) -> Vec<Span> {
                 let mut i = a;
                 while let Some(at) = text[i..e].find('&').map(|k| i + k) {
                     // (a name and its `;`, not any `&` in a sentence)
-                    let end = text[at..e].find(';').map(|k| at + k + 1).filter(|end| end - at <= 12 && !text[at..*end].contains(char::is_whitespace));
+                    let end = text[at..e].find(';').map(|k| at + k + 1).filter(|end| {
+                        end - at <= 12 && !text[at..*end].contains(char::is_whitespace)
+                    });
                     if let Some(end) = end {
                         out.push((at, end, Token::Number));
                     }
@@ -122,7 +142,10 @@ pub fn spans(text: &str) -> Vec<Span> {
                     }
                     if let q @ (b'"' | b'\'') = b[i] {
                         // (a value, also one that stands without a name)
-                        let end = b[i + 1..e].iter().position(|c| *c == q).map_or(e, |k| i + 1 + k + 1);
+                        let end = b[i + 1..e]
+                            .iter()
+                            .position(|c| *c == q)
+                            .map_or(e, |k| i + 1 + k + 1);
                         out.push((i, end, Token::String));
                         i = end;
                         continue;
@@ -132,7 +155,8 @@ pub fn spans(text: &str) -> Vec<Span> {
                         i += 1;
                     }
                     // a word after `=` is a value written without quotes
-                    let value = b[..from].iter().rev().find(|c| !c.is_ascii_whitespace()) == Some(&b'=');
+                    let value =
+                        b[..from].iter().rev().find(|c| !c.is_ascii_whitespace()) == Some(&b'=');
                     if i > from {
                         out.push((from, i, if value { Token::String } else { Token::Name }));
                     } else {
@@ -151,7 +175,10 @@ pub fn spans(text: &str) -> Vec<Span> {
 /// file is never written).
 pub fn format(text: &str) -> String {
     // (blanks between two tags are no text)
-    let nodes: Vec<(usize, usize, Node)> = nodes(text).into_iter().filter(|(a, e, n)| *n != Node::Text || !text[*a..*e].trim().is_empty()).collect();
+    let nodes: Vec<(usize, usize, Node)> = nodes(text)
+        .into_iter()
+        .filter(|(a, e, n)| *n != Node::Text || !text[*a..*e].trim().is_empty())
+        .collect();
     let mut out = String::with_capacity(text.len() + text.len() / 4);
     let mut depth = 0usize;
     let line = |out: &mut String, depth: usize, s: &str| {
@@ -175,9 +202,15 @@ pub fn format(text: &str) -> String {
                         continue;
                     }
                     // `<a>text</a>`, where the text is one line
-                    Some((ta, te, Node::Text | Node::Cdata)) if closes(k + 2) && !text[ta..te].trim().contains('\n') => {
+                    Some((ta, te, Node::Text | Node::Cdata))
+                        if closes(k + 2) && !text[ta..te].trim().contains('\n') =>
+                    {
                         let (ca, ce, _) = nodes[k + 2];
-                        line(&mut out, depth, &format!("{raw}{}{}", text[ta..te].trim(), &text[ca..ce]));
+                        line(
+                            &mut out,
+                            depth,
+                            &format!("{raw}{}{}", text[ta..te].trim(), &text[ca..ce]),
+                        );
                         k += 3;
                         continue;
                     }
@@ -191,7 +224,11 @@ pub fn format(text: &str) -> String {
                 depth = depth.saturating_sub(1);
                 line(&mut out, depth, raw);
             }
-            Node::Text => raw.lines().map(str::trim).filter(|l| !l.is_empty()).for_each(|l| line(&mut out, depth, l)),
+            Node::Text => raw
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .for_each(|l| line(&mut out, depth, l)),
             Node::Empty | Node::Cdata | Node::Comment | Node::Meta => line(&mut out, depth, raw),
         }
         k += 1;
@@ -207,7 +244,10 @@ mod tests {
     use super::*;
 
     fn told(text: &str) -> Vec<(&str, Token)> {
-        spans(text).into_iter().map(|(a, b, k)| (&text[a..b], k)).collect()
+        spans(text)
+            .into_iter()
+            .map(|(a, b, k)| (&text[a..b], k))
+            .collect()
     }
 
     /// Element names, attribute names and values, comments, declarations and entities are
@@ -233,7 +273,16 @@ mod tests {
                 ("<![CDATA[<raw>]]>", String),
             ]
         );
-        assert_eq!(told("<!DOCTYPE a [ <!ENTITY e \"v\"> ]><a k=v>1 < 2</a>"), [("<!DOCTYPE a [ <!ENTITY e \"v\"> ]>", Meta), ("a", Keyword), ("k", Name), ("v", String), ("a", Keyword)]);
+        assert_eq!(
+            told("<!DOCTYPE a [ <!ENTITY e \"v\"> ]><a k=v>1 < 2</a>"),
+            [
+                ("<!DOCTYPE a [ <!ENTITY e \"v\"> ]>", Meta),
+                ("a", Keyword),
+                ("k", Name),
+                ("v", String),
+                ("a", Keyword)
+            ]
+        );
         assert_eq!(told(""), []);
     }
 
@@ -249,7 +298,10 @@ mod tests {
         let done = format(text);
         assert_eq!(format(&done), done);
         // text between elements stands on lines of its own, at their depth
-        assert_eq!(format("<p>Hello <b>you</b>\n and\n you</p>"), "<p>\n  Hello\n  <b>you</b>\n  and\n  you\n</p>\n");
+        assert_eq!(
+            format("<p>Hello <b>you</b>\n and\n you</p>"),
+            "<p>\n  Hello\n  <b>you</b>\n  and\n  you\n</p>\n"
+        );
     }
 
     /// What is not well-formed is written out as far as it goes, and nothing panics.
@@ -258,9 +310,24 @@ mod tests {
         assert_eq!(format("</a><b"), "</a>\n<b\n");
         assert_eq!(format("<a x=\"1"), "<a x=\"1\n");
         assert_eq!(format("   "), "\n");
-        for broken in ["<", "<!", "<!--", "<![CDATA[", "<?", "<a b='", "&", "<é>ü</é>", "a < b", "<a/", "</"] {
+        for broken in [
+            "<",
+            "<!",
+            "<!--",
+            "<![CDATA[",
+            "<?",
+            "<a b='",
+            "&",
+            "<é>ü</é>",
+            "a < b",
+            "<a/",
+            "</",
+        ] {
             let _ = (format(broken), spans(broken));
         }
-        assert_eq!(told("a < b &x y; <c d=>"), [("c", Token::Keyword), ("d", Token::Name)]);
+        assert_eq!(
+            told("a < b &x y; <c d=>"),
+            [("c", Token::Keyword), ("d", Token::Name)]
+        );
     }
 }

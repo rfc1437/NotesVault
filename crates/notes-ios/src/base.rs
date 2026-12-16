@@ -35,7 +35,15 @@ impl BaseLayout {
 
     /// The layout a view of this kind is drawn in: what is none of them is a table.
     fn named(kind: &str) -> BaseLayout {
-        [BaseLayout::Cards, BaseLayout::List, BaseLayout::Kanban, BaseLayout::Map].into_iter().find(|l| l.name() == kind).unwrap_or(BaseLayout::Table)
+        [
+            BaseLayout::Cards,
+            BaseLayout::List,
+            BaseLayout::Kanban,
+            BaseLayout::Map,
+        ]
+        .into_iter()
+        .find(|l| l.name() == kind)
+        .unwrap_or(BaseLayout::Table)
     }
 }
 
@@ -72,9 +80,13 @@ pub enum BaseLook {
     /// a web address
     Url,
     /// a checkbox of a note's property (`BaseOp::Check`)
-    Check { on: bool },
+    Check {
+        on: bool,
+    },
     /// the items of a list
-    List { items: Vec<String> },
+    List {
+        items: Vec<String>,
+    },
 }
 
 /// What the value of a cell is.
@@ -109,11 +121,17 @@ pub struct BaseCell {
 /// What a card shows above its text (`notes_core::bases::table::Cover`).
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum BaseCover {
-    Color { color: Rgb },
+    Color {
+        color: Rgb,
+    },
     /// a picture of the vault
-    File { rel: String },
+    File {
+        rel: String,
+    },
     /// a picture on the web
-    Url { url: String },
+    Url {
+        url: String,
+    },
     /// nothing for this row: the place stays empty
     Blank,
 }
@@ -182,7 +200,12 @@ pub enum BaseFilterKind {
     /// A condition "property, operator, value" (`base_filter_ops`). `source` is the
     /// formula it was read from: handed back as it came, a condition that was not changed
     /// is written as it was.
-    Condition { prop: String, op: String, value: String, source: String },
+    Condition {
+        prop: String,
+        op: String,
+        value: String,
+        source: String,
+    },
     /// a condition in the formula syntax
     Formula { source: String },
     /// what the file has there is no filter: kept as it is, holds for no file
@@ -207,15 +230,28 @@ pub struct BaseFilterOp {
 /// The operators a condition of a filter can have (`notes_core::bases::cond::OPS`).
 #[uniffi::export]
 pub fn base_filter_ops() -> Vec<BaseFilterOp> {
-    cond::OPS.iter().map(|(name, needs_value)| BaseFilterOp { name: name.to_string(), needs_value: *needs_value }).collect()
+    cond::OPS
+        .iter()
+        .map(|(name, needs_value)| BaseFilterOp {
+            name: name.to_string(),
+            needs_value: *needs_value,
+        })
+        .collect()
 }
 
 fn filter_rows(f: &Filter, depth: u32, out: &mut Vec<BaseFilterRow>) {
     let (kind, kids) = match f {
         Filter::Expr(source, _) => {
             let kind = match cond::split(source) {
-                Some((prop, op, value)) => BaseFilterKind::Condition { prop, op, value, source: source.clone() },
-                None => BaseFilterKind::Formula { source: source.clone() },
+                Some((prop, op, value)) => BaseFilterKind::Condition {
+                    prop,
+                    op,
+                    value,
+                    source: source.clone(),
+                },
+                None => BaseFilterKind::Formula {
+                    source: source.clone(),
+                },
             };
             (kind, &[][..])
         }
@@ -239,7 +275,9 @@ fn filter_shown(f: &Option<Filter>) -> Vec<BaseFilterRow> {
 fn unreadable(f: &Filter, out: &mut Vec<Filter>) {
     match f {
         Filter::Bad(_) => out.push(f.clone()),
-        Filter::And(v) | Filter::Or(v) | Filter::Not(v) => v.iter().for_each(|k| unreadable(k, out)),
+        Filter::And(v) | Filter::Or(v) | Filter::Not(v) => {
+            v.iter().for_each(|k| unreadable(k, out))
+        }
         Filter::Expr(..) => {}
     }
 }
@@ -248,18 +286,35 @@ fn unreadable(f: &Filter, out: &mut Vec<Filter>) {
 /// where nothing is left). `was` is the filter it takes the place of: what was unreadable
 /// in it stays what it is.
 fn filter_made(rows: &[BaseFilterRow], was: &Option<Filter>) -> Option<Filter> {
-    fn level(rows: &[BaseFilterRow], at: &mut usize, depth: u32, bad: &mut std::vec::IntoIter<Filter>) -> Vec<Filter> {
+    fn level(
+        rows: &[BaseFilterRow],
+        at: &mut usize,
+        depth: u32,
+        bad: &mut std::vec::IntoIter<Filter>,
+    ) -> Vec<Filter> {
         let mut out = vec![];
         while let Some(row) = rows.get(*at).filter(|r| r.depth >= depth) {
             *at += 1;
-            let kids = |at: &mut usize, bad: &mut std::vec::IntoIter<Filter>| level(rows, at, row.depth + 1, bad);
+            let kids = |at: &mut usize, bad: &mut std::vec::IntoIter<Filter>| {
+                level(rows, at, row.depth + 1, bad)
+            };
             out.extend(match &row.kind {
                 BaseFilterKind::AllOf => Some(Filter::And(kids(at, bad))),
                 BaseFilterKind::AnyOf => Some(Filter::Or(kids(at, bad))),
                 BaseFilterKind::NoneOf => Some(Filter::Not(kids(at, bad))),
-                BaseFilterKind::Condition { prop, op, value, source } => {
-                    let same = cond::split(source).is_some_and(|(p, o, v)| p == *prop && o == *op && v == *value);
-                    Some(cond::leaf(if same { source.clone() } else { cond::compose(prop, op, value) }))
+                BaseFilterKind::Condition {
+                    prop,
+                    op,
+                    value,
+                    source,
+                } => {
+                    let same = cond::split(source)
+                        .is_some_and(|(p, o, v)| p == *prop && o == *op && v == *value);
+                    Some(cond::leaf(if same {
+                        source.clone()
+                    } else {
+                        cond::compose(prop, op, value)
+                    }))
                 }
                 BaseFilterKind::Formula { source } => Some(cond::leaf(source.clone())),
                 BaseFilterKind::Unreadable => bad.next(),
@@ -270,7 +325,11 @@ fn filter_made(rows: &[BaseFilterRow], was: &Option<Filter>) -> Option<Filter> {
     let mut bad = vec![];
     was.iter().for_each(|f| unreadable(f, &mut bad));
     let mut top = level(rows, &mut 0, 0, &mut bad.into_iter());
-    let made = if top.len() > 1 { Filter::And(top) } else { top.pop()? };
+    let made = if top.len() > 1 {
+        Filter::And(top)
+    } else {
+        top.pop()?
+    };
     cond::prune(&made)
 }
 
@@ -423,11 +482,27 @@ fn view_index(base: &Base, shown: &Shown) -> usize {
 
 /// The cell the open editor is shown in: the first one of its note and property, in its
 /// group.
-fn editor_at(shown: &Shown, res: &Results, ix: &Index, embedded: bool) -> Option<(usize, usize, usize)> {
+fn editor_at(
+    shown: &Shown,
+    res: &Results,
+    ix: &Index,
+    embedded: bool,
+) -> Option<(usize, usize, usize)> {
     let (path, key, _) = shown.edit.as_ref()?;
-    let gi = res.groups.iter().position(|g| g.label == shown.edit_group)?;
-    let (r, row) = res.groups[gi].rows.iter().enumerate().map(|(r, o)| (r, &ix.rows[o.row])).find(|(_, row)| row.rel == *path)?;
-    let ci = res.cols.iter().position(|c| cell_key(row, c, embedded).as_ref() == Some(key))?;
+    let gi = res
+        .groups
+        .iter()
+        .position(|g| g.label == shown.edit_group)?;
+    let (r, row) = res.groups[gi]
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(r, o)| (r, &ix.rows[o.row]))
+        .find(|(_, row)| row.rel == *path)?;
+    let ci = res
+        .cols
+        .iter()
+        .position(|c| cell_key(row, c, embedded).as_ref() == Some(key))?;
     Some((gi, r, ci))
 }
 
@@ -450,20 +525,39 @@ fn kind_of(v: &Value) -> BaseValueKind {
 
 /// The view `vi` of `base` as it is shown, of the rows `res` that `run` made of it.
 /// `embedded`: inside a note, where nothing is edited.
-fn view_of(base: &Base, shown: &Shown, vi: usize, res: &Results, ix: &Index, embedded: bool) -> BaseView {
+fn view_of(
+    base: &Base,
+    shown: &Shown,
+    vi: usize,
+    res: &Results,
+    ix: &Index,
+    embedded: bool,
+) -> BaseView {
     let view = base.views.get(vi).cloned().unwrap_or_default();
     let layout = BaseLayout::named(&view.kind);
     let held = table::table_of(base, vi, ix, res, embedded);
-    let sort = |(prop, desc): &(String, bool)| BaseSort { label: base.label(prop), prop: prop.clone(), desc: *desc };
+    let sort = |(prop, desc): &(String, bool)| BaseSort {
+        label: base.label(prop),
+        prop: prop.clone(),
+        desc: *desc,
+    };
     let columns = res
         .cols
         .iter()
         .map(|c| BaseColumn {
             prop: c.clone(),
             label: base.label(c),
-            sorted: view.sort.first().filter(|(p, _)| p == c).map(|(_, desc)| *desc),
+            sorted: view
+                .sort
+                .first()
+                .filter(|(p, _)| p == c)
+                .map(|(_, desc)| *desc),
             width: view.width(c),
-            summary: view.summaries.iter().find(|(p, _)| p == c).map(|(_, name)| name.clone()),
+            summary: view
+                .summaries
+                .iter()
+                .find(|(p, _)| p == c)
+                .map(|(_, name)| name.clone()),
         })
         .collect();
     let groups = held
@@ -507,8 +601,19 @@ fn view_of(base: &Base, shown: &Shown, vi: usize, res: &Results, ix: &Index, emb
                         table::Cover::Url(url) => BaseCover::Url { url },
                         table::Cover::Blank => BaseCover::Blank,
                     });
-                    let rest: Vec<String> = o.cells.iter().skip(1).map(|v| table::fmt_value(v, ix)).collect();
-                    BaseRow { rel: rel_str(&of.rel), name: of.basename.clone(), cells, cover, rest: table::list_rest(&view, &rest) }
+                    let rest: Vec<String> = o
+                        .cells
+                        .iter()
+                        .skip(1)
+                        .map(|v| table::fmt_value(v, ix))
+                        .collect();
+                    BaseRow {
+                        rel: rel_str(&of.rel),
+                        name: of.basename.clone(),
+                        cells,
+                        cover,
+                        rest: table::list_rest(&view, &rest),
+                    }
                 })
                 .collect(),
         })
@@ -518,9 +623,17 @@ fn view_of(base: &Base, shown: &Shown, vi: usize, res: &Results, ix: &Index, emb
         markers: view.opt("markers").unwrap_or_else(|| "bullet".into()),
         indent_properties: view.opt_bool("indentProperties"),
         separator: view.opt("separator").unwrap_or_else(|| ",".into()),
-        card_size: view.opt_f("cardSize").filter(|s| s.is_finite()).unwrap_or(220.0).clamp(100.0, 600.0),
+        card_size: view
+            .opt_f("cardSize")
+            .filter(|s| s.is_finite())
+            .unwrap_or(220.0)
+            .clamp(100.0, 600.0),
         image_fit: view.opt("imageFit").unwrap_or_else(|| "cover".into()),
-        image_ratio: view.opt_f("imageAspectRatio").filter(|r| r.is_finite()).unwrap_or(1.0).clamp(0.1, 3.0),
+        image_ratio: view
+            .opt_f("imageAspectRatio")
+            .filter(|r| r.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.1, 3.0),
         image: view.image.clone(),
         coordinates: view.opt("coordinates"),
         marker_color: view.opt("markerColor"),
@@ -533,25 +646,64 @@ fn view_of(base: &Base, shown: &Shown, vi: usize, res: &Results, ix: &Index, emb
         groups_by_hand: view.group_order.is_some(),
         filter_all: filter_shown(&base.filters),
         filter_view: filter_shown(&view.filters),
-        props: known_props(base, ix).into_iter().map(|prop| BaseProp { label: base.label(&prop), prop }).collect(),
-        summaries: SUMMARIES.iter().map(|s| s.to_string()).chain(base.custom_summaries.iter().map(|(name, _)| name.clone())).collect(),
-        formulas: base.formula_src.iter().map(|(name, source)| BaseFormula { name: name.clone(), source: source.clone() }).collect(),
+        props: known_props(base, ix)
+            .into_iter()
+            .map(|prop| BaseProp {
+                label: base.label(&prop),
+                prop,
+            })
+            .collect(),
+        summaries: SUMMARIES
+            .iter()
+            .map(|s| s.to_string())
+            .chain(base.custom_summaries.iter().map(|(name, _)| name.clone()))
+            .collect(),
+        formulas: base
+            .formula_src
+            .iter()
+            .map(|(name, source)| BaseFormula {
+                name: name.clone(),
+                source: source.clone(),
+            })
+            .collect(),
     };
     let map = (layout == BaseLayout::Map).then(|| {
         let (min_zoom, max_zoom, zoom) = map::zooms(&view);
         let pins = map::pins(base, &view, res, ix).unwrap_or_default();
         BaseMap {
-            pins: pins.into_iter().map(|p| BasePin { rel: rel_str(&ix.rows[p.row].rel), name: ix.rows[p.row].basename.clone(), lat: p.lat, lon: p.lon, color: p.color.map(Rgb::from) }).collect(),
+            pins: pins
+                .into_iter()
+                .map(|p| BasePin {
+                    rel: rel_str(&ix.rows[p.row].rel),
+                    name: ix.rows[p.row].basename.clone(),
+                    lat: p.lat,
+                    lon: p.lon,
+                    color: p.color.map(Rgb::from),
+                })
+                .collect(),
             min_zoom,
             max_zoom,
             zoom,
-            center: view.opt("center").and_then(|c| map::coords(&Value::Str(c), ix)).map(|(lat, lon)| LatLon { lat, lon }),
-            height: view.opt_f("mapHeight").filter(|h| h.is_finite()).map_or(400.0, |h| h.clamp(100.0, 4000.0)),
+            center: view
+                .opt("center")
+                .and_then(|c| map::coords(&Value::Str(c), ix))
+                .map(|(lat, lon)| LatLon { lat, lon }),
+            height: view
+                .opt_f("mapHeight")
+                .filter(|h| h.is_finite())
+                .map_or(400.0, |h| h.clamp(100.0, 4000.0)),
         }
     });
     let n = |i: usize| i as u32;
     BaseView {
-        views: base.views.iter().map(|v| BaseTab { name: v.name.clone(), layout: BaseLayout::named(&v.kind) }).collect(),
+        views: base
+            .views
+            .iter()
+            .map(|v| BaseTab {
+                name: v.name.clone(),
+                layout: BaseLayout::named(&v.kind),
+            })
+            .collect(),
         view: n(vi),
         layout,
         search: shown.search.clone(),
@@ -562,9 +714,30 @@ fn view_of(base: &Base, shown: &Shown, vi: usize, res: &Results, ix: &Index, emb
         column_key: held.column.filter(|_| layout == BaseLayout::Kanban),
         setup,
         map,
-        selection: shown.sel.map(|(g, a, c)| BaseSelection { group: n(g), anchor_row: n(a.0), anchor_column: n(a.1), row: n(c.0), column: n(c.1) }),
-        editing: editor_at(shown, res, ix, embedded).zip(shown.edit.as_ref()).map(|((g, r, c), (_, _, text))| BaseEditing { group: n(g), row: n(r), column: n(c), text: text.clone() }),
-        draft: shown.draft.as_ref().map(|(path, key, text)| BaseDraft { note: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), key: key.clone(), text: text.clone() }),
+        selection: shown.sel.map(|(g, a, c)| BaseSelection {
+            group: n(g),
+            anchor_row: n(a.0),
+            anchor_column: n(a.1),
+            row: n(c.0),
+            column: n(c.1),
+        }),
+        editing: editor_at(shown, res, ix, embedded)
+            .zip(shown.edit.as_ref())
+            .map(|((g, r, c), (_, _, text))| BaseEditing {
+                group: n(g),
+                row: n(r),
+                column: n(c),
+                text: text.clone(),
+            }),
+        draft: shown.draft.as_ref().map(|(path, key, text)| BaseDraft {
+            note: path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            key: key.clone(),
+            text: text.clone(),
+        }),
         can_undo: !shown.undo.is_empty(),
         can_redo: !shown.redo.is_empty(),
         unreadable: false,
@@ -576,12 +749,22 @@ fn view_of(base: &Base, shown: &Shown, vi: usize, res: &Results, ix: &Index, emb
 /// follows its cells or is dropped.
 fn rows(base: &Base, shown: &mut Shown, ix: &Index, this: Option<usize>) -> (usize, Results) {
     shown.view = view_index(base, shown);
-    let res = run(base, shown.view, ix, this, shown.search.as_deref().unwrap_or(""));
+    let res = run(
+        base,
+        shown.view,
+        ix,
+        this,
+        shown.search.as_deref().unwrap_or(""),
+    );
     shown.settle(base, &res, ix, false);
     shown.reconcile(&res, ix);
     // (a selection whose cells are gone is nothing to show or to work on)
     if let Some((gi, a, c)) = shown.sel
-        && res.groups.get(gi).is_none_or(|g| [a, c].iter().any(|at| at.0 >= g.rows.len() || at.1 >= res.cols.len()))
+        && res.groups.get(gi).is_none_or(|g| {
+            [a, c]
+                .iter()
+                .any(|at| at.0 >= g.rows.len() || at.1 >= res.cols.len())
+        })
     {
         (shown.sel, shown.sel_ids) = (None, None);
     }
@@ -599,8 +782,25 @@ pub(crate) fn base(host: &mut Host, rel: &Path) -> Option<BaseView> {
     if crate::canvas::unreadable(host, rel) {
         // (what was shown before the file changed is not the file's any more: a cell of it
         // would still change its note)
-        let told = notes_core::i18n::tr("“{}” could not be read. It is not shown and stays untouched.").replace("{}", &rel_str(rel));
-        view = BaseView { columns: vec![], groups: vec![], total: 0, map: None, selection: None, editing: None, column_key: None, errors: (!said).then_some(told).into_iter().chain(view.errors).collect(), unreadable: true, ..view };
+        let told =
+            notes_core::i18n::tr("“{}” could not be read. It is not shown and stays untouched.")
+                .replace("{}", &rel_str(rel));
+        view = BaseView {
+            columns: vec![],
+            groups: vec![],
+            total: 0,
+            map: None,
+            selection: None,
+            editing: None,
+            column_key: None,
+            errors: (!said)
+                .then_some(told)
+                .into_iter()
+                .chain(view.errors)
+                .collect(),
+            unreadable: true,
+            ..view
+        };
     }
     Some(view)
 }
@@ -609,12 +809,23 @@ pub(crate) fn base(host: &mut Host, rel: &Path) -> Option<BaseView> {
 /// text of a base file that is embedded), its view named `view` (none, or no such name:
 /// the first), with `search` looked for in its rows. Nothing of it is held, and nothing is
 /// edited from it.
-pub(crate) fn embedded(host: &Host, note: &Path, source: &str, view: Option<&str>, search: &str) -> BaseView {
+pub(crate) fn embedded(
+    host: &Host,
+    note: &Path,
+    source: &str,
+    view: Option<&str>,
+    search: &str,
+) -> BaseView {
     let ix = host.core.vault.base_index();
     let base = Base::parse(source);
-    let vi = view.and_then(|name| base.views.iter().position(|v| v.name == name)).unwrap_or(0);
+    let vi = view
+        .and_then(|name| base.views.iter().position(|v| v.name == name))
+        .unwrap_or(0);
     let res = run(&base, vi, &ix, ix.rel_index(note), search);
-    let shown = Shown { search: Some(search.to_string()).filter(|s| !s.is_empty()), ..Default::default() };
+    let shown = Shown {
+        search: Some(search.to_string()).filter(|s| !s.is_empty()),
+        ..Default::default()
+    };
     view_of(&base, &shown, vi, &res, &ix, true)
 }
 
@@ -627,7 +838,11 @@ pub(crate) fn export(host: &mut Host, rel: &Path, markdown: bool) -> Option<Stri
     let ix = host.core.vault.base_index();
     let (base, shown) = host.docs.bases.get_mut(rel)?;
     let (_, res) = rows(base, shown, &ix, ix.rel_index(rel));
-    Some(if markdown { table::markdown_table(base, &res, &ix) } else { table::csv(base, &res, &ix) })
+    Some(if markdown {
+        table::markdown_table(base, &res, &ix)
+    } else {
+        table::csv(base, &res, &ix)
+    })
 }
 
 /// What the keyboard does to the selected cells of a table (`notes_core::bases::shown::Key`).
@@ -635,9 +850,15 @@ pub(crate) fn export(host: &mut Host, rel: &Path, markdown: bool) -> Option<Stri
 pub enum BaseKey {
     /// Move the cursor by so many rows and columns, no further than the table goes.
     /// `extend`: the selection reaches from where it began to the cursor.
-    Move { rows: i32, columns: i32, extend: bool },
+    Move {
+        rows: i32,
+        columns: i32,
+        extend: bool,
+    },
     /// To the next cell, or (`back`) the one before, row after row.
-    Next { back: bool },
+    Next {
+        back: bool,
+    },
     /// Select all cells, the row of the cursor, its column.
     All,
     Row,
@@ -652,13 +873,23 @@ pub enum BaseKey {
     /// columns, a line for each row.
     Copy,
     /// Text from the clipboard: lines are rows, tabs columns, from the top left of the selection.
-    Paste { text: String },
+    Paste {
+        text: String,
+    },
 }
 
 impl From<BaseKey> for Key {
     fn from(k: BaseKey) -> Self {
         match k {
-            BaseKey::Move { rows, columns, extend } => Key::Move { rows: rows as isize, cols: columns as isize, extend },
+            BaseKey::Move {
+                rows,
+                columns,
+                extend,
+            } => Key::Move {
+                rows: rows as isize,
+                cols: columns as isize,
+                extend,
+            },
             BaseKey::Next { back } => Key::Next { back },
             BaseKey::All => Key::All,
             BaseKey::Row => Key::Row,
@@ -679,97 +910,190 @@ impl From<BaseKey> for Key {
 pub enum BaseOp {
     // ----- what is shown, and stored in no file -----
     /// Show another view.
-    Show { view: u32 },
+    Show {
+        view: u32,
+    },
     /// Look for this text in the rows; none: close the search.
-    Search { text: Option<String> },
+    Search {
+        text: Option<String>,
+    },
     /// Fold the group of this value (`BaseGroup::value`), or unfold it.
-    Fold { value: String },
+    Fold {
+        value: String,
+    },
 
     // ----- the definition of the base (`shown::Op`) -----
     /// A new view of this layout, named after it, with the properties of the one shown. It
     /// is shown.
-    AddView { layout: BaseLayout },
-    RenameView { name: String },
+    AddView {
+        layout: BaseLayout,
+    },
+    RenameView {
+        name: String,
+    },
     /// Delete the view shown, where it is not the only one. The first one is shown.
     DeleteView,
     /// Move a view to another place among the views. The view that is shown stays shown.
-    MoveView { from: u32, to: u32 },
-    Layout { layout: BaseLayout },
+    MoveView {
+        from: u32,
+        to: u32,
+    },
+    Layout {
+        layout: BaseLayout,
+    },
     /// A setting of the view that is a text (`rowHeight`, `markers`, `indentProperties`,
     /// `separator`, `imageFit`, `image`, `coordinates`, `markerColor`, `center`,
     /// `defaultZoom`, `mapHeight`), or none.
-    Opt { key: String, value: Option<String> },
-    CardSize { size: f32 },
-    ImageRatio { ratio: f32 },
+    Opt {
+        key: String,
+        value: Option<String>,
+    },
+    CardSize {
+        size: f32,
+    },
+    ImageRatio {
+        ratio: f32,
+    },
     /// The most rows shown; 0 for all.
-    Limit { rows: u32 },
+    Limit {
+        rows: u32,
+    },
     /// Sort by this property alone.
-    SortBy { prop: String, desc: bool },
+    SortBy {
+        prop: String,
+        desc: bool,
+    },
     /// Sort by this property alone: upwards, and downwards where it is sorted upwards by it.
-    ToggleSort { prop: String },
+    ToggleSort {
+        prop: String,
+    },
     /// Sort by this property too, after the others.
-    AddSort { prop: String },
+    AddSort {
+        prop: String,
+    },
     /// Turn the direction of one of the sorts around (`BaseSetup::sort`).
-    FlipSort { index: u32 },
-    RemoveSort { index: u32 },
+    FlipSort {
+        index: u32,
+    },
+    RemoveSort {
+        index: u32,
+    },
     /// Group by this property, or not at all.
-    Group { prop: Option<String> },
+    Group {
+        prop: Option<String>,
+    },
     /// Turn the order of the groups around. An order made by hand is given up.
     FlipGroup,
     /// Of the groups as they are shown, one takes the place of another.
-    MoveGroup { from: u32, to: u32 },
+    MoveGroup {
+        from: u32,
+        to: u32,
+    },
     /// Give up the order of the groups made by hand.
     ResetGroups,
     /// Set the filter of all views or of this one; no rows, or only empty ones: no filter.
-    Filter { all_views: bool, rows: Vec<BaseFilterRow> },
+    Filter {
+        all_views: bool,
+        rows: Vec<BaseFilterRow>,
+    },
     /// Show a property, after the others.
-    ShowProp { prop: String },
+    ShowProp {
+        prop: String,
+    },
     /// Hide the property at this place among the columns.
-    HideProp { index: u32 },
+    HideProp {
+        index: u32,
+    },
     /// Hide the columns of this property.
-    HideColumn { prop: String },
+    HideColumn {
+        prop: String,
+    },
     /// Of the columns, one changes places with another.
-    MoveProp { from: u32, to: u32 },
+    MoveProp {
+        from: u32,
+        to: u32,
+    },
     /// What a property is called in this base, or its own name again.
-    Label { prop: String, name: Option<String> },
+    Label {
+        prop: String,
+        name: Option<String>,
+    },
     /// How wide the column of a property is, or as wide as any.
-    Width { prop: String, width: Option<f32> },
+    Width {
+        prop: String,
+        width: Option<f32>,
+    },
     /// The summary under a column (`BaseSetup::summaries`), or none.
-    Summary { prop: String, name: Option<String> },
+    Summary {
+        prop: String,
+        name: Option<String>,
+    },
     /// A summary of the base's own (a formula over `values`), put under a column.
-    NewSummary { prop: String, name: String, formula: String },
+    NewSummary {
+        prop: String,
+        name: String,
+        formula: String,
+    },
     /// A formula of the base. It is shown as a property.
-    Formula { name: String, source: String },
+    Formula {
+        name: String,
+        source: String,
+    },
 
     // ----- the cells of a table -----
     /// Select a cell. `extend`: from where the selection began in this group to this cell.
-    Select { group: u32, row: u32, column: u32, extend: bool },
+    Select {
+        group: u32,
+        row: u32,
+        column: u32,
+        extend: bool,
+    },
     /// A key for the selected cells. Not while a cell is edited.
-    Key { key: BaseKey },
+    Key {
+        key: BaseKey,
+    },
     /// Open the editor on a cell, where it edits a property of a note (`BaseCell::key`).
-    Edit { group: u32, row: u32, column: u32 },
+    Edit {
+        group: u32,
+        row: u32,
+        column: u32,
+    },
     /// The open editor holds this text now.
-    EditText { text: String },
+    EditText {
+        text: String,
+    },
     /// The editor is left: what was typed is set where it differs from what the cell had.
     Commit,
     /// The editor is left, and what was typed is let go of: no note is changed, nothing
     /// is kept as a draft and nothing is there to take back.
     Cancel,
     /// Tick the checkbox in a cell, or untick it.
-    Check { group: u32, row: u32, column: u32 },
+    Check {
+        group: u32,
+        row: u32,
+        column: u32,
+    },
     /// What was typed into a cell that is gone is let go of (`BaseView::draft`).
     DismissDraft,
     /// Take back the last change of a property made in this base, or (`redo`) make it
     /// again; each only where the property still is what that change left. Not while a
     /// cell is edited.
-    Undo { redo: bool },
+    Undo {
+        redo: bool,
+    },
 
     // ----- the notes -----
     /// Kanban: move a card to the column of this value (`BaseGroup::value`; empty: the
     /// column without one). Its note gets that value.
-    MoveCard { group: u32, row: u32, to: String },
+    MoveCard {
+        group: u32,
+        row: u32,
+        to: String,
+    },
     /// Kanban: a new note for the column of this value, in the folder of the base.
-    NewCard { column: String },
+    NewCard {
+        column: String,
+    },
     /// A new note in the folder of the base.
     NewNote,
 }
@@ -791,30 +1115,56 @@ impl BaseOp {
             BaseOp::AddView { layout } => Op::AddView(layout.name().into()),
             BaseOp::RenameView { name } => Op::RenameView(name.clone()),
             BaseOp::DeleteView => Op::DeleteView,
-            BaseOp::MoveView { from, to } => Op::MoveView { from: n(from), to: n(to) },
+            BaseOp::MoveView { from, to } => Op::MoveView {
+                from: n(from),
+                to: n(to),
+            },
             BaseOp::Layout { layout } => Op::Layout(layout.name().into()),
-            BaseOp::Opt { key, value } => Op::Opt { key: key.clone(), value: value.clone() },
+            BaseOp::Opt { key, value } => Op::Opt {
+                key: key.clone(),
+                value: value.clone(),
+            },
             BaseOp::CardSize { size } => Op::CardSize(finite(*size)?),
             BaseOp::ImageRatio { ratio } => Op::ImageRatio(finite(*ratio)?),
             BaseOp::Limit { rows } => Op::Limit(n(rows)),
-            BaseOp::SortBy { prop, desc } => Op::SortBy { prop: prop.clone(), desc: *desc },
+            BaseOp::SortBy { prop, desc } => Op::SortBy {
+                prop: prop.clone(),
+                desc: *desc,
+            },
             BaseOp::ToggleSort { prop } => Op::ToggleSort(prop.clone()),
             BaseOp::AddSort { prop } => Op::AddSort(prop.clone()),
             BaseOp::FlipSort { index } => Op::FlipSort(n(index)),
             BaseOp::RemoveSort { index } => Op::RemoveSort(n(index)),
             BaseOp::Group { prop } => Op::Group(prop.clone()),
             BaseOp::FlipGroup => Op::FlipGroup,
-            BaseOp::MoveGroup { from, to } => Op::MoveGroup { labels: res.groups.iter().map(|g| g.label.clone()).collect(), from: n(from), to: n(to) },
+            BaseOp::MoveGroup { from, to } => Op::MoveGroup {
+                labels: res.groups.iter().map(|g| g.label.clone()).collect(),
+                from: n(from),
+                to: n(to),
+            },
             BaseOp::ResetGroups => Op::ResetGroups,
             BaseOp::Filter { all_views, rows } => {
-                let held = if *all_views { &was.filters } else { &was.views.get(vi)?.filters };
-                Op::Filter { all_views: *all_views, filter: filter_made(rows, held) }
+                let held = if *all_views {
+                    &was.filters
+                } else {
+                    &was.views.get(vi)?.filters
+                };
+                Op::Filter {
+                    all_views: *all_views,
+                    filter: filter_made(rows, held),
+                }
             }
             BaseOp::ShowProp { prop } => Op::ShowProp(prop.clone()),
             BaseOp::HideProp { index } => Op::HideProp(n(index)),
             BaseOp::HideColumn { prop } => Op::HideColumn(prop.clone()),
-            BaseOp::MoveProp { from, to } => Op::MoveProp { from: n(from), to: n(to) },
-            BaseOp::Label { prop, name } => Op::Label { prop: prop.clone(), name: name.clone() },
+            BaseOp::MoveProp { from, to } => Op::MoveProp {
+                from: n(from),
+                to: n(to),
+            },
+            BaseOp::Label { prop, name } => Op::Label {
+                prop: prop.clone(),
+                name: name.clone(),
+            },
             BaseOp::Width { prop, width } => Op::Width {
                 prop: prop.clone(),
                 width: match width {
@@ -822,9 +1172,23 @@ impl BaseOp {
                     None => None,
                 },
             },
-            BaseOp::Summary { prop, name } => Op::Summary { prop: prop.clone(), name: name.clone() },
-            BaseOp::NewSummary { prop, name, formula } => Op::NewSummary { prop: prop.clone(), name: name.clone(), formula: formula.clone() },
-            BaseOp::Formula { name, source } => Op::Formula { name: name.clone(), source: source.clone() },
+            BaseOp::Summary { prop, name } => Op::Summary {
+                prop: prop.clone(),
+                name: name.clone(),
+            },
+            BaseOp::NewSummary {
+                prop,
+                name,
+                formula,
+            } => Op::NewSummary {
+                prop: prop.clone(),
+                name: name.clone(),
+                formula: formula.clone(),
+            },
+            BaseOp::Formula { name, source } => Op::Formula {
+                name: name.clone(),
+                source: source.clone(),
+            },
             BaseOp::Search { .. }
             | BaseOp::Fold { .. }
             | BaseOp::Select { .. }
@@ -864,8 +1228,15 @@ pub(crate) fn apply(host: &mut Host, rel: &Path, op: BaseOp) -> Option<String> {
     // the cells of a group; none for a group, and with `at` for a cell, that is not there
     let cells = |gi: u32, at: Option<(u32, u32)>| {
         let group = res.groups.get(gi as usize)?;
-        let there = at.is_none_or(|(r, c)| (r as usize) < group.rows.len() && (c as usize) < res.cols.len());
-        there.then_some(Cells { gi: gi as usize, group, cols: &res.cols, ix: &ix, embedded: false })
+        let there = at
+            .is_none_or(|(r, c)| (r as usize) < group.rows.len() && (c as usize) < res.cols.len());
+        there.then_some(Cells {
+            gi: gi as usize,
+            group,
+            cols: &res.cols,
+            ix: &ix,
+            embedded: false,
+        })
     };
     let at = |r: u32, c: u32| (r as usize, c as usize);
     if let Some(change) = op.definition(base, vi, &res) {
@@ -876,7 +1247,12 @@ pub(crate) fn apply(host: &mut Host, rel: &Path, op: BaseOp) -> Option<String> {
         match op {
             BaseOp::Search { text } => shown.search = text,
             BaseOp::Fold { value } => shown.fold(&value),
-            BaseOp::Select { group, row, column, extend } => {
+            BaseOp::Select {
+                group,
+                row,
+                column,
+                extend,
+            } => {
                 if let Some(cells) = cells(group, Some((row, column))) {
                     let anchor = match shown.sel {
                         Some((g, a, _)) if extend && g == cells.gi => a,
@@ -886,7 +1262,11 @@ pub(crate) fn apply(host: &mut Host, rel: &Path, op: BaseOp) -> Option<String> {
                 }
             }
             BaseOp::Key { key } => {
-                if let Some(cells) = shown.sel.filter(|_| shown.edit.is_none()).and_then(|(g, ..)| cells(g as u32, None)) {
+                if let Some(cells) = shown
+                    .sel
+                    .filter(|_| shown.edit.is_none())
+                    .and_then(|(g, ..)| cells(g as u32, None))
+                {
                     copied = shown.keys(&cells, vec![key.into()], &mut out);
                 }
             }
@@ -920,7 +1300,10 @@ pub(crate) fn apply(host: &mut Host, rel: &Path, op: BaseOp) -> Option<String> {
                 }
             }
             BaseOp::MoveCard { group, row, to } => {
-                let card = res.groups.get(group as usize).and_then(|g| g.rows.get(row as usize));
+                let card = res
+                    .groups
+                    .get(group as usize)
+                    .and_then(|g| g.rows.get(row as usize));
                 if let (Some(card), Some(key)) = (card, table::column_key(&view, false)) {
                     out.extend(table::card_move(&ix, card.row, &key, &to));
                 }
@@ -949,7 +1332,9 @@ fn carry_out(host: &mut Host, rel: &Path, outs: Vec<Out>) {
     for out in outs {
         match out {
             Out::Open(path, new_tab) => {
-                let fx = host.core.run(CoreCommand::Open { rel: path, new_tab }, &mut host.docs);
+                let fx = host
+                    .core
+                    .run(CoreCommand::Open { rel: path, new_tab }, &mut host.docs);
                 host.take_in(fx);
             }
             Out::SetProp(path, key, value) => {
@@ -960,7 +1345,14 @@ fn carry_out(host: &mut Host, rel: &Path, outs: Vec<Out>) {
                 let mut skipped = vec![];
                 for change in &batch {
                     let (path, key, old, new) = change;
-                    let (edited, fx) = host.core.vault.history_prop(path, key, old.as_ref(), new.clone(), redo, &mut host.docs);
+                    let (edited, fx) = host.core.vault.history_prop(
+                        path,
+                        key,
+                        old.as_ref(),
+                        new.clone(),
+                        redo,
+                        &mut host.docs,
+                    );
                     settled(host, fx);
                     if !edited {
                         skipped.push(change.clone());

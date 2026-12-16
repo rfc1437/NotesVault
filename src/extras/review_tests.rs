@@ -1,7 +1,13 @@
 use super::*;
 // the hooks of the core's file operations and parsers, where the tests set them
-pub(crate) use notes_core::test_hooks::{BASE_INDEX_ROWS, BEFORE_NEW_FILE, BEFORE_VAULT_WRITE, COPY_BYTES, DENY_SAVE, DENY_WATCH, MAX_COPY_READ, MOVE_BACKEND, NODE_VISITS, NOTE_VISITS, SANDBOX_DIR, SHORT_COPY, SNAP_SECOND, YAML_PARSES};
-pub(crate) use notes_core::test_hooks::{AFTER_RENAME, AFTER_TRASH_MOVE, BEFORE_MERGE_REPLACE, BEFORE_RENAME, BEFORE_TRASH_MOVE};
+pub(crate) use notes_core::test_hooks::{
+    AFTER_RENAME, AFTER_TRASH_MOVE, BEFORE_MERGE_REPLACE, BEFORE_RENAME, BEFORE_TRASH_MOVE,
+};
+pub(crate) use notes_core::test_hooks::{
+    BASE_INDEX_ROWS, BEFORE_NEW_FILE, BEFORE_VAULT_WRITE, COPY_BYTES, DENY_SAVE, DENY_WATCH,
+    MAX_COPY_READ, MOVE_BACKEND, NODE_VISITS, NOTE_VISITS, SANDBOX_DIR, SHORT_COPY, SNAP_SECOND,
+    YAML_PARSES,
+};
 // (set by Unix tests alone: on Windows they would be imported for nothing)
 #[cfg(unix)]
 pub(crate) use notes_core::test_hooks::{COPY_ATTEMPT, DENY_COPY_MODE};
@@ -16,7 +22,8 @@ pub(crate) struct Vault(pub(crate) PathBuf);
 
 impl Vault {
     pub(crate) fn open(name: &str, files: &[(&str, &[u8])]) -> (Self, App) {
-        let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-{name}-{}", std::process::id()));
+        let root = notes_core::test_hooks::temp_dir()
+            .join(format!("nv-review-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let vault = Self(root);
         for (file, bytes) in files {
@@ -36,7 +43,13 @@ impl Drop for Vault {
 }
 
 /// One Live Preview frame of a test: draws the note with `input`, then applies what it asked for.
-pub(crate) fn live_frame(app: &mut App, ctx: &egui::Context, dir: &Path, rel: &Path, input: egui::RawInput) {
+pub(crate) fn live_frame(
+    app: &mut App,
+    ctx: &egui::Context,
+    dir: &Path,
+    rel: &Path,
+    input: egui::RawInput,
+) {
     let (palette, mut acts) = (pal(true), vec![]);
     ctx.run_ui(input, |ui| {
         let rx = Rx::new(&palette, 14.0, dir, &|_| None);
@@ -51,36 +64,62 @@ pub(crate) fn live_frame(app: &mut App, ctx: &egui::Context, dir: &Path, rel: &P
 
 #[test]
 fn rename_rewrites_links_in_the_latest_disk_text() {
-    let (vault, mut app) = Vault::open("rename-external", &[("Links.md", b"See [[Old]]"), ("Old.md", b"note")]);
+    let (vault, mut app) = Vault::open(
+        "rename-external",
+        &[("Links.md", b"See [[Old]]"), ("Old.md", b"note")],
+    );
     let links = vault.0.join("Links.md");
     fs::write(&links, "See [[Old]]\nAdded elsewhere").unwrap();
     app.rename("Old.md".into(), "New".into());
-    assert_eq!(fs::read_to_string(&links).unwrap(), "See [[New]]\nAdded elsewhere");
+    assert_eq!(
+        fs::read_to_string(&links).unwrap(),
+        "See [[New]]\nAdded elsewhere"
+    );
 
     // A sync write after the filesystem rename, before the backlink edits are saved.
     AFTER_RENAME.set(Some(|root| {
-        fs::write(root.join("Links.md"), "Updated elsewhere: [[New]] and [[New#section]]").unwrap();
+        fs::write(
+            root.join("Links.md"),
+            "Updated elsewhere: [[New]] and [[New#section]]",
+        )
+        .unwrap();
     }));
     app.rename("New.md".into(), "Final".into());
-    assert_eq!(fs::read_to_string(links).unwrap(), "Updated elsewhere: [[Final]] and [[Final#section]]");
+    assert_eq!(
+        fs::read_to_string(links).unwrap(),
+        "Updated elsewhere: [[Final]] and [[Final#section]]"
+    );
 }
 
 #[test]
 fn merge_only_retargets_links_that_resolve_to_the_source() {
-    let (vault, mut app) = Vault::open("merge-links", &[("Old.md", b"unrelated"), ("New.md", b"destination"), ("Links.md", b"[[Old]] and [[Sub/Old#intro|source]]")]);
+    let (vault, mut app) = Vault::open(
+        "merge-links",
+        &[
+            ("Old.md", b"unrelated"),
+            ("New.md", b"destination"),
+            ("Links.md", b"[[Old]] and [[Sub/Old#intro|source]]"),
+        ],
+    );
     fs::create_dir(vault.0.join("Sub")).unwrap();
     fs::write(vault.0.join("Sub/Old.md"), "source body").unwrap();
     app.rescan();
     app.open("Sub/Old.md".into(), false);
     app.merge_into("New.md".into());
-    assert_eq!(fs::read_to_string(vault.0.join("New.md")).unwrap(), "destination\n\nsource body");
+    assert_eq!(
+        fs::read_to_string(vault.0.join("New.md")).unwrap(),
+        "destination\n\nsource body"
+    );
     let links = fs::read_to_string(vault.0.join("Links.md")).unwrap();
     assert_eq!(links, "[[Old]] and [[New#intro|source]]");
 }
 
 #[test]
 fn merge_stops_when_the_destination_changed_on_disk() {
-    let (vault, mut app) = Vault::open("merge-external", &[("Source.md", b"source"), ("Target.md", b"original")]);
+    let (vault, mut app) = Vault::open(
+        "merge-external",
+        &[("Source.md", b"source"), ("Target.md", b"original")],
+    );
     app.open("Source.md".into(), false);
     let target = vault.0.join("Target.md");
     fs::write(&target, "edited elsewhere").unwrap();
@@ -114,12 +153,22 @@ fn blank_line_between_tags_keeps_both_items_in_the_property() {
     let (mut properties, _) = props::parse(source).unwrap();
     assert_eq!(props::tags(source), ["#one", "#two"]);
     properties.retain(|p| p.key != "tags");
-    assert_eq!(props::replace(source, &properties), "---\nstatus: open\n---\nbody");
+    assert_eq!(
+        props::replace(source, &properties),
+        "---\nstatus: open\n---\nbody"
+    );
 }
 
 #[test]
 fn closed_note_keeps_no_saved_copies() {
-    let (vault, mut app) = Vault::open("note-bodies", &[("A.md", b"original"), ("B.md", b"second"), ("C.md", b"unopened")]);
+    let (vault, mut app) = Vault::open(
+        "note-bodies",
+        &[
+            ("A.md", b"original"),
+            ("B.md", b"second"),
+            ("C.md", b"unopened"),
+        ],
+    );
     let a = Path::new("A.md");
     app.open(a.into(), false);
     app.open("B.md".into(), true);
@@ -128,10 +177,17 @@ fn closed_note_keeps_no_saved_copies() {
     app.close_tab(app.core.ws.active);
     assert_eq!(fs::read(vault.0.join(a)).unwrap(), b"saved");
     assert_eq!(app.current().as_deref(), Some(Path::new("B.md")));
-    assert_eq!(app.core.vault.note(Path::new("B.md")).unwrap().text, "second");
+    assert_eq!(
+        app.core.vault.note(Path::new("B.md")).unwrap().text,
+        "second"
+    );
     // every note's text is held for search and links; the copies made for saving are not
-    assert!(!app.core.vault.seen().contains_key(a) && !app.core.vault.written().contains_key(a),
-        "closed note baseline: {}, saved copy: {}", app.core.vault.seen().contains_key(a), app.core.vault.written().contains_key(a));
+    assert!(
+        !app.core.vault.seen().contains_key(a) && !app.core.vault.written().contains_key(a),
+        "closed note baseline: {}, saved copy: {}",
+        app.core.vault.seen().contains_key(a),
+        app.core.vault.written().contains_key(a)
+    );
 }
 
 #[test]
@@ -142,7 +198,10 @@ fn switching_vaults_releases_saved_note_baselines() {
     app.set_text(a, "saved".into());
     assert!(app.switch_vault(next.0.clone()));
     assert_eq!(fs::read(vault.0.join(a)).unwrap(), b"saved");
-    assert!(app.core.vault.seen().is_empty(), "the new vault still holds the previous vault's note text");
+    assert!(
+        app.core.vault.seen().is_empty(),
+        "the new vault still holds the previous vault's note text"
+    );
 }
 
 #[test]
@@ -158,7 +217,8 @@ fn merge_preserves_attachment_and_source_note() {
 #[test]
 fn rescan_before_watcher_keeps_both_canvas_edits() {
     let rel = Path::new("Board.canvas");
-    let (vault, mut app) = Vault::open("rescan", &[("Board.canvas", br#"{"nodes":[],"edges":[]}"#)]);
+    let (vault, mut app) =
+        Vault::open("rescan", &[("Board.canvas", br#"{"nodes":[],"edges":[]}"#)]);
     app.open(rel.into(), false);
     let view = app.canvases.get_mut(rel).unwrap();
     let mut node = canvas::Node::new("text", Vec2::ZERO, Vec2::splat(50.0));
@@ -170,12 +230,20 @@ fn rescan_before_watcher_keeps_both_canvas_edits() {
     fs::write(vault.0.join(rel), outside).unwrap();
     app.rescan();
     assert_eq!(fs::read_to_string(vault.0.join(rel)).unwrap(), outside);
-    assert_eq!(app.canvases[rel].doc.nodes[0].text.as_deref(), Some("local card"));
+    assert_eq!(
+        app.canvases[rel].doc.nodes[0].text.as_deref(),
+        Some("local card")
+    );
     assert!(app.core.vault.conflicts().contains(&rel.to_path_buf()));
 }
 
 // Locate the actual painted label so a layout or font change does not move the click.
-fn frame(ctx: &egui::Context, events: Vec<egui::Event>, label: &str, draw: &mut impl FnMut(&mut egui::Ui)) -> Option<Pos2> {
+fn frame(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    label: &str,
+    draw: &mut impl FnMut(&mut egui::Ui),
+) -> Option<Pos2> {
     let input = egui::RawInput {
         focused: true,
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
@@ -196,15 +264,33 @@ fn frame(ctx: &egui::Context, events: Vec<egui::Event>, label: &str, draw: &mut 
 /// the file it would be: no row is that one, and nothing is shown or restored.
 fn chosen(app: &App, id: &str, ts: i64) -> Option<(String, Option<PathBuf>)> {
     let name = format!("{ts}.md");
-    let dirs = app.core.vault.snapshot_files().into_iter().find(|f| f.id == id).map(|f| f.dirs).unwrap_or_default();
-    let listed = snaps_in(&dirs).into_iter().find(|s| s.ts == ts).map(|s| s.path);
-    let path = listed.or_else(|| dirs.first().map(|d| d.join(&name))).unwrap_or_else(|| PathBuf::from(&name));
+    let dirs = app
+        .core
+        .vault
+        .snapshot_files()
+        .into_iter()
+        .find(|f| f.id == id)
+        .map(|f| f.dirs)
+        .unwrap_or_default();
+    let listed = snaps_in(&dirs)
+        .into_iter()
+        .find(|s| s.ts == ts)
+        .map(|s| s.path);
+    let path = listed
+        .or_else(|| dirs.first().map(|d| d.join(&name)))
+        .unwrap_or_else(|| PathBuf::from(&name));
     Some((id.to_string(), Some(path)))
 }
 
-pub(crate) fn click_label(ctx: &egui::Context, label: &str, mut draw: impl FnMut(&mut egui::Ui)) -> bool {
+pub(crate) fn click_label(
+    ctx: &egui::Context,
+    label: &str,
+    mut draw: impl FnMut(&mut egui::Ui),
+) -> bool {
     frame(ctx, vec![], label, &mut draw);
-    let Some(pos) = frame(ctx, vec![], label, &mut draw) else { return false };
+    let Some(pos) = frame(ctx, vec![], label, &mut draw) else {
+        return false;
+    };
     frame(ctx, vec![egui::Event::PointerMoved(pos)], label, &mut draw);
     for pressed in [true, false] {
         let event = egui::Event::PointerButton {
@@ -229,7 +315,9 @@ fn unreadable_snapshot_cannot_empty_note() {
     let ctx = egui::Context::default();
     let restore = |app: &mut App| {
         app.recovery_sel = chosen(app, "A.md", 123);
-        click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false)))
+        click_label(&ctx, i18n::tr("Restore"), |ui| {
+            app.recovery_ui(ui, &md::pal(false))
+        })
     };
 
     fs::write(&snapshot, "recovered").unwrap();
@@ -238,7 +326,11 @@ fn unreadable_snapshot_cannot_empty_note() {
 
     fs::write(snapshot, [0xff]).unwrap();
     restore(&mut app);
-    assert_eq!(fs::read(vault.0.join(rel)).unwrap(), b"recovered", "a snapshot read error must preserve the note");
+    assert_eq!(
+        fs::read(vault.0.join(rel)).unwrap(),
+        b"recovered",
+        "a snapshot read error must preserve the note"
+    );
 }
 
 #[test]
@@ -246,14 +338,25 @@ fn editing_property_keeps_quoted_scalar_alias() {
     let rel = Path::new("A.md");
     let source = "---\nstatus: open\naliases: \"New York\"\n---\nbody";
     let mut app = App::new();
-    app.core.vault.notes_mut().push(Note::new(rel.into(), source.into()));
+    app.core
+        .vault
+        .notes_mut()
+        .push(Note::new(rel.into(), source.into()));
     let ctx = egui::Context::default();
-    let mut draw = |ui: &mut egui::Ui| app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
+    let mut draw =
+        |ui: &mut egui::Ui| app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
     assert!(click_label(&ctx, "open", &mut draw));
     frame(&ctx, vec![egui::Event::Text("x".into())], "", &mut draw);
     let text = &app.core.vault.note(rel).unwrap().text;
-    assert_ne!(text.lines().nth(1), Some("status: open"), "the status edit must have happened");
-    assert!(text.lines().any(|line| line == r#"aliases: "New York""#), "{text}");
+    assert_ne!(
+        text.lines().nth(1),
+        Some("status: open"),
+        "the status edit must have happened"
+    );
+    assert!(
+        text.lines().any(|line| line == r#"aliases: "New York""#),
+        "{text}"
+    );
 }
 
 #[test]
@@ -269,21 +372,37 @@ fn editing_empty_quoted_key_preserves_its_yaml_name() {
         }
         ps[0].val = props::Val::Text("Ada".into(), false);
         let out = props::replace(&src, &ps);
-        let yaml = out.strip_prefix("---\n").unwrap().split_once("\n---").unwrap().0;
+        let yaml = out
+            .strip_prefix("---\n")
+            .unwrap()
+            .split_once("\n---")
+            .unwrap()
+            .0;
         let doc = yaml_rust2::YamlLoader::load_from_str(yaml).unwrap();
         assert_eq!(doc[0]["display name"].as_str(), Some("Ada"), "{out}");
     }
 }
 
 #[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+#[cfg_attr(
+    not(feature = "timing-tests"),
+    ignore = "depends on real time: cargo test --features timing-tests"
+)]
 fn rename_cost_is_independent_of_attachment_position() {
     let measure = |index: usize| {
         let mut app = App::new();
-        app.core.vault.files = (0..4096).map(|i| PathBuf::from(format!("media/{i:04}.png"))).collect();
+        app.core.vault.files = (0..4096)
+            .map(|i| PathBuf::from(format!("media/{i:04}.png")))
+            .collect();
         let text = format!("![[{index:04}.png]]\n").repeat(1024) + "[[Old]]";
-        app.core.vault.notes_mut().push(Note::new("Links.md".into(), text));
-        app.core.vault.notes_mut().push(Note::new("Old.md".into(), String::new()));
+        app.core
+            .vault
+            .notes_mut()
+            .push(Note::new("Links.md".into(), text));
+        app.core
+            .vault
+            .notes_mut()
+            .push(Note::new("Old.md".into(), String::new()));
         let remap = |p: &Path| (p == Path::new("Old.md")).then(|| PathBuf::from("New.md"));
         app.core.vault.link_index();
         (0..3)
@@ -300,7 +419,10 @@ fn rename_cost_is_independent_of_attachment_position() {
     };
     let first = measure(0);
     let last = measure(4095);
-    assert!(last <= first * 8, "same rename, first attachment {first:?}, last attachment {last:?}");
+    assert!(
+        last <= first * 8,
+        "same rename, first attachment {first:?}, last attachment {last:?}"
+    );
 }
 
 mod workflows;
@@ -341,20 +463,30 @@ mod git_sync;
 mod narrow_window;
 #[test]
 fn audit_desktop_restore_press_release() {
-    let (v,mut app)=Vault::open("audit-swap-on-click",&[("A.md",b"original")]);
-    let dir=app.core.vault.snap_dir(Path::new("A.md")).unwrap();
+    let (v, mut app) = Vault::open("audit-swap-on-click", &[("A.md", b"original")]);
+    let dir = app.core.vault.snap_dir(Path::new("A.md")).unwrap();
     fs::create_dir_all(&dir).unwrap();
-    let _cleanup=Vault(app.core.vault.recovery_dir().unwrap());
-    let path=dir.join("123.md");
-    fs::write(&path,"reviewed").unwrap();
+    let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
+    let path = dir.join("123.md");
+    fs::write(&path, "reviewed").unwrap();
     app.recovery_sel = chosen(&app, "A.md", 123);
-    let ctx=egui::Context::default();
-    let mut draw=|ui:&mut egui::Ui| app.recovery_ui(ui,&md::pal(false));
-    frame(&ctx,vec![],"Restore",&mut draw);
-    let pos=frame(&ctx,vec![],"Restore",&mut draw).unwrap();
-    let button=|pressed| egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
-    frame(&ctx,vec![egui::Event::PointerMoved(pos),button(true)],"Restore",&mut draw);
-    fs::write(&path,"new unseen").unwrap();
-    frame(&ctx,vec![button(false)],"Restore",&mut draw);
-    assert_eq!(fs::read_to_string(v.0.join("A.md")).unwrap(),"original");
+    let ctx = egui::Context::default();
+    let mut draw = |ui: &mut egui::Ui| app.recovery_ui(ui, &md::pal(false));
+    frame(&ctx, vec![], "Restore", &mut draw);
+    let pos = frame(&ctx, vec![], "Restore", &mut draw).unwrap();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(
+        &ctx,
+        vec![egui::Event::PointerMoved(pos), button(true)],
+        "Restore",
+        &mut draw,
+    );
+    fs::write(&path, "new unseen").unwrap();
+    frame(&ctx, vec![button(false)], "Restore", &mut draw);
+    assert_eq!(fs::read_to_string(v.0.join("A.md")).unwrap(), "original");
 }

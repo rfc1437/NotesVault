@@ -52,7 +52,10 @@ pub struct Asked {
 
 impl Asked {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -87,20 +90,33 @@ impl Stub {
         let url = format!("http://{}", listener.local_addr().expect("its address"));
         let (go, gone) = channel();
         let (closed_tx, closed) = channel();
-        let shared = Arc::new(Shared { replies: Mutex::new(replies.into()), asked: Mutex::new(vec![]), go: Mutex::new(gone), closed: Mutex::new(closed_tx), over: AtomicBool::new(false) });
+        let shared = Arc::new(Shared {
+            replies: Mutex::new(replies.into()),
+            asked: Mutex::new(vec![]),
+            go: Mutex::new(gone),
+            closed: Mutex::new(closed_tx),
+            over: AtomicBool::new(false),
+        });
         let served = shared.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if served.over.load(Ordering::SeqCst) {
                     return;
                 }
-                let (Ok(stream), served) = (stream, served.clone()) else { continue };
+                let (Ok(stream), served) = (stream, served.clone()) else {
+                    continue;
+                };
                 std::thread::spawn(move || {
                     let _ = serve(stream, &served);
                 });
             }
         });
-        Stub { url, shared, go, closed }
+        Stub {
+            url,
+            shared,
+            go,
+            closed,
+        }
     }
 
     /// The requests that arrived so far.
@@ -133,28 +149,56 @@ fn serve(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut first = line.split_whitespace();
-    let (Some(method), Some(path)) = (first.next().map(str::to_string), first.next().map(str::to_string)) else { return Ok(()) };
+    let (Some(method), Some(path)) = (
+        first.next().map(str::to_string),
+        first.next().map(str::to_string),
+    ) else {
+        return Ok(());
+    };
     let mut headers = vec![];
     loop {
         line.clear();
         reader.read_line(&mut line)?;
-        let Some((name, value)) = line.trim_end().split_once(':') else { break };
+        let Some((name, value)) = line.trim_end().split_once(':') else {
+            break;
+        };
         headers.push((name.trim().to_lowercase(), value.trim().to_string()));
     }
-    let length = headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    let length = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    lock(&shared.asked).push(Asked { method, path, headers, body: serde_json::from_slice(&body).unwrap_or(Value::Null) });
-    let reply = lock(&shared.replies).pop_front().unwrap_or_else(|| Reply::Json(500, json!({"error": {"message": "the test wrote no answer for this request"}})));
+    lock(&shared.asked).push(Asked {
+        method,
+        path,
+        headers,
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    });
+    let reply = lock(&shared.replies).pop_front().unwrap_or_else(|| {
+        Reply::Json(
+            500,
+            json!({"error": {"message": "the test wrote no answer for this request"}}),
+        )
+    });
     match reply {
         Reply::Hangup => return Ok(()),
         Reply::Json(status, body) => {
             let body = body.to_string();
-            write!(stream, "HTTP/1.1 {status} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+            write!(
+                stream,
+                "HTTP/1.1 {status} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
         }
         Reply::Stream(parts) => {
             // (no length: the stream ends where the connection does)
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")?;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+            )?;
             stream.flush()?;
             for part in parts {
                 match part {
@@ -189,7 +233,11 @@ fn held(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<bool> {
         match stream.read(&mut [0; 16]) {
             Ok(0) => return Ok(false),
             Ok(_) => {}
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
             Err(_) => return Ok(false),
         }
     }
@@ -200,7 +248,10 @@ pub mod openai {
     use super::*;
 
     fn chunk(delta: Value, finish: Value) -> String {
-        format!("data: {}\n\n", json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "stub", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}))
+        format!(
+            "data: {}\n\n",
+            json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "stub", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+        )
     }
 
     /// The start of an answer.
@@ -226,13 +277,18 @@ pub mod openai {
             }
             chunk(json!({"tool_calls": [call]}), Value::Null)
         };
-        piece(json!({"name": name, "arguments": ""}), Some(id)) + &piece(json!({"arguments": a}), None) + &piece(json!({"arguments": b}), None)
+        piece(json!({"name": name, "arguments": ""}), Some(id))
+            + &piece(json!({"arguments": a}), None)
+            + &piece(json!({"arguments": b}), None)
     }
 
     /// The end of an answer: why it ended (`stop`, `tool_calls`), and what it took.
     pub fn close(reason: &str, input: u64, output: u64) -> String {
         let usage = json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "stub", "choices": [], "usage": {"prompt_tokens": input, "completion_tokens": output, "total_tokens": input + output}});
-        format!("{}data: {usage}\n\ndata: [DONE]\n\n", chunk(json!({}), reason.into()))
+        format!(
+            "{}data: {usage}\n\ndata: [DONE]\n\n",
+            chunk(json!({}), reason.into())
+        )
     }
 
     /// An answer that is not streamed: `text`, whole.
@@ -266,32 +322,56 @@ pub mod anthropic {
 
     /// The start of an answer, which took `input` tokens to ask.
     pub fn open(input: u64) -> String {
-        event("message_start", json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "stub", "content": [], "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": input, "output_tokens": 1}}}))
+        event(
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "stub", "content": [], "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": input, "output_tokens": 1}}}),
+        )
     }
 
     /// Block `index` of the answer is text, sent in the pieces `texts`.
     pub fn text(index: usize, texts: &[&str]) -> String {
-        let mut out = event("content_block_start", json!({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}}));
+        let mut out = event(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}}),
+        );
         for t in texts {
-            out += &event("content_block_delta", json!({"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": t}}));
+            out += &event(
+                "content_block_delta",
+                json!({"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": t}}),
+            );
         }
-        out + &event("content_block_stop", json!({"type": "content_block_stop", "index": index}))
+        out + &event(
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": index}),
+        )
     }
 
     /// Block `index` of the answer calls the tool `name` with `args`, which come in two pieces.
     pub fn call(index: usize, id: &str, name: &str, args: &Value) -> String {
         let args = args.to_string();
         let (a, b) = args.split_at(args.len() / 2);
-        let mut out = event("content_block_start", json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}));
+        let mut out = event(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}),
+        );
         for piece in [a, b] {
-            out += &event("content_block_delta", json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": piece}}));
+            out += &event(
+                "content_block_delta",
+                json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": piece}}),
+            );
         }
-        out + &event("content_block_stop", json!({"type": "content_block_stop", "index": index}))
+        out + &event(
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": index}),
+        )
     }
 
     /// The end of an answer: why it ended (`end_turn`, `tool_use`), and what it took to give.
     pub fn close(reason: &str, output: u64) -> String {
-        event("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": null}, "usage": {"output_tokens": output}})) + &event("message_stop", json!({"type": "message_stop"}))
+        event(
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": null}, "usage": {"output_tokens": output}}),
+        ) + &event("message_stop", json!({"type": "message_stop"}))
     }
 
     /// An answer that is not streamed: `text`, whole.

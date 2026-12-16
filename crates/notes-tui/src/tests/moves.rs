@@ -16,7 +16,14 @@ fn note(rel: &str) -> Tab {
 }
 
 fn ch(c: char) -> KeyEvent {
-    key(KeyCode::Char(c), if c.is_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE })
+    key(
+        KeyCode::Char(c),
+        if c.is_uppercase() {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        },
+    )
 }
 
 fn ctrl(c: char) -> KeyEvent {
@@ -24,7 +31,19 @@ fn ctrl(c: char) -> KeyEvent {
 }
 
 fn is_move(a: &Option<Act>) -> bool {
-    matches!(a, Some(Act::Down | Act::Up | Act::Top | Act::Bottom | Act::HalfDown | Act::HalfUp | Act::PageDown | Act::PageUp))
+    matches!(
+        a,
+        Some(
+            Act::Down
+                | Act::Up
+                | Act::Top
+                | Act::Bottom
+                | Act::HalfDown
+                | Act::HalfUp
+                | Act::PageDown
+                | Act::PageUp
+        )
+    )
 }
 
 /// The places that are neither a list or view to move in nor a line typed into, and why:
@@ -52,52 +71,124 @@ const NEITHER: &[Ctx] = &[
 #[test]
 fn every_place_moves_with_the_same_keys() {
     for b in KEYS {
-        assert!(MOVING.contains(&b.ctx) || TYPING.contains(&b.ctx) || NEITHER.contains(&b.ctx), "{:?} is in no list of tests/moves.rs", b.ctx);
+        assert!(
+            MOVING.contains(&b.ctx) || TYPING.contains(&b.ctx) || NEITHER.contains(&b.ctx),
+            "{:?} is in no list of tests/moves.rs",
+            b.ctx
+        );
     }
     let down = [ch('j'), key(KeyCode::Down, KeyModifiers::NONE)];
     let up = [ch('k'), key(KeyCode::Up, KeyModifiers::NONE)];
     for &ctx in MOVING {
-        for k in down.iter().chain(&up).chain(&[ch('G'), ctrl('d'), ctrl('u'), ctrl('f'), ctrl('b'), key(KeyCode::PageDown, KeyModifiers::NONE), key(KeyCode::PageUp, KeyModifiers::NONE), key(KeyCode::Home, KeyModifiers::NONE), key(KeyCode::End, KeyModifiers::NONE)]) {
+        for k in down.iter().chain(&up).chain(&[
+            ch('G'),
+            ctrl('d'),
+            ctrl('u'),
+            ctrl('f'),
+            ctrl('b'),
+            key(KeyCode::PageDown, KeyModifiers::NONE),
+            key(KeyCode::PageUp, KeyModifiers::NONE),
+            key(KeyCode::Home, KeyModifiers::NONE),
+            key(KeyCode::End, KeyModifiers::NONE),
+        ]) {
             assert!(is_move(&lookup(ctx, k)), "{ctx:?}: {:?} moves", k.code);
         }
-        assert!(down.iter().all(|k| lookup(ctx, k) == Some(Act::Down)) && up.iter().all(|k| lookup(ctx, k) == Some(Act::Up)), "{ctx:?}");
-        assert_eq!(lookup(ctx, &ch('g')), Some(Act::Prefix(Pre::G)), "{ctx:?}: g waits for g (first), t, T");
+        assert!(
+            down.iter().all(|k| lookup(ctx, k) == Some(Act::Down))
+                && up.iter().all(|k| lookup(ctx, k) == Some(Act::Up)),
+            "{ctx:?}"
+        );
+        assert_eq!(
+            lookup(ctx, &ch('g')),
+            Some(Act::Prefix(Pre::G)),
+            "{ctx:?}: g waits for g (first), t, T"
+        );
         for c in ['h', 'l'] {
             assert!(lookup(ctx, &ch(c)).is_some(), "{ctx:?}: {c} is bound");
         }
         // the arrows are what h and l are
-        assert_eq!(lookup(ctx, &key(KeyCode::Left, KeyModifiers::NONE)), lookup(ctx, &ch('h')), "{ctx:?}");
-        assert_eq!(lookup(ctx, &key(KeyCode::Right, KeyModifiers::NONE)), lookup(ctx, &ch('l')), "{ctx:?}");
+        assert_eq!(
+            lookup(ctx, &key(KeyCode::Left, KeyModifiers::NONE)),
+            lookup(ctx, &ch('h')),
+            "{ctx:?}"
+        );
+        assert_eq!(
+            lookup(ctx, &key(KeyCode::Right, KeyModifiers::NONE)),
+            lookup(ctx, &ch('l')),
+            "{ctx:?}"
+        );
     }
-    assert_eq!((lookup(Ctx::G, &ch('g')), lookup(Ctx::G, &ch('t')), lookup(Ctx::G, &ch('T'))), (Some(Act::Top), Some(Act::NextTab), Some(Act::PrevTab)));
+    assert_eq!(
+        (
+            lookup(Ctx::G, &ch('g')),
+            lookup(Ctx::G, &ch('t')),
+            lookup(Ctx::G, &ch('T'))
+        ),
+        (Some(Act::Top), Some(Act::NextTab), Some(Act::PrevTab))
+    );
     for &ctx in TYPING {
-        for c in ['h', 'j', 'k', 'l', 'g', 'G', 'q', 'x', 'd', 'z', '/', ':', '?'] {
+        for c in [
+            'h', 'j', 'k', 'l', 'g', 'G', 'q', 'x', 'd', 'z', '/', ':', '?',
+        ] {
             assert_eq!(lookup(ctx, &ch(c)), None, "{ctx:?}: {c} is typed");
         }
     }
     // a line (not the editor): Backspace where the terminal sends ^H, the shell's keys
     for ctx in [Ctx::Query, Ctx::Find, Ctx::Picker, Ctx::Prompt] {
         for c in ['h', 'u', 'a', 'e', 'w', 'd'] {
-            assert_eq!(lookup(ctx, &ctrl(c)), None, "{ctx:?}: Ctrl-{c} edits the line");
+            assert_eq!(
+                lookup(ctx, &ctrl(c)),
+                None,
+                "{ctx:?}: Ctrl-{c} edits the line"
+            );
         }
     }
     // a line with a list under it moves it with Ctrl-j, Ctrl-n and ↓ (the search's goes into it)
     for ctx in [Ctx::Picker, Ctx::Find, Ctx::Complete, Ctx::Query] {
         let next = lookup(ctx, &ctrl('j'));
-        assert!(next.is_some() && [ctrl('n'), key(KeyCode::Down, KeyModifiers::NONE)].iter().all(|k| lookup(ctx, k) == next), "{ctx:?}");
+        assert!(
+            next.is_some()
+                && [ctrl('n'), key(KeyCode::Down, KeyModifiers::NONE)]
+                    .iter()
+                    .all(|k| lookup(ctx, k) == next),
+            "{ctx:?}"
+        );
     }
     for ctx in [Ctx::Picker, Ctx::Find, Ctx::Complete] {
         let prev = lookup(ctx, &ctrl('k'));
-        assert!(prev.is_some() && [ctrl('p'), key(KeyCode::Up, KeyModifiers::NONE)].iter().all(|k| lookup(ctx, k) == prev), "{ctx:?}");
+        assert!(
+            prev.is_some()
+                && [ctrl('p'), key(KeyCode::Up, KeyModifiers::NONE)]
+                    .iter()
+                    .all(|k| lookup(ctx, k) == prev),
+            "{ctx:?}"
+        );
     }
     for ctx in [Ctx::Picker, Ctx::Find] {
-        assert_eq!((lookup(ctx, &ctrl('f')), lookup(ctx, &ctrl('b'))), (Some(Act::PageDown), Some(Act::PageUp)), "{ctx:?}");
+        assert_eq!(
+            (lookup(ctx, &ctrl('f')), lookup(ctx, &ctrl('b'))),
+            (Some(Act::PageDown), Some(Act::PageUp)),
+            "{ctx:?}"
+        );
     }
     // a prompt has no list: Ctrl-k is the shell's there
     assert_eq!(lookup(Ctx::Prompt, &ctrl('k')), None);
     // Ctrl-w waits for its key everywhere but in a line typed into (there it takes a word away)
-    for ctx in [Ctx::Tree, Ctx::Search, Ctx::Bookmarks, Ctx::Main, Ctx::Base, Ctx::Recovery, Ctx::Right, Ctx::Editor(Vim::Normal)] {
-        assert_eq!(lookup(ctx, &ctrl('w')), Some(Act::Prefix(Pre::Window)), "{ctx:?}");
+    for ctx in [
+        Ctx::Tree,
+        Ctx::Search,
+        Ctx::Bookmarks,
+        Ctx::Main,
+        Ctx::Base,
+        Ctx::Recovery,
+        Ctx::Right,
+        Ctx::Editor(Vim::Normal),
+    ] {
+        assert_eq!(
+            lookup(ctx, &ctrl('w')),
+            Some(Act::Prefix(Pre::Window)),
+            "{ctx:?}"
+        );
     }
 }
 
@@ -114,7 +205,10 @@ fn the_tree_moves_and_walks_left_and_right() {
     assert_eq!(sel(&app), n - 1);
     typ(&mut app, "g");
     assert_eq!((app.ctx(), sel(&app)), (Ctx::G, n - 1), "g alone waits");
-    assert!(screen(&app).contains("g: g first, t next tab"), "the status bar says what may follow");
+    assert!(
+        screen(&app).contains("g: g first, t next tab"),
+        "the status bar says what may follow"
+    );
     typ(&mut app, "g");
     assert_eq!((app.ctx(), sel(&app)), (Ctx::Tree, 0));
     let h = crate::draw::list_area(app.areas().unwrap().left.unwrap(), true).height as usize;
@@ -128,13 +222,23 @@ fn the_tree_moves_and_walks_left_and_right() {
     assert_eq!(sel(&app), 0);
     // Welcome, the last row: l opens it, the note has the focus; h goes back to the row
     typ(&mut app, "Gl");
-    assert_eq!((app.core.ws.tab(), app.focus), (note("Welcome.md"), Focus::Main));
+    assert_eq!(
+        (app.core.ws.tab(), app.focus),
+        (note("Welcome.md"), Focus::Main)
+    );
     typ(&mut app, "h");
-    assert_eq!((app.focus, app.tree_sel.as_deref()), (Focus::Tree, Some(Path::new("Welcome.md"))));
+    assert_eq!(
+        (app.focus, app.tree_sel.as_deref()),
+        (Focus::Tree, Some(Path::new("Welcome.md")))
+    );
     // in a folder: h closes it, then up to the folder above; l opens it again and goes in
     typ(&mut app, "gg");
     typ(&mut app, "ljl");
-    assert_eq!(app.tree_sel.as_deref(), Some(Path::new("Projects/Deep/Inner.md")), "into Deep, onto its note");
+    assert_eq!(
+        app.tree_sel.as_deref(),
+        Some(Path::new("Projects/Deep/Inner.md")),
+        "into Deep, onto its note"
+    );
     typ(&mut app, "hh");
     assert_eq!(app.tree_sel.as_deref(), Some(Path::new("Projects/Deep")));
 }
@@ -143,14 +247,27 @@ fn the_tree_moves_and_walks_left_and_right() {
 /// entry, as `l` opens a file of the tree; a typed `j` `k` `h` `l` is text in the search line.
 #[test]
 fn the_search_results_and_the_bookmarks_move_alike() {
-    let files = [("Welcome.md", "w"), ("A.md", "needle\n"), ("B.md", "needle\n"), ("C.md", "needle\n")];
+    let files = [
+        ("Welcome.md", "w"),
+        ("A.md", "needle\n"),
+        ("B.md", "needle\n"),
+        ("C.md", "needle\n"),
+    ];
     let (_d, mut app) = app("mv-search", &files, 100, 20);
     typ(&mut app, "Shjkl<BS><BS><BS><BS>needle");
-    assert_eq!((app.search.text.as_str(), app.ctx()), ("needle", Ctx::Query), "hjkl typed, then taken back");
+    assert_eq!(
+        (app.search.text.as_str(), app.ctx()),
+        ("needle", Ctx::Query),
+        "hjkl typed, then taken back"
+    );
     typ(&mut app, "<C-h>e");
     assert_eq!(app.search.text, "needle", "Ctrl-h is Backspace");
     typ(&mut app, "<C-j>");
-    assert_eq!(app.ctx(), Ctx::Search, "Ctrl-j goes to the results, as Enter and ↓ do");
+    assert_eq!(
+        app.ctx(),
+        Ctx::Search,
+        "Ctrl-j goes to the results, as Enter and ↓ do"
+    );
     // the results: a note, then its line, for each of the three
     let n = app.search_rows().iter().filter(|r| r.go.is_some()).count();
     assert_eq!(n, 6);
@@ -161,9 +278,14 @@ fn the_search_results_and_the_bookmarks_move_alike() {
     typ(&mut app, "jj<C-u>");
     assert_eq!(app.search_sel, 0);
     let third = app.search_rows().into_iter().filter_map(|r| r.go).nth(2);
-    let Some(crate::app::Go::Open(rel)) = third else { panic!("a note: {third:?}") };
+    let Some(crate::app::Go::Open(rel)) = third else {
+        panic!("a note: {third:?}")
+    };
     typ(&mut app, "jjl");
-    assert_eq!((app.core.ws.tab(), app.focus), (Tab::Note(rel), Focus::Main));
+    assert_eq!(
+        (app.core.ws.tab(), app.focus),
+        (Tab::Note(rel), Focus::Main)
+    );
     // the bookmarks
     for f in ["A.md", "B.md", "C.md"] {
         app.run(Command::ToggleBookmark(Some(f.into())));
@@ -182,7 +304,15 @@ fn the_search_results_and_the_bookmarks_move_alike() {
 /// note goes to the sidebar, `h` and `Ctrl-w h` back.
 #[test]
 fn the_right_sidebar_views_move_alike() {
-    let files = [("Welcome.md", "# One\n\n## Two\n\n## Three\n\n#a #b #c [[A]] [[B]] [[C]]\n"), ("A.md", "[[Welcome]]"), ("B.md", "[[Welcome]]"), ("C.md", "[[Welcome]] Welcome")];
+    let files = [
+        (
+            "Welcome.md",
+            "# One\n\n## Two\n\n## Three\n\n#a #b #c [[A]] [[B]] [[C]]\n",
+        ),
+        ("A.md", "[[Welcome]]"),
+        ("B.md", "[[Welcome]]"),
+        ("C.md", "[[Welcome]] Welcome"),
+    ];
     let (_d, mut app) = app("mv-right", &files, 120, 20);
     typ(&mut app, "l");
     assert_eq!(app.focus, Focus::Main, "no right sidebar shown: l stays");
@@ -190,7 +320,12 @@ fn the_right_sidebar_views_move_alike() {
     assert_eq!(app.focus, Focus::Main);
     typ(&mut app, "l");
     assert_eq!(app.focus, Focus::Right);
-    for view in [RightView::Backlinks, RightView::Outgoing, RightView::Tags, RightView::Outline] {
+    for view in [
+        RightView::Backlinks,
+        RightView::Outgoing,
+        RightView::Tags,
+        RightView::Outline,
+    ] {
         assert_eq!(app.right_view, view);
         let n = app.right_rows().iter().filter(|r| r.go.is_some()).count();
         assert!(n >= 3, "{view:?}: {n}");
@@ -224,7 +359,10 @@ fn the_right_sidebar_views_move_alike() {
 fn a_base_moves_its_rows_and_columns() {
     let (_d, mut app) = app("mv-base", super::views::BOOKS, 40, 16);
     app.left = false;
-    app.run(Command::Open { rel: "Library.base".into(), new_tab: false });
+    app.run(Command::Open {
+        rel: "Library.base".into(),
+        new_tab: false,
+    });
     let bv = |app: &App| app.base_view().unwrap();
     typ(&mut app, "G");
     assert_eq!(bv(&app).sel, 2);
@@ -248,16 +386,27 @@ fn a_base_moves_its_rows_and_columns() {
 /// the pages and `Ctrl-e` `Ctrl-y` scroll the snapshot shown.
 #[test]
 fn the_file_recovery_moves_alike() {
-    let (_d, mut app) = app("mv-recovery", &[("Plan.md", "now\n"), ("Welcome.md", "w")], 100, 12);
+    let (_d, mut app) = app(
+        "mv-recovery",
+        &[("Plan.md", "now\n"), ("Welcome.md", "w")],
+        100,
+        12,
+    );
     let long = "line\n".repeat(60);
     for t in ["one\n", "two\n", long.as_str()] {
-        app.core.vault.snap_new(Path::new("Plan.md"), t.as_bytes()).unwrap();
+        app.core
+            .vault
+            .snap_new(Path::new("Plan.md"), t.as_bytes())
+            .unwrap();
     }
     typ(&mut app, ":file recovery<Enter>");
     assert_eq!(app.ctx(), Ctx::Recovery);
     typ(&mut app, "l");
     let rec = |app: &App| app.recovery.clone().unwrap();
-    assert!(rec(&app).snaps.as_ref().is_some_and(|s| s.len() == 3), "into the snapshots");
+    assert!(
+        rec(&app).snaps.as_ref().is_some_and(|s| s.len() == 3),
+        "into the snapshots"
+    );
     typ(&mut app, "G");
     assert_eq!(rec(&app).snap, 2);
     typ(&mut app, "ggj");
@@ -312,7 +461,10 @@ fn a_picker_moves_with_control_keys_and_takes_the_letters() {
     assert!(app.overlay.is_none() && !app.quit);
     // the find in the note: letters typed, Ctrl-j and Ctrl-k to the matches
     typ(&mut app, "/hjkl");
-    assert_eq!((app.ctx(), app.find.as_ref().map(|f| f.field.text.clone())), (Ctx::Find, Some("hjkl".to_string())));
+    assert_eq!(
+        (app.ctx(), app.find.as_ref().map(|f| f.field.text.clone())),
+        (Ctx::Find, Some("hjkl".to_string()))
+    );
     typ(&mut app, "<Esc>");
 }
 
@@ -338,15 +490,25 @@ fn window_keys_and_tab_keys_work_everywhere() {
     typ(&mut app, "<C-w>W");
     assert_eq!(app.focus, Focus::Right);
     typ(&mut app, "<C-w>q");
-    assert_eq!((app.focus, app.quit, app.ctx()), (Focus::Right, false, Ctx::Right), "any other key: nothing");
+    assert_eq!(
+        (app.focus, app.quit, app.ctx()),
+        (Focus::Right, false, Ctx::Right),
+        "any other key: nothing"
+    );
     // the tab closed (vim's Ctrl-w c), from a list
-    app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
+    app.run(Command::Open {
+        rel: "Sample.md".into(),
+        new_tab: true,
+    });
     typ(&mut app, "<C-w>h<C-w>h");
     assert_eq!(app.ctx(), Ctx::Tree);
     typ(&mut app, "<C-w>c");
     assert_eq!(app.core.ws.tabs.len(), 1);
     // the editor: gt, gT go to the tabs; gg, gj and the rest stay vim's
-    app.run(Command::Open { rel: "Other.md".into(), new_tab: true });
+    app.run(Command::Open {
+        rel: "Other.md".into(),
+        new_tab: true,
+    });
     typ(&mut app, "<C-w>l");
     assert_eq!(app.focus, Focus::Main);
     typ(&mut app, "eG");
@@ -356,13 +518,27 @@ fn window_keys_and_tab_keys_work_everywhere() {
     typ(&mut app, "gg");
     assert_eq!(row(&app), 0, "gg is the editor's");
     typ(&mut app, "gT");
-    assert_eq!((app.core.ws.active, app.core.ws.tab()), (0, note("Welcome.md")));
+    assert_eq!(
+        (app.core.ws.active, app.core.ws.tab()),
+        (0, note("Welcome.md"))
+    );
     typ(&mut app, "gt");
-    assert_eq!((app.core.ws.active, app.ctx()), (1, Ctx::Editor(Vim::Normal)));
+    assert_eq!(
+        (app.core.ws.active, app.ctx()),
+        (1, Ctx::Editor(Vim::Normal))
+    );
     typ(&mut app, "j");
     assert_eq!(row(&app), 1, "the g was forgotten: j alone");
     typ(&mut app, "dgg");
-    assert!(app.core.vault.note(Path::new("Other.md")).unwrap().text.starts_with("Intro"), "d with gg is still vim's");
+    assert!(
+        app.core
+            .vault
+            .note(Path::new("Other.md"))
+            .unwrap()
+            .text
+            .starts_with("Intro"),
+        "d with gg is still vim's"
+    );
     // the left sidebar's own: Ctrl-w goes there from the editor too, the editor staying
     typ(&mut app, "<C-w>h");
     assert_eq!((app.focus, app.left_view), (Focus::Tree, LeftView::Files));
@@ -374,7 +550,11 @@ fn window_keys_and_tab_keys_work_everywhere() {
 /// line of its cursor); without one selected it says how to get one.
 #[test]
 fn the_note_moves_alike_and_shows_the_link_selected_where_asked() {
-    let text = format!("{}[[Far]]\n{}", "line\n\n".repeat(30), "more\n\n".repeat(30));
+    let text = format!(
+        "{}[[Far]]\n{}",
+        "line\n\n".repeat(30),
+        "more\n\n".repeat(30)
+    );
     let (_d, mut app) = app("mv-note", &[("Welcome.md", text.as_str())], 80, 14);
     app.left = false;
     let (_, h) = app.main_size();
@@ -386,7 +566,11 @@ fn the_note_moves_alike_and_shows_the_link_selected_where_asked() {
     typ(&mut app, "<C-b><C-d>");
     assert_eq!(app.view().scroll, h / 2);
     typ(&mut app, "<Home>zz");
-    assert!(app.msg.as_ref().is_some_and(|m| m.text.contains("Move to a link or a task first")));
+    assert!(
+        app.msg
+            .as_ref()
+            .is_some_and(|m| m.text.contains("Move to a link or a task first"))
+    );
     typ(&mut app, "n");
     let row = app.page().unwrap().links[0].row;
     typ(&mut app, "zt");
@@ -396,5 +580,9 @@ fn the_note_moves_alike_and_shows_the_link_selected_where_asked() {
     typ(&mut app, "zb");
     assert_eq!(app.view().scroll, row + 1 - h);
     typ(&mut app, "zq");
-    assert_eq!((app.view().scroll, app.ctx()), (row + 1 - h, Ctx::Main), "any other key after z: nothing");
+    assert_eq!(
+        (app.view().scroll, app.ctx()),
+        (row + 1 - h, Ctx::Main),
+        "any other key after z: nothing"
+    );
 }

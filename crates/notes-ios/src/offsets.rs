@@ -94,15 +94,31 @@ mod tests {
     /// Every place of a text is the same place in each count, there and back.
     #[test]
     fn every_place_converts_there_and_back() {
-        for text in ["", "plain", "Grüße, 世界", "a😀b🧑‍🚀c", "e\u{301}galite\u{301}", "one\r\ntwo\r\n", "\u{1F1E9}\u{1F1EA}"] {
+        for text in [
+            "",
+            "plain",
+            "Grüße, 世界",
+            "a😀b🧑‍🚀c",
+            "e\u{301}galite\u{301}",
+            "one\r\ntwo\r\n",
+            "\u{1F1E9}\u{1F1EA}",
+        ] {
             for (ci, bi, unit) in places(text) {
                 assert_eq!(char_of(text, unit), ci, "{text:?} unit {unit}");
                 assert_eq!(unit_of(text, ci), unit, "{text:?} char {ci}");
                 assert_eq!(byte_of(text, unit), bi, "{text:?} unit {unit}");
-                assert_eq!(text[..bi].encode_utf16().count() as u32, unit, "{text:?} byte {bi}");
+                assert_eq!(
+                    text[..bi].encode_utf16().count() as u32,
+                    unit,
+                    "{text:?} byte {bi}"
+                );
             }
             let all = places(text);
-            assert_eq!(units_at(text, all.iter().map(|p| p.1)), all.iter().map(|p| p.2).collect::<Vec<_>>(), "{text:?}");
+            assert_eq!(
+                units_at(text, all.iter().map(|p| p.1)),
+                all.iter().map(|p| p.2).collect::<Vec<_>>(),
+                "{text:?}"
+            );
         }
     }
 
@@ -111,9 +127,18 @@ mod tests {
     #[test]
     fn an_astral_character_is_two_units() {
         let text = "a😀b";
-        assert_eq!((unit_of(text, 1), unit_of(text, 2), unit_of(text, 3)), (1, 3, 4));
-        assert_eq!((char_of(text, 1), char_of(text, 2), char_of(text, 3)), (1, 1, 2));
-        assert_eq!((byte_of(text, 1), byte_of(text, 2), byte_of(text, 3)), (1, 1, 5));
+        assert_eq!(
+            (unit_of(text, 1), unit_of(text, 2), unit_of(text, 3)),
+            (1, 3, 4)
+        );
+        assert_eq!(
+            (char_of(text, 1), char_of(text, 2), char_of(text, 3)),
+            (1, 1, 2)
+        );
+        assert_eq!(
+            (byte_of(text, 1), byte_of(text, 2), byte_of(text, 3)),
+            (1, 1, 5)
+        );
     }
 
     /// A combining mark is a char and a unit of its own: a cursor can stand before it.
@@ -128,7 +153,10 @@ mod tests {
     #[test]
     fn past_the_end_is_the_end() {
         let text = "ä😀";
-        assert_eq!((char_of(text, 99), byte_of(text, 99), unit_of(text, 99)), (2, 6, 3));
+        assert_eq!(
+            (char_of(text, 99), byte_of(text, 99), unit_of(text, 99)),
+            (2, 6, 3)
+        );
     }
 
     /// Lines start after each `\n`; the `\r` of a CRLF is of the line it ends.
@@ -138,6 +166,9 @@ mod tests {
         assert_eq!(line_starts("a\n😀b\n"), [0, 2, 6]);
         assert_eq!(line_starts("one\r\ntwo"), [0, 5]);
         let text = "one\r\ntwo";
-        assert_eq!((char_of(text, 3), char_of(text, 4), char_of(text, 5)), (3, 4, 5));
+        assert_eq!(
+            (char_of(text, 3), char_of(text, 4), char_of(text, 5)),
+            (3, 4, 5)
+        );
     }
 }

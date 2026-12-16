@@ -198,7 +198,10 @@ pub fn is_git(name: &str) -> bool {
 /// What a tool is told that is asked to settle a file in conflict which is the user's
 /// alone (`notes_core::git::Merge::yours`).
 pub fn yours(rel: &Path) -> Refused {
-    format!("“{}” is in conflict and is the user's to settle: it is no text your tools take (a file that is not text, or too large, or in a folder that starts with a dot). Leave it as it is, and tell the user.", rel_str(rel))
+    format!(
+        "“{}” is in conflict and is the user's to settle: it is no text your tools take (a file that is not text, or too large, or in a folder that starts with a dot). Leave it as it is, and tell the user.",
+        rel_str(rel)
+    )
 }
 
 /// How many commits `git_log` gives where none is asked, and at most.
@@ -222,10 +225,14 @@ pub enum GitCall {
 /// nothing else (`GitChange::command`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitChange {
-    Commit { message: String },
+    Commit {
+        message: String,
+    },
     /// (never a file that still has the marks of a conflict in it: that is the user's
     /// own to say, with a command of theirs)
-    Resolve { rel: PathBuf },
+    Resolve {
+        rel: PathBuf,
+    },
     AbortMerge,
     Fetch,
     Pull,
@@ -269,8 +276,13 @@ impl GitChange {
     pub fn command(&self) -> notes_core::command::Command {
         use notes_core::command::Command;
         match self {
-            GitChange::Commit { message } => Command::GitCommit { message: message.clone() },
-            GitChange::Resolve { rel } => Command::GitResolve { rel: Some(rel.clone()), anyway: false },
+            GitChange::Commit { message } => Command::GitCommit {
+                message: message.clone(),
+            },
+            GitChange::Resolve { rel } => Command::GitResolve {
+                rel: Some(rel.clone()),
+                anyway: false,
+            },
             GitChange::AbortMerge => Command::GitAbortMerge { expect: None },
             GitChange::Fetch => Command::GitFetch,
             GitChange::Pull => Command::GitPull,
@@ -284,7 +296,9 @@ impl GitChange {
         match self {
             GitChange::Commit { .. } => tr("Commit all changes of the vault").to_string(),
             // (a name is the repository's to choose: what would not be seen in it is written out)
-            GitChange::Resolve { rel } => tr("Mark “{}” as resolved").replace("{}", &notes_core::i18n::visible(&rel_str(rel))),
+            GitChange::Resolve { rel } => {
+                tr("Mark “{}” as resolved").replace("{}", &notes_core::i18n::visible(&rel_str(rel)))
+            }
             GitChange::AbortMerge => tr("Abort the merge").to_string(),
             GitChange::Fetch => tr("Fetch from the remote").to_string(),
             GitChange::Pull => tr("Pull: fetch from the remote, and merge").to_string(),
@@ -318,8 +332,14 @@ fn git_rel_arg(text: &str) -> Result<PathBuf, Refused> {
     let given = text.trim();
     // (nor one with a character no name of a file has: a line break, a NUL — git's own
     // code takes a name as text that ends at one)
-    if given.starts_with(['/', '\\']) || given.chars().nth(1) == Some(':') || Path::new(given).is_absolute() || given.chars().any(char::is_control) {
-        return Err(format!("“{text}” is no path of the vault: give the path relative to the vault, as `glob` lists it."));
+    if given.starts_with(['/', '\\'])
+        || given.chars().nth(1) == Some(':')
+        || Path::new(given).is_absolute()
+        || given.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "“{text}” is no path of the vault: give the path relative to the vault, as `glob` lists it."
+        ));
     }
     rel_arg(given)
 }
@@ -327,18 +347,43 @@ fn git_rel_arg(text: &str) -> Result<PathBuf, Refused> {
 /// What the tool `name` of git's is asked with `args`; none: it is no tool of git's.
 pub fn plan_git(name: &str, args: &Map<String, Value>) -> Option<Result<GitCall, Refused>> {
     use notes_core::git::Query;
-    let revision = || opt_text(args, "revision").map(|rev| rev.map(str::trim).filter(|rev| !rev.is_empty()).map(str::to_string));
+    let revision = || {
+        opt_text(args, "revision").map(|rev| {
+            rev.map(str::trim)
+                .filter(|rev| !rev.is_empty())
+                .map(str::to_string)
+        })
+    };
     let planned = || -> Result<GitCall, Refused> {
         Ok(match name {
             "git_status" => GitCall::Read(Query::Status { last: None }),
-            "git_diff" => GitCall::Read(Query::Diff { rel: git_rel_arg(text_arg(args, "path")?)?, rev: revision()? }),
-            "git_show" => GitCall::Read(Query::Show { rel: git_rel_arg(text_arg(args, "path")?)?, rev: revision()? }),
+            "git_diff" => GitCall::Read(Query::Diff {
+                rel: git_rel_arg(text_arg(args, "path")?)?,
+                rev: revision()?,
+            }),
+            "git_show" => GitCall::Read(Query::Show {
+                rel: git_rel_arg(text_arg(args, "path")?)?,
+                rev: revision()?,
+            }),
             "git_log" => {
-                let rel = opt_text(args, "path")?.filter(|path| !path.trim().is_empty()).map(git_rel_arg).transpose()?;
-                GitCall::Read(Query::Log { rel, skip: opt_count(args, "skip")?.unwrap_or(0).min(MAX_LOG_SKIP), count: opt_count(args, "limit")?.unwrap_or(LOG_COMMITS).clamp(1, MAX_LOG_COMMITS) })
+                let rel = opt_text(args, "path")?
+                    .filter(|path| !path.trim().is_empty())
+                    .map(git_rel_arg)
+                    .transpose()?;
+                GitCall::Read(Query::Log {
+                    rel,
+                    skip: opt_count(args, "skip")?.unwrap_or(0).min(MAX_LOG_SKIP),
+                    count: opt_count(args, "limit")?
+                        .unwrap_or(LOG_COMMITS)
+                        .clamp(1, MAX_LOG_COMMITS),
+                })
             }
-            "git_commit" => GitCall::Change(GitChange::Commit { message: text_arg(args, "message")?.trim().to_string() }),
-            "git_resolve" => GitCall::Change(GitChange::Resolve { rel: git_rel_arg(text_arg(args, "path")?)? }),
+            "git_commit" => GitCall::Change(GitChange::Commit {
+                message: text_arg(args, "message")?.trim().to_string(),
+            }),
+            "git_resolve" => GitCall::Change(GitChange::Resolve {
+                rel: git_rel_arg(text_arg(args, "path")?)?,
+            }),
             "git_abort_merge" => GitCall::Change(GitChange::AbortMerge),
             "git_fetch" => GitCall::Change(GitChange::Fetch),
             "git_pull" => GitCall::Change(GitChange::Pull),
@@ -394,12 +439,33 @@ pub type Refused = String;
 /// Do what the tool `name`, one that only reads, is asked with `args`, and give its answer:
 /// text for the model. An error is one for the model too (a file that is not there, an
 /// argument that is missing): it goes on with that.
-pub fn run(core: &Core, docs: &dyn Docs, name: &str, args: &Map<String, Value>) -> Result<String, Refused> {
+pub fn run(
+    core: &Core,
+    docs: &dyn Docs,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Result<String, Refused> {
     let text = match name {
         "glob" => glob(core, text_arg(args, "pattern")?),
-        "search" => search(core, text_arg(args, "query")?, opt_text(args, "path")?, opt_count(args, "limit")?)?,
-        "read" => read(core, docs, text_arg(args, "path")?, opt_count(args, "offset")?, opt_count(args, "limit")?)?,
-        _ => return Err(format!("There is no tool “{name}”. The tools are: {}.", TOOLS.iter().map(|t| t.name).collect::<Vec<_>>().join(", "))),
+        "search" => search(
+            core,
+            text_arg(args, "query")?,
+            opt_text(args, "path")?,
+            opt_count(args, "limit")?,
+        )?,
+        "read" => read(
+            core,
+            docs,
+            text_arg(args, "path")?,
+            opt_count(args, "offset")?,
+            opt_count(args, "limit")?,
+        )?,
+        _ => {
+            return Err(format!(
+                "There is no tool “{name}”. The tools are: {}.",
+                TOOLS.iter().map(|t| t.name).collect::<Vec<_>>().join(", ")
+            ));
+        }
     };
     Ok(bounded(text))
 }
@@ -411,7 +477,20 @@ pub fn summary(name: &str, args: &Map<String, Value>) -> String {
         "search" => "query",
         "git_commit" => "message",
         // (its first line says what it is about, as far as one line can)
-        "run_python" => return format!("{name} {}", args.get("code").and_then(Value::as_str).and_then(|c| c.lines().find(|l| !l.trim().is_empty() && l.trim() != "import vault")).unwrap_or_default().trim()).trim_end().to_string(),
+        "run_python" => {
+            return format!(
+                "{name} {}",
+                args.get("code")
+                    .and_then(Value::as_str)
+                    .and_then(|c| c
+                        .lines()
+                        .find(|l| !l.trim().is_empty() && l.trim() != "import vault"))
+                    .unwrap_or_default()
+                    .trim()
+            )
+            .trim_end()
+            .to_string();
+        }
         _ => "path",
     };
     match args.get(main).and_then(Value::as_str) {
@@ -440,16 +519,27 @@ fn opt_count(args: &Map<String, Value>, key: &str) -> Result<Option<usize>, Refu
         Some(Value::String(s)) => s.trim().parse().ok(),
         Some(_) => None,
     };
-    n.and_then(|n| usize::try_from(n).ok()).map(Some).ok_or_else(|| format!("The argument “{key}” must be a whole number, 0 or more."))
+    n.and_then(|n| usize::try_from(n).ok())
+        .map(Some)
+        .ok_or_else(|| format!("The argument “{key}” must be a whole number, 0 or more."))
 }
 
 /// The path in the vault that `text` names: with `/` or `\` between its folders, inside the
 /// vault, and in no folder whose name starts with a dot (`.obsidian`, `.trash`), as for scripts.
 fn rel_arg(text: &str) -> Result<PathBuf, Refused> {
-    let rel: PathBuf = text.trim().replace('\\', "/").split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    let hidden = rel.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
+    let rel: PathBuf = text
+        .trim()
+        .replace('\\', "/")
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    let hidden = rel
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
     if !inside(&rel) || hidden {
-        return Err(format!("“{text}” is no path of the vault: paths are relative to the vault, and folders that start with a dot are not read."));
+        return Err(format!(
+            "“{text}” is no path of the vault: paths are relative to the vault, and folders that start with a dot are not read."
+        ));
     }
     Ok(rel)
 }
@@ -466,12 +556,22 @@ pub fn bounded(mut text: String) -> String {
     }
     let at = text[..at].rfind('\n').map_or(at, |i| i + 1);
     text.truncate(at);
-    text.push_str("[Cut here: the answer was longer than a tool may give. Ask for less at once.]\n");
+    text.push_str(
+        "[Cut here: the answer was longer than a tool may give. Ask for less at once.]\n",
+    );
     text
 }
 
 fn glob(core: &Core, pattern: &str) -> String {
-    let mut found: Vec<String> = core.vault.notes().iter().map(|n| &n.rel).chain(&core.vault.files).map(|p| rel_str(p)).filter(|p| notes_script::glob_match(pattern, p)).collect();
+    let mut found: Vec<String> = core
+        .vault
+        .notes()
+        .iter()
+        .map(|n| &n.rel)
+        .chain(&core.vault.files)
+        .map(|p| rel_str(p))
+        .filter(|p| notes_script::glob_match(pattern, p))
+        .collect();
     found.sort();
     if found.is_empty() {
         return format!("Nothing matches “{pattern}”.\n");
@@ -485,28 +585,46 @@ fn glob(core: &Core, pattern: &str) -> String {
     text
 }
 
-fn search(core: &Core, query: &str, within: Option<&str>, limit: Option<usize>) -> Result<String, Refused> {
+fn search(
+    core: &Core,
+    query: &str,
+    within: Option<&str>,
+    limit: Option<usize>,
+) -> Result<String, Refused> {
     if query.trim().is_empty() {
         return Err("The query is empty.".into());
     }
     let limit = limit.unwrap_or(SEARCH_LINES).clamp(1, MAX_SEARCH_LINES);
     // (a folder, or a pattern as `glob` takes it)
-    let within = within.map(|w| w.trim().replace('\\', "/").trim_matches('/').to_lowercase()).filter(|w| !w.is_empty());
+    let within = within
+        .map(|w| w.trim().replace('\\', "/").trim_matches('/').to_lowercase())
+        .filter(|w| !w.is_empty());
     let stays = |path: &str| match &within {
         None => true,
         Some(w) if w.contains(['*', '?']) => notes_script::glob_match(w, path),
         Some(w) => {
             let path = path.to_lowercase();
-            path == *w || path.strip_prefix(w.as_str()).is_some_and(|rest| rest.starts_with('/'))
+            path == *w
+                || path
+                    .strip_prefix(w.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
         }
     };
     let found = core.vault.search_lines(&query.to_lowercase());
     let notes = core.vault.notes();
     let (mut lines, mut more) = (vec![], 0usize);
     for (i, hits) in found.iter() {
-        let Some(path) = notes.get(*i).map(|n| rel_str(&n.rel)).filter(|p| stays(p)) else { continue };
+        let Some(path) = notes.get(*i).map(|n| rel_str(&n.rel)).filter(|p| stays(p)) else {
+            continue;
+        };
         // (found by its name alone: the note itself is the hit)
-        let hits: Vec<String> = if hits.is_empty() { vec![path.clone()] } else { hits.iter().map(|(line, text)| format!("{path}:{}: {text}", line + 1)).collect() };
+        let hits: Vec<String> = if hits.is_empty() {
+            vec![path.clone()]
+        } else {
+            hits.iter()
+                .map(|(line, text)| format!("{path}:{}: {text}", line + 1))
+                .collect()
+        };
         for hit in hits {
             if lines.len() < limit {
                 lines.push(hit);
@@ -520,7 +638,9 @@ fn search(core: &Core, query: &str, within: Option<&str>, limit: Option<usize>) 
     }
     let mut text = lines.join("\n") + "\n";
     if more > 0 {
-        text.push_str(&format!("[{more} more lines: raise `limit`, or stay in a folder with `path`.]\n"));
+        text.push_str(&format!(
+            "[{more} more lines: raise `limit`, or stay in a folder with `path`.]\n"
+        ));
     }
     Ok(text)
 }
@@ -528,7 +648,13 @@ fn search(core: &Core, query: &str, within: Option<&str>, limit: Option<usize>) 
 /// How much of what `read` may give is left for what it says after the lines.
 pub(crate) const READ_NOTES: usize = 200;
 
-fn read(core: &Core, docs: &dyn Docs, path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<String, Refused> {
+fn read(
+    core: &Core,
+    docs: &dyn Docs,
+    path: &str,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<String, Refused> {
     let first = offset.unwrap_or(1).max(1);
     let count = limit.unwrap_or(READ_LINES).clamp(1, max_read_lines());
     // (a skill, which is no file, or a file of the vault)
@@ -542,10 +668,22 @@ fn read(core: &Core, docs: &dyn Docs, path: &str, offset: Option<usize>, limit: 
     let no_text = || format!("“{name}” is no text file.");
     match source {
         // (all of it is here anyway: how many lines it has is told)
-        Source::Held(text) => numbered(&name, &mut text.as_bytes(), first, count, Some(text.lines().count())),
+        Source::Held(text) => numbered(
+            &name,
+            &mut text.as_bytes(),
+            first,
+            count,
+            Some(text.lines().count()),
+        ),
         Source::Disk(at) => {
             let file = notes_core::fs::open_read(&at).map_err(|_| no_text())?;
-            numbered(&name, &mut std::io::BufReader::new(file), first, count, None)
+            numbered(
+                &name,
+                &mut std::io::BufReader::new(file),
+                first,
+                count,
+                None,
+            )
         }
     }
     .unwrap_or_else(|_| Err(no_text()))
@@ -582,7 +720,11 @@ fn skip_line(from: &mut dyn std::io::BufRead) -> std::io::Result<bool> {
 /// only that many are taken, and `from` is read no further — the rest of the line is not
 /// passed over, however long it is, so `from` stands inside the line then. Whether it was
 /// cut so; none at the end of `from`.
-fn take_line(from: &mut dyn std::io::BufRead, keep: usize, line: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
+fn take_line(
+    from: &mut dyn std::io::BufRead,
+    keep: usize,
+    line: &mut Vec<u8>,
+) -> std::io::Result<Option<bool>> {
     line.clear();
     let mut any = false;
     loop {
@@ -594,7 +736,11 @@ fn take_line(from: &mut dyn std::io::BufRead, keep: usize, line: &mut Vec<u8>) -
         let room = keep - line.len();
         if room == 0 {
             // (full: the line is whole where it ends right here, else it is cut)
-            let end = if buf.starts_with(b"\r\n") { 2 } else { usize::from(buf[0] == b'\n') };
+            let end = if buf.starts_with(b"\r\n") {
+                2
+            } else {
+                usize::from(buf[0] == b'\n')
+            };
             from.consume(end);
             return Ok(Some(end == 0));
         }
@@ -617,7 +763,13 @@ fn take_line(from: &mut dyn std::io::BufRead, keep: usize, line: &mut Vec<u8>) -
 /// it begins the next part; one longer than a tool may give at all is given cut, and said
 /// to be (what comes after it is not known then, unless `total` says). `total`: how many lines there are, where that is known without
 /// reading on. An error of the system's where `from` cannot be read, or is no text.
-pub(crate) fn numbered(name: &str, from: &mut dyn std::io::BufRead, first: usize, count: usize, total: Option<usize>) -> std::io::Result<Result<String, Refused>> {
+pub(crate) fn numbered(
+    name: &str,
+    from: &mut dyn std::io::BufRead,
+    first: usize,
+    count: usize,
+    total: Option<usize>,
+) -> std::io::Result<Result<String, Refused>> {
     let room = max_bytes().saturating_sub(READ_NOTES);
     let (mut out, mut line, mut at) = (String::new(), vec![], 0usize);
     // (the lines before: passed over, none of them held)
@@ -625,7 +777,13 @@ pub(crate) fn numbered(name: &str, from: &mut dyn std::io::BufRead, first: usize
         at += 1;
     }
     if from.fill_buf()?.is_empty() {
-        return Ok(if at == 0 { Ok(format!("“{name}” is empty.\n")) } else { Err(format!("“{name}” has {at} lines: there is no line {first}.")) });
+        return Ok(if at == 0 {
+            Ok(format!("“{name}” is empty.\n"))
+        } else {
+            Err(format!(
+                "“{name}” has {at} lines: there is no line {first}."
+            ))
+        });
     }
     let (mut more, mut within) = (false, false);
     for given in 0..count {
@@ -642,7 +800,9 @@ pub(crate) fn numbered(name: &str, from: &mut dyn std::io::BufRead, first: usize
         let text = match std::str::from_utf8(&line) {
             Ok(text) => text,
             // (cut inside a character: up to it)
-            Err(e) if cut && e.error_len().is_none() => std::str::from_utf8(&line[..e.valid_up_to()]).unwrap_or_default(),
+            Err(e) if cut && e.error_len().is_none() => {
+                std::str::from_utf8(&line[..e.valid_up_to()]).unwrap_or_default()
+            }
             Err(_) => return Err(std::io::ErrorKind::InvalidData.into()),
         };
         more = cut && given > 0;
@@ -650,19 +810,37 @@ pub(crate) fn numbered(name: &str, from: &mut dyn std::io::BufRead, first: usize
             break; // (the first line of the next part)
         }
         at += 1;
-        out.push_str(&format!("{at:>5}\t{}\n", text.strip_suffix('\r').unwrap_or(text)));
+        out.push_str(&format!(
+            "{at:>5}\t{}\n",
+            text.strip_suffix('\r').unwrap_or(text)
+        ));
         if cut {
             // (`from` stands inside the line: whether lines follow is not looked for)
             within = true;
-            let after = if total.is_some() { String::new() } else { format!(" Whether lines follow it was not looked for: read on with offset {}.", at + 1) };
-            out.push_str(&format!("[Line {at} is longer than a tool may give: this is its start.{after}]\n"));
+            let after = if total.is_some() {
+                String::new()
+            } else {
+                format!(
+                    " Whether lines follow it was not looked for: read on with offset {}.",
+                    at + 1
+                )
+            };
+            out.push_str(&format!(
+                "[Line {at} is longer than a tool may give: this is its start.{after}]\n"
+            ));
             break;
         }
     }
     match total {
-        Some(total) if at < total => out.push_str(&format!("[Lines {first} to {at} of {total}: read on with offset {}.]\n", at + 1)),
+        Some(total) if at < total => out.push_str(&format!(
+            "[Lines {first} to {at} of {total}: read on with offset {}.]\n",
+            at + 1
+        )),
         None if within => {}
-        None if more || !from.fill_buf()?.is_empty() => out.push_str(&format!("[Lines {first} to {at}, and there are more: read on with offset {}.]\n", at + 1)),
+        None if more || !from.fill_buf()?.is_empty() => out.push_str(&format!(
+            "[Lines {first} to {at}, and there are more: read on with offset {}.]\n",
+            at + 1
+        )),
         _ => {}
     }
     Ok(Ok(out))
@@ -675,11 +853,24 @@ fn file_source(core: &Core, docs: &dyn Docs, rel: &Path) -> Result<Source, Refus
         return Ok(Source::Held(n.text.clone()));
     }
     if !core.vault.files.iter().any(|f| f == rel) {
-        return Err(format!("There is no “{}” in the vault. Use glob to find it.", rel_str(rel)));
+        return Err(format!(
+            "There is no “{}” in the vault. Use glob to find it.",
+            rel_str(rel)
+        ));
     }
     // (a file that is no text and can be read as one: Markdown made from it)
     if notes_core::content::is_converted(rel) {
-        return core.vault.folder().and_then(|v| notes_core::content::read_markdown(&v.join(rel))).map(Source::Held).ok_or_else(|| format!("“{}” could not be read: it is damaged, protected or too large.", rel_str(rel)));
+        return core
+            .vault
+            .folder()
+            .and_then(|v| notes_core::content::read_markdown(&v.join(rel)))
+            .map(Source::Held)
+            .ok_or_else(|| {
+                format!(
+                    "“{}” could not be read: it is damaged, protected or too large.",
+                    rel_str(rel)
+                )
+            });
     }
     match (docs.text(rel), core.vault.folder()) {
         (Some(text), _) => Ok(Source::Held(text)),
@@ -693,7 +884,8 @@ fn file_source(core: &Core, docs: &dyn Docs, rel: &Path) -> Result<Source, Refus
 fn file_text(core: &Core, docs: &dyn Docs, rel: &Path) -> Result<String, Refused> {
     match file_source(core, docs, rel)? {
         Source::Held(text) => Ok(text),
-        Source::Disk(at) => notes_core::fs::read_text(&at).map_err(|_| format!("“{}” is no text file.", rel_str(rel))),
+        Source::Disk(at) => notes_core::fs::read_text(&at)
+            .map_err(|_| format!("“{}” is no text file.", rel_str(rel))),
     }
 }
 
@@ -722,7 +914,11 @@ impl Edit {
 
     /// The kind of change it is: an edit of a script is asked for on its own.
     pub fn kind(&self) -> crate::Change {
-        if notes_core::script::is_script(&self.rel) { crate::Change::EditScript } else { crate::Change::Edit }
+        if notes_core::script::is_script(&self.rel) {
+            crate::Change::EditScript
+        } else {
+            crate::Change::Edit
+        }
     }
 
     /// One line that says what it does, for the user who is asked.
@@ -730,12 +926,21 @@ impl Edit {
         // (a name is the vault's — or the model's — to choose: what would not be seen in
         // it is written out)
         let path = notes_core::i18n::visible(&rel_str(&self.rel));
-        notes_core::i18n::tr(if self.creates() { "Create “{}”" } else { "Edit “{}”" }).replace("{}", &path)
+        notes_core::i18n::tr(if self.creates() {
+            "Create “{}”"
+        } else {
+            "Edit “{}”"
+        })
+        .replace("{}", &path)
     }
 
     /// The change, as the user is shown it: the lines that go, and the lines that come.
     pub fn change(&self) -> String {
-        let marked = |mark: char, text: &str| text.lines().map(|l| format!("{mark} {l}\n")).collect::<String>();
+        let marked = |mark: char, text: &str| {
+            text.lines()
+                .map(|l| format!("{mark} {l}\n"))
+                .collect::<String>()
+        };
         let mut shown = marked('-', &self.old) + &marked('+', &self.new);
         if self.places > 1 {
             shown.push_str(&format!("({} places)\n", self.places));
@@ -761,11 +966,16 @@ pub fn plan_edit(core: &Core, docs: &dyn Docs, args: &Map<String, Value>) -> Res
     let rel = rel_arg(path)?;
     // (what `read` gives of such a file is made from it, and is not what it holds)
     if notes_core::content::is_converted(&rel) {
-        return Err(format!("“{path}” is no text file: `read` gives it as Markdown, and it cannot be edited or made here. Write what you change to a note or a csv file instead."));
+        return Err(format!(
+            "“{path}” is no text file: `read` gives it as Markdown, and it cannot be edited or made here. Write what you change to a note or a csv file instead."
+        ));
     }
     // (line ends are the file's own business: a text is compared and held with `\n`)
     let unix = |t: &str| t.replace("\r\n", "\n");
-    let (old, new) = (unix(opt_text(args, "old")?.unwrap_or_default()), unix(text_arg(args, "new")?));
+    let (old, new) = (
+        unix(opt_text(args, "old")?.unwrap_or_default()),
+        unix(text_arg(args, "new")?),
+    );
     let all = match args.get("all") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -777,12 +987,23 @@ pub fn plan_edit(core: &Core, docs: &dyn Docs, args: &Map<String, Value>) -> Res
             return Err(format!("“{path}” is a folder."));
         }
         if !old.is_empty() {
-            return Err(format!("There is no “{path}” in the vault. Use glob to find it; to make it, give an empty `old`."));
+            return Err(format!(
+                "There is no “{path}” in the vault. Use glob to find it; to make it, give an empty `old`."
+            ));
         }
-        return Ok(Edit { rel, text: new.clone(), source: None, places: 0, old, new });
+        return Ok(Edit {
+            rel,
+            text: new.clone(),
+            source: None,
+            places: 0,
+            old,
+            new,
+        });
     }
     if old.is_empty() {
-        return Err(format!("“{path}” is there already, and `old` is empty: give the text to replace."));
+        return Err(format!(
+            "“{path}” is there already, and `old` is empty: give the text to replace."
+        ));
     }
     if old == new {
         return Err("`old` and `new` are the same: nothing would change.".into());
@@ -791,9 +1012,20 @@ pub fn plan_edit(core: &Core, docs: &dyn Docs, args: &Map<String, Value>) -> Res
     let text = unix(&source);
     let places = text.matches(old.as_str()).count();
     match places {
-        0 => Err(format!("`old` is not in “{path}” as given. It must match exactly, blanks and line breaks included, and without the line numbers `read` shows. Read the file again.")),
-        n if n > 1 && !all => Err(format!("`old` is in “{path}” {n} times. Give more of the text around the place you mean, or set `all` to replace every one.")),
-        _ => Ok(Edit { text: text.replace(old.as_str(), &new), rel, source: Some(source), places, old, new }),
+        0 => Err(format!(
+            "`old` is not in “{path}” as given. It must match exactly, blanks and line breaks included, and without the line numbers `read` shows. Read the file again."
+        )),
+        n if n > 1 && !all => Err(format!(
+            "`old` is in “{path}” {n} times. Give more of the text around the place you mean, or set `all` to replace every one."
+        )),
+        _ => Ok(Edit {
+            text: text.replace(old.as_str(), &new),
+            rel,
+            source: Some(source),
+            places,
+            old,
+            new,
+        }),
     }
 }
 
@@ -803,9 +1035,22 @@ mod tests {
 
     #[test]
     fn paths_stay_inside_the_vault() {
-        assert_eq!(rel_arg(" Projects\\Plan.md ").unwrap(), PathBuf::from("Projects").join("Plan.md"));
-        assert_eq!(rel_arg("./a//b.md").unwrap(), PathBuf::from("a").join("b.md"));
-        for bad in ["", "../x.md", "a/../../x.md", ".obsidian/app.json", "a/.trash/x.md", "/"] {
+        assert_eq!(
+            rel_arg(" Projects\\Plan.md ").unwrap(),
+            PathBuf::from("Projects").join("Plan.md")
+        );
+        assert_eq!(
+            rel_arg("./a//b.md").unwrap(),
+            PathBuf::from("a").join("b.md")
+        );
+        for bad in [
+            "",
+            "../x.md",
+            "a/../../x.md",
+            ".obsidian/app.json",
+            "a/.trash/x.md",
+            "/",
+        ] {
             assert!(rel_arg(bad).is_err(), "{bad}");
         }
     }
@@ -816,12 +1061,34 @@ mod tests {
         let args = args.as_object().unwrap();
         assert_eq!(text_arg(args, "query").unwrap(), "apple");
         assert_eq!(opt_text(args, "path").unwrap(), None);
-        assert!(text_arg(args, "path").is_err() && opt_text(args, "limit").is_ok() && opt_text(args, "offset").is_err());
-        assert_eq!((opt_count(args, "limit").unwrap(), opt_count(args, "offset").unwrap(), opt_count(args, "none").unwrap()), (Some(20), Some(3), None));
+        assert!(
+            text_arg(args, "path").is_err()
+                && opt_text(args, "limit").is_ok()
+                && opt_text(args, "offset").is_err()
+        );
+        assert_eq!(
+            (
+                opt_count(args, "limit").unwrap(),
+                opt_count(args, "offset").unwrap(),
+                opt_count(args, "none").unwrap()
+            ),
+            (Some(20), Some(3), None)
+        );
         assert!(opt_count(args, "bad").is_err() && opt_count(args, "worse").is_err());
-        assert_eq!(summary("read", json!({"path": "a.md"}).as_object().unwrap()), "read a.md");
+        assert_eq!(
+            summary("read", json!({"path": "a.md"}).as_object().unwrap()),
+            "read a.md"
+        );
         assert_eq!(summary("glob", &Map::new()), "glob");
-        assert_eq!(summary("run_python", json!({"code": "import vault\n\nprint(vault.tags())\n"}).as_object().unwrap()), "run_python print(vault.tags())");
+        assert_eq!(
+            summary(
+                "run_python",
+                json!({"code": "import vault\n\nprint(vault.tags())\n"})
+                    .as_object()
+                    .unwrap()
+            ),
+            "run_python print(vault.tags())"
+        );
         assert_eq!(summary("run_python", &Map::new()), "run_python");
     }
 
@@ -831,8 +1098,25 @@ mod tests {
     #[test]
     fn a_tool_of_git_takes_a_file_of_the_vault_alone() {
         use notes_core::git::Query;
-        let plan = |name: &str, args: Value| plan_git(name, args.as_object().unwrap()).expect("a tool of git's");
-        for path in ["../x.md", "a/../../x.md", "/etc/passwd", "\\\\server\\share\\x.md", "C:\\Users\\x.md", "c:/x.md", ".git/config", "a/.git/config", ".gitignore", ".obsidian/app.json", "a\u{0}b.md", "a\nb.md", "a\u{7}.md", ""] {
+        let plan = |name: &str, args: Value| {
+            plan_git(name, args.as_object().unwrap()).expect("a tool of git's")
+        };
+        for path in [
+            "../x.md",
+            "a/../../x.md",
+            "/etc/passwd",
+            "\\\\server\\share\\x.md",
+            "C:\\Users\\x.md",
+            "c:/x.md",
+            ".git/config",
+            "a/.git/config",
+            ".gitignore",
+            ".obsidian/app.json",
+            "a\u{0}b.md",
+            "a\nb.md",
+            "a\u{7}.md",
+            "",
+        ] {
             for name in ["git_diff", "git_show", "git_resolve", "git_log"] {
                 // (`git_log` takes no path at all as the history of the vault)
                 if !(name == "git_log" && path.is_empty()) {
@@ -840,25 +1124,95 @@ mod tests {
                 }
             }
         }
-        assert_eq!(plan("git_diff", json!({"path": " Projects\\Plan.md ", "revision": " abc123 "})), Ok(GitCall::Read(Query::Diff { rel: PathBuf::from("Projects").join("Plan.md"), rev: Some("abc123".into()) })));
-        assert_eq!(plan("git_show", json!({"path": "a.md", "revision": ""})), Ok(GitCall::Read(Query::Show { rel: "a.md".into(), rev: None })));
-        assert_eq!(plan("git_log", json!({})), Ok(GitCall::Read(Query::Log { rel: None, skip: 0, count: LOG_COMMITS })));
-        assert_eq!(plan("git_log", json!({"path": "a.md", "skip": 5, "limit": 100_000})), Ok(GitCall::Read(Query::Log { rel: Some("a.md".into()), skip: 5, count: MAX_LOG_COMMITS })));
-        assert_eq!(plan("git_log", json!({"skip": u64::MAX, "limit": u64::MAX})), Ok(GitCall::Read(Query::Log { rel: None, skip: MAX_LOG_SKIP, count: MAX_LOG_COMMITS })));
-        assert_eq!(plan("git_status", json!({})), Ok(GitCall::Read(Query::Status { last: None })));
+        assert_eq!(
+            plan(
+                "git_diff",
+                json!({"path": " Projects\\Plan.md ", "revision": " abc123 "})
+            ),
+            Ok(GitCall::Read(Query::Diff {
+                rel: PathBuf::from("Projects").join("Plan.md"),
+                rev: Some("abc123".into())
+            }))
+        );
+        assert_eq!(
+            plan("git_show", json!({"path": "a.md", "revision": ""})),
+            Ok(GitCall::Read(Query::Show {
+                rel: "a.md".into(),
+                rev: None
+            }))
+        );
+        assert_eq!(
+            plan("git_log", json!({})),
+            Ok(GitCall::Read(Query::Log {
+                rel: None,
+                skip: 0,
+                count: LOG_COMMITS
+            }))
+        );
+        assert_eq!(
+            plan(
+                "git_log",
+                json!({"path": "a.md", "skip": 5, "limit": 100_000})
+            ),
+            Ok(GitCall::Read(Query::Log {
+                rel: Some("a.md".into()),
+                skip: 5,
+                count: MAX_LOG_COMMITS
+            }))
+        );
+        assert_eq!(
+            plan("git_log", json!({"skip": u64::MAX, "limit": u64::MAX})),
+            Ok(GitCall::Read(Query::Log {
+                rel: None,
+                skip: MAX_LOG_SKIP,
+                count: MAX_LOG_COMMITS
+            }))
+        );
+        assert_eq!(
+            plan("git_status", json!({})),
+            Ok(GitCall::Read(Query::Status { last: None }))
+        );
         // (a file with the marks of a conflict in it is not the model's to mark: what it
         // says of that is not listened to)
-        assert_eq!(plan("git_resolve", json!({"path": "a.md", "keep_markers": true})), Ok(GitCall::Change(GitChange::Resolve { rel: "a.md".into() })));
-        assert!(!(TOOLS.iter().find(|tool| tool.name == "git_resolve").unwrap().parameters)().to_string().contains("keep_markers"));
+        assert_eq!(
+            plan("git_resolve", json!({"path": "a.md", "keep_markers": true})),
+            Ok(GitCall::Change(GitChange::Resolve { rel: "a.md".into() }))
+        );
+        assert!(
+            !(TOOLS
+                .iter()
+                .find(|tool| tool.name == "git_resolve")
+                .unwrap()
+                .parameters)()
+            .to_string()
+            .contains("keep_markers")
+        );
         assert!(plan("git_commit", json!({})).is_err() && plan("git_config", json!({})).is_err());
         assert!(plan_git("read", &Map::new()).is_none());
         // every tool of git's that is offered is one that is planned, and none signs in
         // or sets git up
         for tool in TOOLS.iter().filter(|tool| is_git(tool.name)) {
-            assert!(!plan(tool.name, json!({"path": "a.md", "message": "m"})).is_err_and(|why| why.contains("There is no tool")), "{}", tool.name);
-            assert!(!["sign", "config", "remote_set", "credential", "init"].iter().any(|part| tool.name.contains(part)), "{}", tool.name);
+            assert!(
+                !plan(tool.name, json!({"path": "a.md", "message": "m"}))
+                    .is_err_and(|why| why.contains("There is no tool")),
+                "{}",
+                tool.name
+            );
+            assert!(
+                !["sign", "config", "remote_set", "credential", "init"]
+                    .iter()
+                    .any(|part| tool.name.contains(part)),
+                "{}",
+                tool.name
+            );
         }
-        assert_eq!(summary("git_commit", json!({"message": "Add pears"}).as_object().unwrap()), "git_commit Add pears");
+        assert_eq!(
+            summary(
+                "git_commit",
+                json!({"message": "Add pears"}).as_object().unwrap()
+            ),
+            "git_commit Add pears"
+        );
     }
 
     /// What a tool of git's did is asked for under the kind it is of, and done by the
@@ -869,20 +1223,84 @@ mod tests {
         use crate::Change;
         use notes_core::command::Command;
         use notes_core::git::{Doing, Outcome, Problem};
-        let all = [GitChange::Commit { message: "m".into() }, GitChange::Resolve { rel: "a.md".into() }, GitChange::AbortMerge, GitChange::Fetch, GitChange::Pull, GitChange::Push];
-        assert_eq!(all.iter().map(GitChange::kinds).collect::<Vec<_>>(), [vec![Change::Git], vec![Change::Git], vec![], vec![Change::GitRemote], vec![Change::GitRemote], vec![Change::GitRemote]]);
-        assert!(Change::Git.lasting() && !Change::GitRemote.lasting() && Change::ALL.contains(&Change::Git) && Change::ALL.contains(&Change::GitRemote));
-        assert!(matches!(all[0].command(), Command::GitCommit { message } if message == "m") && matches!(all[2].command(), Command::GitAbortMerge { expect: None }) && matches!(all[5].command(), Command::GitPush));
-        assert!(all.iter().all(|change| !change.what().is_empty() && !change.detail().is_empty()) && all[2].detail().contains("is lost"));
+        let all = [
+            GitChange::Commit {
+                message: "m".into(),
+            },
+            GitChange::Resolve { rel: "a.md".into() },
+            GitChange::AbortMerge,
+            GitChange::Fetch,
+            GitChange::Pull,
+            GitChange::Push,
+        ];
+        assert_eq!(
+            all.iter().map(GitChange::kinds).collect::<Vec<_>>(),
+            [
+                vec![Change::Git],
+                vec![Change::Git],
+                vec![],
+                vec![Change::GitRemote],
+                vec![Change::GitRemote],
+                vec![Change::GitRemote]
+            ]
+        );
+        assert!(
+            Change::Git.lasting()
+                && !Change::GitRemote.lasting()
+                && Change::ALL.contains(&Change::Git)
+                && Change::ALL.contains(&Change::GitRemote)
+        );
+        assert!(
+            matches!(all[0].command(), Command::GitCommit { message } if message == "m")
+                && matches!(all[2].command(), Command::GitAbortMerge { expect: None })
+                && matches!(all[5].command(), Command::GitPush)
+        );
+        assert!(
+            all.iter()
+                .all(|change| !change.what().is_empty() && !change.detail().is_empty())
+                && all[2].detail().contains("is lost")
+        );
 
         let done = |outcome: Outcome| git_outcome(&outcome);
-        assert_eq!(done(Outcome::Committed { id: "0123".into(), short: "0123".into(), note: None }), Ok("Committed: 0123.\n".into()));
+        assert_eq!(
+            done(Outcome::Committed {
+                id: "0123".into(),
+                short: "0123".into(),
+                note: None
+            }),
+            Ok("Committed: 0123.\n".into())
+        );
         assert_eq!(done(Outcome::Fetched), Ok("Fetched.\n".into()));
-        assert!(done(Outcome::Conflicts { files: 2 }).is_ok_and(|said| said.contains("2 files are in conflict") && said.contains("git_resolve")));
+        assert!(done(Outcome::Conflicts { files: 2 }).is_ok_and(|said| {
+            said.contains("2 files are in conflict") && said.contains("git_resolve")
+        }));
         assert!(done(Outcome::PushRejected).is_err_and(|why| why.contains("Pull them first")));
-        assert!(done(Outcome::Cancelled).is_err() && done(Outcome::NeedsIdentity { name: String::new(), email: String::new() }).is_err_and(|why| why.contains("Do not try again")));
-        assert!(done(Outcome::Failed(Doing::Push, Problem::NeedsAuth { host: "example.invalid".into(), rejected: false })).is_err_and(|why| why.contains("“example.invalid” asks to sign in") && why.contains("You cannot sign in")));
-        assert_eq!(done(Outcome::Failed(Doing::Push, Problem::Other("no route".into()))), Err("Nothing was pushed. no route\n".into()));
+        assert!(
+            done(Outcome::Cancelled).is_err()
+                && done(Outcome::NeedsIdentity {
+                    name: String::new(),
+                    email: String::new()
+                })
+                .is_err_and(|why| why.contains("Do not try again"))
+        );
+        assert!(
+            done(Outcome::Failed(
+                Doing::Push,
+                Problem::NeedsAuth {
+                    host: "example.invalid".into(),
+                    rejected: false
+                }
+            ))
+            .is_err_and(|why| why.contains("“example.invalid” asks to sign in")
+                && why.contains("You cannot sign in"))
+        );
+        assert_eq!(
+            done(Outcome::Failed(
+                Doing::Push,
+                Problem::Other("no route".into())
+            )),
+            Err("Nothing was pushed. no route\n".into())
+        );
     }
 
     #[test]
@@ -894,9 +1312,15 @@ mod tests {
         assert!(cut.len() <= max_bytes() + 100 && cut.ends_with("Ask for less at once.]\n"));
         // the settings say how much: less, or all of it
         use notes_core::content::{Limits, set_limits};
-        set_limits(Limits { agent_kb: 1, ..Limits::DEFAULT });
+        set_limits(Limits {
+            agent_kb: 1,
+            ..Limits::DEFAULT
+        });
         assert!(bounded(long.clone()).len() <= 1024 + 100);
-        set_limits(Limits { agent_kb: 0, ..Limits::DEFAULT });
+        set_limits(Limits {
+            agent_kb: 0,
+            ..Limits::DEFAULT
+        });
         assert_eq!(bounded(long.clone()), long);
         set_limits(Limits::DEFAULT);
         assert!(cut.lines().rev().skip(1).all(|l| l == "ä line of text"));

@@ -9,9 +9,19 @@ use std::path::{Path, PathBuf};
 /// `follow` is off), lets an open or a read wait for another program: for ever, if none
 /// comes. It is asked before the open, and once more of the open file: the name may be
 /// another thing's by then.
-pub(crate) fn open_regular(path: &Path, open: &mut fs::OpenOptions, follow: bool) -> std::io::Result<fs::File> {
+pub(crate) fn open_regular(
+    path: &Path,
+    open: &mut fs::OpenOptions,
+    follow: bool,
+) -> std::io::Result<fs::File> {
     let no_file = || std::io::Error::other(i18n::tr("it is not a regular file"));
-    if !(if follow { fs::metadata(path) } else { fs::symlink_metadata(path) })?.is_file() {
+    if !(if follow {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    })?
+    .is_file()
+    {
         return Err(no_file());
     }
     // (O_NONBLOCK, O_NOFOLLOW) of <fcntl.h>: for what took the name after the look above
@@ -20,15 +30,24 @@ pub(crate) fn open_regular(path: &Path, open: &mut fs::OpenOptions, follow: bool
     {
         let flags = if cfg!(any(target_os = "macos", target_os = "ios")) {
             Some((0x4, 0x100))
-        } else if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86"))) {
+        } else if cfg!(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "x86")
+        )) {
             Some((0x800, 0x20000))
-        } else if cfg!(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm"))) {
+        } else if cfg!(all(
+            target_os = "linux",
+            any(target_arch = "aarch64", target_arch = "arm")
+        )) {
             Some((0x800, 0x8000))
         } else {
             None
         };
         if let Some((no_wait, no_follow)) = flags {
-            std::os::unix::fs::OpenOptionsExt::custom_flags(open, no_wait | if follow { 0 } else { no_follow });
+            std::os::unix::fs::OpenOptionsExt::custom_flags(
+                open,
+                no_wait | if follow { 0 } else { no_follow },
+            );
         }
     }
     let file = open.open(path)?;
@@ -59,7 +78,9 @@ pub fn read_start(path: &Path, max: usize) -> std::io::Result<(Vec<u8>, bool)> {
     use std::io::Read as _;
     let mut bytes = vec![];
     // (one byte more than is kept tells whether there is more)
-    open_regular(path, fs::OpenOptions::new().read(true), true)?.take((max as u64).saturating_add(1)).read_to_end(&mut bytes)?;
+    open_regular(path, fs::OpenOptions::new().read(true), true)?
+        .take((max as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
     let more = bytes.len() > max;
     bytes.truncate(max);
     Ok((bytes, more))
@@ -87,7 +108,9 @@ pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
 pub fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::io::ErrorKind::{AlreadyExists, CrossesDevices};
     #[cfg(any(test, feature = "test-hooks"))]
-    let rename = crate::test_hooks::MOVE_BACKEND.take().map_or_else(|| rename_new(from, to), |error| Err(error.into()));
+    let rename = crate::test_hooks::MOVE_BACKEND
+        .take()
+        .map_or_else(|| rename_new(from, to), |error| Err(error.into()));
     #[cfg(not(any(test, feature = "test-hooks")))]
     let rename = rename_new(from, to);
     match rename {
@@ -161,7 +184,9 @@ pub fn write_over(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn replacing(to: &Path, bytes: &[u8], meta: bool) -> std::io::Result<()> {
     let mut to = to.to_path_buf();
     for hops in 0.. {
-        let Ok(target) = fs::read_link(&to) else { break };
+        let Ok(target) = fs::read_link(&to) else {
+            break;
+        };
         if hops == 40 {
             return Err(std::io::Error::other("too many levels of symbolic links"));
         }
@@ -185,7 +210,12 @@ fn replacing(to: &Path, bytes: &[u8], meta: bool) -> std::io::Result<()> {
 
 /// The bytes go into a file of our own next to `to`, which gets `permissions` while it is
 /// still empty; `place` gives it the name once all of the bytes are written.
-fn write_whole(to: &Path, bytes: &[u8], permissions: Option<fs::Permissions>, place: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+fn write_whole(
+    to: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+    place: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write as _;
     let (tmp, mut file) = temp_beside(to, permissions.is_some())?;
     if let Some(Err(e)) = permissions.map(|p| file.set_permissions(p)) {
@@ -273,9 +303,14 @@ fn keep_permissions(from: &fs::File, to: &fs::File) -> std::io::Result<()> {
 /// from before the first byte is in it, and gets them once more when all bytes are there (the source may have been closed to others
 /// meanwhile). Where it cannot have them nothing is copied, or the copy is given up: what
 /// only its owner may read never stands anywhere for others to read.
-pub fn copy_to_free(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<PathBuf> {
+pub fn copy_to_free(
+    source: &fs::File,
+    names: impl Iterator<Item = PathBuf>,
+) -> std::io::Result<PathBuf> {
     let mut names = names.filter(|to| fs::symlink_metadata(to).is_err());
-    let Some(first) = names.next() else { return Err(std::io::ErrorKind::AlreadyExists.into()) };
+    let Some(first) = names.next() else {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    };
     let (tmp, mut file) = temp_beside(&first, true)?;
     if let Err(e) = keep_permissions(source, &file) {
         drop(file);
@@ -323,7 +358,9 @@ fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     drop(source);
     let moved = match fs::metadata(from) {
         Ok(now) if stamp(&now) == before => fs::remove_file(from),
-        Ok(_) => Err(std::io::Error::other(i18n::tr("it was changed while it was being moved"))),
+        Ok(_) => Err(std::io::Error::other(i18n::tr(
+            "it was changed while it was being moved",
+        ))),
         Err(e) => Err(e),
     };
     if moved.is_err() {
@@ -340,8 +377,13 @@ pub fn trash_name(name: &str, i: usize) -> String {
         return name.to_string();
     }
     let front = format!("{i} ");
-    let (stem, ext) = name.rfind('.').filter(|at| *at > 0).map_or((name, ""), |at| name.split_at(at));
-    let mut end = stem.len().min(255usize.saturating_sub(front.len() + ext.len()));
+    let (stem, ext) = name
+        .rfind('.')
+        .filter(|at| *at > 0)
+        .map_or((name, ""), |at| name.split_at(at));
+    let mut end = stem
+        .len()
+        .min(255usize.saturating_sub(front.len() + ext.len()));
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
@@ -359,7 +401,8 @@ fn file_id(file: &std::fs::File) -> Option<(u32, u32, u32)> {
     }
     let mut info = [0u32; 13];
     // SAFETY: the handle is open for the call, and `info` has the size of the structure
-    (unsafe { GetFileInformationByHandle(file.as_raw_handle() as *mut _, &mut info) } != 0).then_some((info[7], info[11], info[12]))
+    (unsafe { GetFileInformationByHandle(file.as_raw_handle() as *mut _, &mut info) } != 0)
+        .then_some((info[7], info[11], info[12]))
 }
 
 /// True when both paths name the same file: one file under two names (a hard link), not two
@@ -371,7 +414,9 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else { return false };
+        let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else {
+            return false;
+        };
         ma.dev() == mb.dev() && ma.ino() == mb.ino()
     }
     #[cfg(windows)]
@@ -392,16 +437,27 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 /// error of the kind `AlreadyExists` where the place is taken; another error where the
 /// system or the file system has no such step, or the move fails for a reason of its own.
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(any(target_os = "macos", target_os = "ios", all(target_os = "linux", target_env = "gnu")))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", target_env = "gnu")
+    ))]
     {
         use std::os::unix::ffi::OsStrExt as _;
-        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        let c = |p: &Path| {
+            std::ffi::CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        };
         let (from, to) = (c(from)?, c(to)?);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         let done = {
             // renamex_np(2), <sys/stdio.h>: RENAME_EXCL is 0x4 (macOS, and iOS as well)
             unsafe extern "C" {
-                fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
+                fn renamex_np(
+                    from: *const std::ffi::c_char,
+                    to: *const std::ffi::c_char,
+                    flags: std::ffi::c_uint,
+                ) -> std::ffi::c_int;
             }
             // SAFETY: both are NUL-terminated paths that live through the call
             unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 0x4) }
@@ -410,12 +466,22 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         let done = {
             // renameat2(2): AT_FDCWD is -100, RENAME_NOREPLACE is 1
             unsafe extern "C" {
-                fn renameat2(from_dir: std::ffi::c_int, from: *const std::ffi::c_char, to_dir: std::ffi::c_int, to: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
+                fn renameat2(
+                    from_dir: std::ffi::c_int,
+                    from: *const std::ffi::c_char,
+                    to_dir: std::ffi::c_int,
+                    to: *const std::ffi::c_char,
+                    flags: std::ffi::c_uint,
+                ) -> std::ffi::c_int;
             }
             // SAFETY: both are NUL-terminated paths that live through the call
             unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) }
         };
-        if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        if done == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
     }
     #[cfg(windows)]
     {
@@ -424,12 +490,26 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         unsafe extern "system" {
             fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
         }
-        let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let w = |p: &Path| {
+            p.as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<u16>>()
+        };
         let (from, to) = (w(from), w(to));
         // SAFETY: both are NUL-terminated wide strings that live through the call
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", target_env = "gnu"), windows)))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", target_env = "gnu"),
+        windows
+    )))]
     {
         let _ = (from, to);
         Err(std::io::ErrorKind::Unsupported.into())

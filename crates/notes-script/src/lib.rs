@@ -39,10 +39,21 @@ pub struct Scripts {
 }
 
 impl notes_core::script::Host for Scripts {
-    fn start(&mut self, rel: PathBuf, source: String, vault: &Path, active: Option<PathBuf>, wake: fn()) {
+    fn start(
+        &mut self,
+        rel: PathBuf,
+        source: String,
+        vault: &Path,
+        active: Option<PathBuf>,
+        wake: fn(),
+    ) {
         let mut run = match self.worker.clone().or_else(run::worker_path) {
             Some(worker) => Run::start(&worker, rel, source, vault, self.limits, wake),
-            None => Run::failed(rel, tr("The script runner ({}) was not found next to the app.").replace("{}", run::WORKER)),
+            None => Run::failed(
+                rel,
+                tr("The script runner ({}) was not found next to the app.")
+                    .replace("{}", run::WORKER),
+            ),
         };
         run.active = active;
         self.runs.put(run);
@@ -59,11 +70,25 @@ impl notes_core::script::Host for Scripts {
         }
     }
 
-    fn allow(&mut self, core: &mut Core, rel: &Path, allow: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn allow(
+        &mut self,
+        core: &mut Core,
+        rel: &Path,
+        allow: bool,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         self.allow_into(core, rel, allow, docs, out);
     }
 
-    fn answer(&mut self, core: &mut Core, rel: &Path, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn answer(
+        &mut self,
+        core: &mut Core,
+        rel: &Path,
+        answer: String,
+        docs: &mut dyn Docs,
+        out: &mut Vec<Effect>,
+    ) {
         if self.runs.get_mut(rel).is_some_and(|r| r.reply(answer)) {
             self.pump_into(core, Instant::now(), docs, out);
         }
@@ -103,13 +128,26 @@ pub fn scripts_mut(core: &mut Core) -> Option<&mut Scripts> {
 /// takes a file away, or their answer): what a frontend shows wherever the user is, so that
 /// a run is seen and can be stopped from any tab.
 pub fn running(core: &Core) -> Vec<(PathBuf, bool)> {
-    scripts(core).map(|s| s.runs.iter().filter(|r| r.active()).map(|r| (r.rel.clone(), r.state != State::Running)).collect()).unwrap_or_default()
+    scripts(core)
+        .map(|s| {
+            s.runs
+                .iter()
+                .filter(|r| r.active())
+                .map(|r| (r.rel.clone(), r.state != State::Running))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What is said of a script that runs (`running`), in the language of the interface.
 pub fn running_text(rel: &Path, waits: bool) -> String {
     let name = rel.file_name().unwrap_or_default().to_string_lossy();
-    tr(if waits { "Script waits for you: {}" } else { "Script running: {}" }).replace("{}", &name)
+    tr(if waits {
+        "Script waits for you: {}"
+    } else {
+        "Script running: {}"
+    })
+    .replace("{}", &name)
 }
 
 /// The last run of the script at `rel`, if it was run.
@@ -157,7 +195,12 @@ pub fn committed(raw: &str, flush: bool) -> usize {
 pub fn glob_match(pattern: &str, path: &str) -> bool {
     // Each star takes as little as it can, and only the last one is ever given more: the
     // time is the pattern times the path at most, whatever the pattern (a model writes them).
-    fn wild<P, S>(p: &[P], s: &[S], star: impl Fn(&P) -> bool, same: impl Fn(&P, &S) -> bool) -> bool {
+    fn wild<P, S>(
+        p: &[P],
+        s: &[S],
+        star: impl Fn(&P) -> bool,
+        same: impl Fn(&P, &S) -> bool,
+    ) -> bool {
         let (mut pi, mut si, mut back) = (0, 0, None);
         while si < s.len() {
             if pi < p.len() && star(&p[pi]) {
@@ -177,8 +220,19 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
         p[pi..].iter().all(star)
     }
     let name = |p: &Vec<char>, s: &Vec<char>| wild(p, s, |c| *c == '*', |c, x| *c == '?' || c == x);
-    let split = |t: &str| t.to_lowercase().split('/').filter(|p| !p.is_empty()).map(|p| p.chars().collect()).collect::<Vec<Vec<char>>>();
-    wild(&split(pattern), &split(path), |part| part.as_slice() == ['*', '*'], name)
+    let split = |t: &str| {
+        t.to_lowercase()
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .map(|p| p.chars().collect())
+            .collect::<Vec<Vec<char>>>()
+    };
+    wild(
+        &split(pattern),
+        &split(path),
+        |part| part.as_slice() == ['*', '*'],
+        name,
+    )
 }
 
 #[cfg(test)]
@@ -206,12 +260,18 @@ mod tests {
         let closed = format!("{code}```\n");
         assert_eq!(committed(&format!("{closed}after\n"), false), closed.len());
         // (a fence of another kind, or one with text after it, does not close it)
-        assert_eq!(committed("```py\na\n~~~\nb\n``` not the end\nc\n", false), "```py\na\n~~~\nb\n``` not the end\nc\n".len());
+        assert_eq!(
+            committed("```py\na\n~~~\nb\n``` not the end\nc\n", false),
+            "```py\na\n~~~\nb\n``` not the end\nc\n".len()
+        );
         // math between `$$` lines is one block as well; `$$x$$` on one line is none
         assert_eq!(committed("$$\na\n\nb\n", false), "$$\na\n\nb\n".len());
         assert_eq!(committed("$$x$$\nafter\n", false), 0);
         // nothing came for a while: every whole line is shown, the open one never
-        assert_eq!(committed("Working on 3 of 9\nand", true), "Working on 3 of 9\n".len());
+        assert_eq!(
+            committed("Working on 3 of 9\nand", true),
+            "Working on 3 of 9\n".len()
+        );
         assert_eq!(committed("no line end", true), 0);
         assert_eq!(committed("", true), 0);
     }
@@ -239,6 +299,9 @@ mod tests {
         }
         // many stars that match nothing in the end: answered at once, not after every way
         // of dividing the name among them was tried
-        assert!(!glob_match(&format!("{}b", "*a".repeat(40)), &"a".repeat(400)));
+        assert!(!glob_match(
+            &format!("{}b", "*a".repeat(40)),
+            &"a".repeat(400)
+        ));
     }
 }

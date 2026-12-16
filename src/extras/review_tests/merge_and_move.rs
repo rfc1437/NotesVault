@@ -35,7 +35,12 @@ pub(super) fn assert_canvas_eq(actual: &serde_json::Value, expected: &serde_json
 fn renaming_a_file_changes_only_matching_canvas_card_paths() {
     let (vault, mut app) = Vault::open(
         "canvas-lossless",
-        &[("Old.md", b"source"), ("Other.md", b"other"), ("Closed.canvas", BOARD), ("Open.canvas", BOARD)],
+        &[
+            ("Old.md", b"source"),
+            ("Other.md", b"other"),
+            ("Closed.canvas", BOARD),
+            ("Open.canvas", BOARD),
+        ],
     );
     app.open("Open.canvas".into(), false);
     app.rename("Old.md".into(), "New".into());
@@ -53,7 +58,11 @@ fn renaming_a_file_changes_only_matching_canvas_card_paths() {
 /// stands in code is no link, and nothing else of the canvas is another than it was.
 #[test]
 fn text_card_links_follow_a_rename_a_move_and_a_merge() {
-    let links = |to: &str, path: &str| format!("[[{to}]], [[{to}|the plan]], [[{to}#Heading]], ![[{to}]], [rel]({path}), `[[Plan]]`");
+    let links = |to: &str, path: &str| {
+        format!(
+            "[[{to}]], [[{to}|the plan]], [[{to}#Heading]], ![[{to}]], [rel]({path}), `[[Plan]]`"
+        )
+    };
     let text_board = |file: &str, text: String| {
         serde_json::json!({
             "nodes": [
@@ -67,7 +76,12 @@ fn text_card_links_follow_a_rename_a_move_and_a_merge() {
     let before = text_board("Plan.md", links("Plan", "Plan.md")).to_string();
     let (vault, mut app) = Vault::open(
         "canvas-text-links",
-        &[("Plan.md", b"plan"), ("Other.md", b"other"), ("Closed.canvas", before.as_bytes()), ("Open.canvas", before.as_bytes())],
+        &[
+            ("Plan.md", b"plan"),
+            ("Other.md", b"other"),
+            ("Closed.canvas", before.as_bytes()),
+            ("Open.canvas", before.as_bytes()),
+        ],
     );
     for file in ["Archive/Plan.md", "Work/W.md"] {
         fs::create_dir(vault.0.join(file).parent().unwrap()).unwrap();
@@ -79,7 +93,13 @@ fn text_card_links_follow_a_rename_a_move_and_a_merge() {
         for name in ["Closed.canvas", "Open.canvas"] {
             let now = board(&fs::read(vault.0.join(name)).unwrap());
             assert_canvas_eq(&now, &text_board(file, links(to, file)));
-            assert_eq!(app.core.vault.resolve(&md::wikilinks(now["nodes"][1]["text"].as_str().unwrap())[0].0), Some(file.into()), "{name}");
+            assert_eq!(
+                app.core
+                    .vault
+                    .resolve(&md::wikilinks(now["nodes"][1]["text"].as_str().unwrap())[0].0),
+                Some(file.into()),
+                "{name}"
+            );
         }
     };
     app.rename("Plan.md".into(), "Road".into());
@@ -124,8 +144,13 @@ fn retry_board(external_edit: bool, name: &str) {
     app.flush();
     let actual = board(&fs::read(&path).unwrap());
     if external_edit && app.core.vault.conflicts().iter().any(|p| p == rel) {
-        assert_eq!(actual, expected, "leave the external version intact during conflict resolution");
-        let pending = app.pending_text(rel).expect("retain the pending card update");
+        assert_eq!(
+            actual, expected,
+            "leave the external version intact during conflict resolution"
+        );
+        let pending = app
+            .pending_text(rel)
+            .expect("retain the pending card update");
         assert_eq!(board(pending.as_bytes())["nodes"][0]["file"], "New.md");
     } else {
         expected["nodes"][0]["file"] = "New.md".into();
@@ -157,20 +182,32 @@ fn folder_move_destination_checks_scale_with_notes_and_moved_paths() {
             for folder in ["Old", "Other"] {
                 let path = format!("{folder}/Item-{i}.md");
                 app.core.vault.files.push(path.clone().into());
-                app.core.vault.notes_mut().push(Note::new(path.into(), String::new()));
+                app.core
+                    .vault
+                    .notes_mut()
+                    .push(Note::new(path.into(), String::new()));
             }
         }
         let last = n - 1;
-        app.core.vault.notes_mut()
-            .push(Note::new("Refs.md".into(), format!("[[Old/Item-0]] [[Old/Item-{last}]] [[Other/Item-{last}]]")));
-        let remap = |p: &Path| p.strip_prefix("Old").ok().map(|tail| Path::new("New").join(tail));
+        app.core.vault.notes_mut().push(Note::new(
+            "Refs.md".into(),
+            format!("[[Old/Item-0]] [[Old/Item-{last}]] [[Other/Item-{last}]]"),
+        ));
+        let remap = |p: &Path| {
+            p.strip_prefix("Old")
+                .ok()
+                .map(|tail| Path::new("New").join(tail))
+        };
         let notes = app.core.vault.notes().len();
         NOTE_VISITS.set(0);
         let edits = app.core.vault.relinked(&remap);
         let visits = NOTE_VISITS.get();
         assert_eq!(
             edits,
-            vec![("Refs.md".into(), format!("[[New/Item-0]] [[New/Item-{last}]] [[Other/Item-{last}]]"))]
+            vec![(
+                "Refs.md".into(),
+                format!("[[New/Item-0]] [[New/Item-{last}]] [[Other/Item-{last}]]")
+            )]
         );
         (visits, 4 * (notes + n))
     };
@@ -183,7 +220,14 @@ fn folder_move_destination_checks_scale_with_notes_and_moved_paths() {
 
 #[test]
 fn merge_preserves_a_target_replaced_just_before_it_is_written() {
-    let (vault, mut app) = Vault::open("stage-replace", &[("S.md", b"source"), ("T.md", b"before"), ("Refs.md", b"[[S]]")]);
+    let (vault, mut app) = Vault::open(
+        "stage-replace",
+        &[
+            ("S.md", b"source"),
+            ("T.md", b"before"),
+            ("Refs.md", b"[[S]]"),
+        ],
+    );
     app.open("S.md".into(), false);
     BEFORE_MERGE_REPLACE.set(Some(|target| {
         // Same size as the previous contents. Model a sync client publishing a complete file.
@@ -192,22 +236,43 @@ fn merge_preserves_a_target_replaced_just_before_it_is_written() {
         fs::rename(incoming, target).unwrap();
     }));
     app.merge_into("T.md".into());
-    assert!(BEFORE_MERGE_REPLACE.take().is_none(), "the replacement boundary must have been reached");
+    assert!(
+        BEFORE_MERGE_REPLACE.take().is_none(),
+        "the replacement boundary must have been reached"
+    );
     let read = |name: &str| fs::read_to_string(vault.0.join(name)).unwrap();
-    assert_eq!((read("T.md"), read("S.md"), read("Refs.md")), ("latest".into(), "source".into(), "[[S]]".into()));
+    assert_eq!(
+        (read("T.md"), read("S.md"), read("Refs.md")),
+        ("latest".into(), "source".into(), "[[S]]".into())
+    );
     assert!(app.error.is_some());
     app.open("S.md".into(), false);
     app.merge_into("T.md".into());
-    assert_eq!(read("T.md"), "latest
+    assert_eq!(
+        read("T.md"),
+        "latest
 
-source");
+source"
+    );
     assert!(!vault.0.join("S.md").exists());
-    assert_eq!(app.core.vault.resolve(&md::wikilinks(&read("Refs.md"))[0].0), Some("T.md".into()));
+    assert_eq!(
+        app.core
+            .vault
+            .resolve(&md::wikilinks(&read("Refs.md"))[0].0),
+        Some("T.md".into())
+    );
 }
 
 #[test]
 fn closed_board_preserves_sync_update_at_the_card_write_boundary() {
-    let (vault, mut app) = Vault::open("board-write-race", &[("Old.md", b"source"), ("Other.md", b"other"), ("Board.canvas", BOARD)]);
+    let (vault, mut app) = Vault::open(
+        "board-write-race",
+        &[
+            ("Old.md", b"source"),
+            ("Other.md", b"other"),
+            ("Board.canvas", BOARD),
+        ],
+    );
     fn sync(doc: &mut serde_json::Value) {
         doc["extension"]["from_sync"] = "keep".into();
         doc["nodes"][1]["file"] = "Other.md".into();
@@ -230,7 +295,9 @@ fn closed_board_preserves_sync_update_at_the_card_write_boundary() {
     let actual = board(&fs::read(vault.0.join(rel)).unwrap());
     if app.core.vault.conflicts().iter().any(|p| p == rel) {
         assert_eq!(actual, expected);
-        let pending = app.pending_text(rel).expect("the local rename is still recoverable");
+        let pending = app
+            .pending_text(rel)
+            .expect("the local rename is still recoverable");
         assert_eq!(board(pending.as_bytes())["nodes"][0]["file"], "New.md");
     } else {
         expected["nodes"][0]["file"] = "New.md".into();
@@ -266,7 +333,10 @@ fn leave_with_blocked_board(name: &str, switch: bool) {
             .push(egui::ViewportEvent::Close);
         let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
         out.textures_delta.clear(); // egui panics when a frame's textures are dropped unhandled
-        let allowed = !out.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::CancelClose));
+        let allowed = !out
+            .viewport_output
+            .values()
+            .any(|v| v.commands.contains(&egui::ViewportCommand::CancelClose));
         if allowed {
             eframe::App::on_exit(&mut app);
         }
@@ -302,9 +372,16 @@ fn leave_with_blocked_board(name: &str, switch: bool) {
             .filter_map(|e| fs::read(e.path()).ok())
             .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .any(|doc| doc == expected);
-        assert!(recovered, "leaving lost the pending rename: no repaired board or recovery draft survived");
+        assert!(
+            recovered,
+            "leaving lost the pending rename: no repaired board or recovery draft survived"
+        );
     }
-    assert_eq!(fs::read(other.0.join(rel)).unwrap(), BOARD, "repairs belong to their original vault");
+    assert_eq!(
+        fs::read(other.0.join(rel)).unwrap(),
+        BOARD,
+        "repairs belong to their original vault"
+    );
 }
 
 #[test]
@@ -319,7 +396,10 @@ fn switching_vaults_with_a_blocked_canvas_repair_retains_a_recoverable_board() {
 
 #[test]
 fn idle_autosave_retries_card_repair_without_an_unrelated_dirty_note() {
-    let (vault, mut app) = Vault::open("idle-card-retry", &[("Old.md", b"source"), ("Closed.canvas", BOARD)]);
+    let (vault, mut app) = Vault::open(
+        "idle-card-retry",
+        &[("Old.md", b"source"), ("Closed.canvas", BOARD)],
+    );
     block_board_write(&vault, &mut app);
     let path = vault.0.join("Closed.canvas");
     fs::remove_dir(&path).unwrap();
@@ -331,9 +411,11 @@ fn idle_autosave_retries_card_repair_without_an_unrelated_dirty_note() {
     let start = Instant::now();
     for minutes in [1, 2] {
         AUTOSAVE_NOW.set(Some(start + Duration::from_secs(60 * minutes)));
-        ctx.run_ui(Default::default(), |ui| eframe::App::ui(&mut app, ui, &mut frame))
-            .textures_delta
-            .clear();
+        ctx.run_ui(Default::default(), |ui| {
+            eframe::App::ui(&mut app, ui, &mut frame)
+        })
+        .textures_delta
+        .clear();
     }
     AUTOSAVE_NOW.set(None);
     let mut expected = board(BOARD);
@@ -345,7 +427,14 @@ fn idle_autosave_retries_card_repair_without_an_unrelated_dirty_note() {
 
 #[test]
 fn directory_replacing_merge_target_keeps_its_path_and_children() {
-    let (vault, mut app) = Vault::open("merge-directory", &[("S.md", b"source"), ("T.md", b"target"), ("Refs.md", b"[[S]]")]);
+    let (vault, mut app) = Vault::open(
+        "merge-directory",
+        &[
+            ("S.md", b"source"),
+            ("T.md", b"target"),
+            ("Refs.md", b"[[S]]"),
+        ],
+    );
     app.open("S.md".into(), false);
     BEFORE_MERGE_REPLACE.set(Some(|path| {
         fs::rename(path, path.with_extension("prior")).unwrap();
@@ -354,7 +443,10 @@ fn directory_replacing_merge_target_keeps_its_path_and_children() {
     }));
     app.merge_into("T.md".into());
     assert!(BEFORE_MERGE_REPLACE.take().is_none());
-    assert_eq!(fs::read(vault.0.join("T.md/nested/child")).ok().as_deref(), Some(b"\x00sync\xff".as_slice()));
+    assert_eq!(
+        fs::read(vault.0.join("T.md/nested/child")).ok().as_deref(),
+        Some(b"\x00sync\xff".as_slice())
+    );
     assert_eq!(fs::read(vault.0.join("T.prior")).unwrap(), b"target");
     assert_eq!(fs::read(vault.0.join("S.md")).unwrap(), b"source");
     assert_eq!(fs::read(vault.0.join("Refs.md")).unwrap(), b"[[S]]");
@@ -365,7 +457,10 @@ fn directory_replacing_merge_target_keeps_its_path_and_children() {
 fn repair_only_boards_are_released_after_each_rename_while_visible_boards_stay_open() {
     let names: Vec<_> = (0..40).map(|i| format!("Board-{i:02}.canvas")).collect();
     let mut files: Vec<_> = names.iter().map(|name| (name.as_str(), BOARD)).collect();
-    files.extend([("Old.md", b"source".as_slice()), ("Other.md", b"other".as_slice())]);
+    files.extend([
+        ("Old.md", b"source".as_slice()),
+        ("Other.md", b"other".as_slice()),
+    ]);
     let (vault, mut app) = Vault::open("resident-boards", &files);
     app.open(names[0].clone().into(), false);
     app.pop_out();
@@ -385,16 +480,27 @@ fn repair_only_boards_are_released_after_each_rename_while_visible_boards_stay_o
         assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty());
         for open in &names[..3] {
             let rel = Path::new(open);
-            assert_canvas_eq(&serde_json::to_value(&app.canvases[rel].doc).unwrap(), &expected);
+            assert_canvas_eq(
+                &serde_json::to_value(&app.canvases[rel].doc).unwrap(),
+                &expected,
+            );
             assert_canvas_eq(&board(app.core.vault.known()[rel].as_bytes()), &expected);
         }
         retained.push((app.canvases.len(), app.core.vault.known().len()));
     }
-    assert_eq!(retained, [(3, 3); 2], "only boards open in a pane or pop-out need views and save baselines");
+    assert_eq!(
+        retained,
+        [(3, 3); 2],
+        "only boards open in a pane or pop-out need views and save baselines"
+    );
 }
 
 fn names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect();
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
     names.sort();
     names
 }
@@ -403,7 +509,13 @@ fn names(dir: &Path) -> Vec<String> {
 /// both names for one file: the file, its tab, the session and the links follow.
 #[test]
 fn case_only_rename_gives_the_file_its_new_name() {
-    let (vault, mut app) = Vault::open("case-rename", &[("plan.md", b"body"), ("Links.md", b"See [[plan]] and [[sub/inner]]")]);
+    let (vault, mut app) = Vault::open(
+        "case-rename",
+        &[
+            ("plan.md", b"body"),
+            ("Links.md", b"See [[plan]] and [[sub/inner]]"),
+        ],
+    );
     fs::create_dir(vault.0.join("sub")).unwrap();
     fs::write(vault.0.join("sub/inner.md"), "inner").unwrap();
     app.rescan();
@@ -415,19 +527,39 @@ fn case_only_rename_gives_the_file_its_new_name() {
     assert_eq!(names(&vault.0), ["Links.md", "Plan.md", "sub"]);
     assert_eq!(fs::read_to_string(vault.0.join("Plan.md")).unwrap(), "body");
     assert_eq!(app.current().as_deref(), Some(Path::new("Plan.md")));
-    assert!(app.core.vault.note(Path::new("Plan.md")).is_some() && app.core.vault.note(Path::new("plan.md")).is_none());
+    assert!(
+        app.core.vault.note(Path::new("Plan.md")).is_some()
+            && app.core.vault.note(Path::new("plan.md")).is_none()
+    );
     assert!(app.session().ends_with("\tPlan.md"), "{}", app.session());
-    assert_eq!(app.core.vault.resolve("plan").as_deref(), Some(Path::new("Plan.md")));
+    assert_eq!(
+        app.core.vault.resolve("plan").as_deref(),
+        Some(Path::new("Plan.md"))
+    );
 
     // a folder, with an open note inside
     app.relocate(Path::new("sub"), Path::new("Sub"));
     assert!(app.error.is_none());
     assert_eq!(names(&vault.0), ["Links.md", "Plan.md", "Sub"]);
-    assert!(app.session().contains("\tSub/inner.md\n"), "{}", app.session());
-    assert_eq!(fs::read_to_string(vault.0.join("Sub/inner.md")).unwrap(), "inner");
+    assert!(
+        app.session().contains("\tSub/inner.md\n"),
+        "{}",
+        app.session()
+    );
+    assert_eq!(
+        fs::read_to_string(vault.0.join("Sub/inner.md")).unwrap(),
+        "inner"
+    );
     let links = fs::read_to_string(vault.0.join("Links.md")).unwrap();
-    assert_eq!(app.core.vault.resolve("Sub/inner").as_deref(), Some(Path::new("Sub/inner.md")));
-    for link in links.split("[[").skip(1).map(|l| l.split_once("]]").unwrap().0) {
+    assert_eq!(
+        app.core.vault.resolve("Sub/inner").as_deref(),
+        Some(Path::new("Sub/inner.md"))
+    );
+    for link in links
+        .split("[[")
+        .skip(1)
+        .map(|l| l.split_once("]]").unwrap().0)
+    {
         assert!(app.core.vault.resolve(link).is_some(), "{links}");
     }
 }
@@ -437,7 +569,10 @@ fn case_only_rename_gives_the_file_its_new_name() {
 #[cfg(unix)]
 #[test]
 fn case_only_rename_replaces_nothing() {
-    let (vault, mut app) = Vault::open("case-collision", &[("plan.md", b"body"), ("other.md", b"other")]);
+    let (vault, mut app) = Vault::open(
+        "case-collision",
+        &[("plan.md", b"body"), ("other.md", b"other")],
+    );
     let at = |name: &str| vault.0.join(name);
     fs::hard_link(at("plan.md"), at("hard.md")).unwrap();
     std::os::unix::fs::symlink("plan.md", at("alias.md")).unwrap();
@@ -455,7 +590,10 @@ fn case_only_rename_replaces_nothing() {
         assert_eq!(names(&vault.0), before, "{name}");
         assert_eq!(fs::read_to_string(at("other.md")).unwrap(), "other");
         assert_eq!(fs::read_to_string(at("plan.md")).unwrap(), "body");
-        assert!(fs::symlink_metadata(at("alias.md")).unwrap().is_symlink() && sys::same_file(&at("plan.md"), &at("hard.md")));
+        assert!(
+            fs::symlink_metadata(at("alias.md")).unwrap().is_symlink()
+                && sys::same_file(&at("plan.md"), &at("hard.md"))
+        );
         assert!(app.core.vault.note(Path::new("plan.md")).is_some());
     }
     // and the hard link's own name still changes in case

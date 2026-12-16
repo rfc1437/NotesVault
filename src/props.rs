@@ -1,9 +1,9 @@
 //! The typed property editor of a note. Reading and writing back the front matter, and the
 //! model it reads into, are the core's.
 use super::*;
-pub use notes_core::props::{Kind, Prop, Val, kind, parse, replace};
 #[cfg(test)]
 pub use notes_core::props::tags;
+pub use notes_core::props::{Kind, Prop, Val, kind, parse, replace};
 use notes_core::props::{convert, listed, ymd};
 
 const KINDS: [(Kind, &str, &str); 7] = [
@@ -17,7 +17,10 @@ const KINDS: [(Kind, &str, &str); 7] = [
 ];
 
 fn icon_of(k: Kind) -> &'static str {
-    KINDS.iter().find(|(kk, _, _)| *kk == k).map_or("outline", |(_, _, i)| i)
+    KINDS
+        .iter()
+        .find(|(kk, _, _)| *kk == k)
+        .map_or("outline", |(_, _, i)| i)
 }
 
 /// The properties of `text` after picking `to[i]` in the type menu of the i-th one.
@@ -56,35 +59,74 @@ pub struct NewKey {
 
 impl NewKey {
     pub fn new(rel: PathBuf, field: Option<Field>) -> Self {
-        Self { rel, field, name: String::new(), focus: true }
+        Self {
+            rel,
+            field,
+            name: String::new(),
+            focus: true,
+        }
     }
 }
 
 impl App {
     /// Draw the properties of `rel`; returns true if the note text was changed.
-    pub(crate) fn properties_ui(&mut self, ui: &mut egui::Ui, rel: &Path, editable: bool, p: &Pal, acts: &mut Vec<Act>) {
-        let text = self.core.vault.note(rel).map(|n| n.text.clone()).unwrap_or_default();
+    pub(crate) fn properties_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        rel: &Path,
+        editable: bool,
+        p: &Pal,
+        acts: &mut Vec<Act>,
+    ) {
+        let text = self
+            .core
+            .vault
+            .note(rel)
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
         let mut props = parse(&text).map(|(pr, _)| pr).unwrap_or_default();
-        let field = |ui: &egui::Ui, what: &str| (ui.ctx().viewport_id(), ui.make_persistent_id(("prop", rel, what)));
+        let field = |ui: &egui::Ui, what: &str| {
+            (
+                ui.ctx().viewport_id(),
+                ui.make_persistent_id(("prop", rel, what)),
+            )
+        };
         let new_field = field(ui, "\u{1}new"); // no key reads as this
         // a command names the note only: the pane with the keyboard takes it
-        if let Some(nk) = self.props.new_key.as_mut().filter(|nk| nk.field.is_none() && nk.rel == rel && self.keys_here) {
+        if let Some(nk) = self
+            .props
+            .new_key
+            .as_mut()
+            .filter(|nk| nk.field.is_none() && nk.rel == rel && self.keys_here)
+        {
             nk.field = Some(new_field);
         }
-        let adding_new = editable && self.props.new_key.as_ref().is_some_and(|nk| nk.field == Some(new_field));
+        let adding_new = editable
+            && self
+                .props
+                .new_key
+                .as_ref()
+                .is_some_and(|nk| nk.field == Some(new_field));
         if props.is_empty() && !adding_new {
             return;
         }
         // not YAML, or not a plain list of properties (see `entries`): the text is left to the editor
         if !props.is_empty() && props.iter().all(|p| p.key.is_empty()) {
-            ui.label(RichText::new(crate::i18n::tr("The properties of this note are not valid YAML. They are kept as they are.")).color(p.muted));
+            ui.label(
+                RichText::new(crate::i18n::tr(
+                    "The properties of this note are not valid YAML. They are kept as they are.",
+                ))
+                .color(p.muted),
+            );
             ui.add_space(14.0);
             return;
         }
         let mut changed = false;
         let mut remove: Option<usize> = None;
         let key_w = 160.0;
-        ui.label(bold(RichText::new(crate::i18n::tr("Properties")).size(15.0)));
+        ui.label(bold(
+            RichText::new(crate::i18n::tr("Properties")).size(15.0),
+        ));
         ui.add_space(6.0);
         for (i, prop) in props.iter_mut().enumerate() {
             if prop.key.is_empty() {
@@ -95,10 +137,23 @@ impl App {
                 ui.set_min_height(30.0);
                 // type icon; click to change the type or remove the property
                 let (ir, iresp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                icons::draw(ui.painter(), ir, if k == Kind::Raw { "outline" } else { icon_of(k) }, if iresp.hovered() { p.text } else { p.muted });
+                icons::draw(
+                    ui.painter(),
+                    ir,
+                    if k == Kind::Raw {
+                        "outline"
+                    } else {
+                        icon_of(k)
+                    },
+                    if iresp.hovered() { p.text } else { p.muted },
+                );
                 if editable {
                     egui::Popup::menu(&iresp).show(|ui| {
-                        ui.label(RichText::new(crate::i18n::tr("Property type")).size(12.0).color(p.faint));
+                        ui.label(
+                            RichText::new(crate::i18n::tr("Property type"))
+                                .size(12.0)
+                                .color(p.faint),
+                        );
                         for (kk, label, _) in KINDS {
                             if ui.radio(k == kk, label).clicked() && k != kk {
                                 prop.val = convert(&prop.val, kk);
@@ -114,11 +169,19 @@ impl App {
                     });
                 }
                 ui.add_space(6.0);
-                let mut kjob = LayoutJob::simple_singleline(prop.key.clone(), FontId::proportional(15.0), p.muted);
+                let mut kjob = LayoutJob::simple_singleline(
+                    prop.key.clone(),
+                    FontId::proportional(15.0),
+                    p.muted,
+                );
                 kjob.wrap = egui::text::TextWrapping::truncate_at_width(key_w - 10.0);
                 let kg = ui.painter().layout_job(kjob);
                 let (kr, _) = ui.allocate_exact_size(Vec2::new(key_w, 24.0), Sense::hover());
-                ui.painter().galley(Pos2::new(kr.left(), kr.center().y - kg.size().y / 2.0), kg, p.muted);
+                ui.painter().galley(
+                    Pos2::new(kr.left(), kr.center().y - kg.size().y / 2.0),
+                    kg,
+                    p.muted,
+                );
                 ui.add_enabled_ui(editable, |ui| match (k, &mut prop.val) {
                     (Kind::Tags | Kind::List, val) => {
                         let tag = k == Kind::Tags;
@@ -128,29 +191,74 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                             for (j, (it, _)) in list.iter().enumerate() {
-                                let (fill, col) = if tag { (p.accent.gamma_multiply(0.18), p.accent) } else { (p.hover, p.text) };
-                                egui::Frame::new().fill(fill).corner_radius(12.0).inner_margin(egui::Margin { left: 10, right: 6, top: 3, bottom: 3 }).show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    let r = ui.add(egui::Label::new(RichText::new(it).size(14.5).color(col)).sense(Sense::click()));
-                                    if tag && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                        acts.push(Act::Search(format!("#{it}")));
-                                    }
-                                    if editable {
-                                        let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                                        icons::draw(ui.painter(), xr.shrink(2.0), "close", if xresp.hovered() { p.text } else { col.gamma_multiply(0.8) });
-                                        if xresp.on_hover_text(crate::i18n::tr("Remove")).clicked() {
-                                            del = Some(j);
+                                let (fill, col) = if tag {
+                                    (p.accent.gamma_multiply(0.18), p.accent)
+                                } else {
+                                    (p.hover, p.text)
+                                };
+                                egui::Frame::new()
+                                    .fill(fill)
+                                    .corner_radius(12.0)
+                                    .inner_margin(egui::Margin {
+                                        left: 10,
+                                        right: 6,
+                                        top: 3,
+                                        bottom: 3,
+                                    })
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let r = ui.add(
+                                            egui::Label::new(
+                                                RichText::new(it).size(14.5).color(col),
+                                            )
+                                            .sense(Sense::click()),
+                                        );
+                                        if tag
+                                            && r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                        {
+                                            acts.push(Act::Search(format!("#{it}")));
                                         }
-                                    }
-                                });
+                                        if editable {
+                                            let (xr, xresp) = ui.allocate_exact_size(
+                                                Vec2::splat(16.0),
+                                                Sense::click(),
+                                            );
+                                            icons::draw(
+                                                ui.painter(),
+                                                xr.shrink(2.0),
+                                                "close",
+                                                if xresp.hovered() {
+                                                    p.text
+                                                } else {
+                                                    col.gamma_multiply(0.8)
+                                                },
+                                            );
+                                            if xresp
+                                                .on_hover_text(crate::i18n::tr("Remove"))
+                                                .clicked()
+                                            {
+                                                del = Some(j);
+                                            }
+                                        }
+                                    });
                             }
                             if editable {
                                 // its own id too: the focus does not pass to the field of another note
                                 let fid = field(ui, &prop.key);
                                 let mut buf = self.props.adding.remove(&fid).unwrap_or_default();
-                                let r = ui.add(egui::TextEdit::singleline(&mut buf).id(fid.1).hint_text(if tag { "Add tag" } else { "Add item" }).frame(egui::Frame::NONE).desired_width(130.0));
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut buf)
+                                        .id(fid.1)
+                                        .hint_text(if tag { "Add tag" } else { "Add item" })
+                                        .frame(egui::Frame::NONE)
+                                        .desired_width(130.0),
+                                );
                                 if r.lost_focus() && !buf.trim().is_empty() {
-                                    list.push((buf.trim().trim_start_matches('#').to_string(), false));
+                                    list.push((
+                                        buf.trim().trim_start_matches('#').to_string(),
+                                        false,
+                                    ));
                                     added = true;
                                 } else if !buf.is_empty() {
                                     self.props.adding.insert(fid, buf);
@@ -178,24 +286,56 @@ impl App {
                             let before = d;
                             let (cr, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                             icons::draw(ui.painter(), cr.shrink(1.0), "calendar", p.muted);
-                            ui.add(egui_extras::DatePickerButton::new(&mut d).id_salt(&format!("date-{}", prop.key)).format("%b %-d, %Y").calendar_week(true).show_icon(false));
+                            ui.add(
+                                egui_extras::DatePickerButton::new(&mut d)
+                                    .id_salt(&format!("date-{}", prop.key))
+                                    .format("%b %-d, %Y")
+                                    .calendar_week(true)
+                                    .show_icon(false),
+                            );
                             if d != before {
                                 *s = d.to_string();
                                 changed = true;
                             }
-                            let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                            icons::draw(ui.painter(), lr.shrink(2.0), "backlinks", if lresp.hovered() { p.text } else { p.faint });
-                            if lresp.on_hover_text(crate::i18n::tr("Open the daily note for this date")).clicked() {
+                            let (lr, lresp) =
+                                ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                            icons::draw(
+                                ui.painter(),
+                                lr.shrink(2.0),
+                                "backlinks",
+                                if lresp.hovered() { p.text } else { p.faint },
+                            );
+                            if lresp
+                                .on_hover_text(crate::i18n::tr("Open the daily note for this date"))
+                                .clicked()
+                            {
                                 acts.push(Act::OpenLink(s.clone()));
                             }
                         }
                     }
                     (Kind::Raw, Val::Raw(r)) => {
-                        ui.label(RichText::new(r.iter().skip(1).map(|l| l.trim()).collect::<Vec<_>>().join("  ")).monospace().size(13.0).color(p.muted));
+                        ui.label(
+                            RichText::new(
+                                r.iter()
+                                    .skip(1)
+                                    .map(|l| l.trim())
+                                    .collect::<Vec<_>>()
+                                    .join("  "),
+                            )
+                            .monospace()
+                            .size(13.0)
+                            .color(p.muted),
+                        );
                     }
                     (_, Val::Text(s, _)) => {
                         // text, number and date-time edit as plain text; quotes stay, so text stays text
-                        let r = ui.add(egui::TextEdit::singleline(s).hint_text(crate::i18n::tr("Empty")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).font(FontId::proportional(15.0)));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(s)
+                                .hint_text(crate::i18n::tr("Empty"))
+                                .frame(egui::Frame::NONE)
+                                .desired_width(f32::INFINITY)
+                                .font(FontId::proportional(15.0)),
+                        );
                         if r.changed() {
                             changed = true;
                         }
@@ -205,7 +345,12 @@ impl App {
             });
             let rr = row.response.rect.expand2(Vec2::new(6.0, 2.0));
             if ui.rect_contains_pointer(rr) {
-                ui.painter().rect_stroke(rr, 6.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(
+                    rr,
+                    6.0,
+                    Stroke::new(1.0, p.border),
+                    egui::StrokeKind::Inside,
+                );
             }
         }
         if let Some(i) = remove {
@@ -217,7 +362,12 @@ impl App {
                 let mut done = None;
                 ui.horizontal(|ui| {
                     ui.add_space(30.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut nk.name).id(new_field.1).hint_text(crate::i18n::tr("Property name")).desired_width(key_w));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut nk.name)
+                            .id(new_field.1)
+                            .hint_text(crate::i18n::tr("Property name"))
+                            .desired_width(key_w),
+                    );
                     if std::mem::take(&mut nk.focus) {
                         r.request_focus();
                     }
@@ -230,13 +380,24 @@ impl App {
                 if let Some(k) = done {
                     self.props.new_key = None;
                     if !k.is_empty() && !props.iter().any(|p| p.key == k) {
-                        let val = if k == "tags" || k == "aliases" { Val::List(vec![]) } else { Val::Text(String::new(), false) };
+                        let val = if k == "tags" || k == "aliases" {
+                            Val::List(vec![])
+                        } else {
+                            Val::Text(String::new(), false)
+                        };
                         props.push(Prop { key: k, val });
                         changed = true;
                     }
                 }
             } else {
-                let r = ui.add(egui::Label::new(RichText::new(crate::i18n::tr("+  Add property")).size(14.5).color(p.muted)).sense(Sense::click()));
+                let r = ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::i18n::tr("+  Add property"))
+                            .size(14.5)
+                            .color(p.muted),
+                    )
+                    .sense(Sense::click()),
+                );
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.props.new_key = Some(NewKey::new(rel.to_path_buf(), Some(new_field)));
                 }

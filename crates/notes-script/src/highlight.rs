@@ -29,7 +29,15 @@ pub fn spans(text: &str) -> Vec<(usize, usize, Kind)> {
     for token in parsed.tokens().iter() {
         let (kind, range) = token.as_tuple();
         let (a, b) = (usize::from(range.start()), usize::from(range.end()));
-        let line_start = matches!(last, None | Some(TokenKind::Newline | TokenKind::NonLogicalNewline | TokenKind::Indent | TokenKind::Dedent));
+        let line_start = matches!(
+            last,
+            None | Some(
+                TokenKind::Newline
+                    | TokenKind::NonLogicalNewline
+                    | TokenKind::Indent
+                    | TokenKind::Dedent
+            )
+        );
         decorator = match kind {
             TokenKind::At => line_start,
             TokenKind::Identifier | TokenKind::Dot => decorator,
@@ -38,11 +46,25 @@ pub fn spans(text: &str) -> Vec<(usize, usize, Kind)> {
         let what = match kind {
             _ if decorator => Some(Kind::Decorator),
             TokenKind::Comment => Some(Kind::Comment),
-            TokenKind::String | TokenKind::FStringStart | TokenKind::FStringMiddle | TokenKind::FStringEnd | TokenKind::TStringStart | TokenKind::TStringMiddle | TokenKind::TStringEnd => Some(Kind::String),
+            TokenKind::String
+            | TokenKind::FStringStart
+            | TokenKind::FStringMiddle
+            | TokenKind::FStringEnd
+            | TokenKind::TStringStart
+            | TokenKind::TStringMiddle
+            | TokenKind::TStringEnd => Some(Kind::String),
             TokenKind::Int | TokenKind::Float | TokenKind::Complex => Some(Kind::Number),
-            TokenKind::Identifier if matches!(last, Some(TokenKind::Def | TokenKind::Class)) => Some(Kind::Def),
+            TokenKind::Identifier if matches!(last, Some(TokenKind::Def | TokenKind::Class)) => {
+                Some(Kind::Def)
+            }
             // a string that is not closed yet: all that follows its quote
-            TokenKind::Unknown if text[a..b].trim_start_matches(|c: char| c.is_ascii_alphabetic()).starts_with(['"', '\'']) => Some(Kind::String),
+            TokenKind::Unknown
+                if text[a..b]
+                    .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                    .starts_with(['"', '\'']) =>
+            {
+                Some(Kind::String)
+            }
             k if k.is_keyword() => Some(Kind::Keyword),
             _ => None,
         };
@@ -89,7 +111,10 @@ mod tests {
     use super::*;
 
     fn told(text: &str) -> Vec<(&str, Kind)> {
-        spans(text).into_iter().map(|(a, b, k)| (&text[a..b], k)).collect()
+        spans(text)
+            .into_iter()
+            .map(|(a, b, k)| (&text[a..b], k))
+            .collect()
     }
 
     /// Keywords, strings, numbers, comments, the names of definitions and decorators are
@@ -130,10 +155,31 @@ mod tests {
     #[test]
     fn a_script_that_is_being_typed_is_coloured() {
         use Kind::*;
-        assert_eq!(told("def f(:\n    return 1\n"), [("def", Keyword), ("f", Def), ("return", Keyword), ("1", Number)]);
+        assert_eq!(
+            told("def f(:\n    return 1\n"),
+            [
+                ("def", Keyword),
+                ("f", Def),
+                ("return", Keyword),
+                ("1", Number)
+            ]
+        );
         let open = told("x = 1\ns = 'abc\ny = 2\n");
-        assert!(open.contains(&("1", Number)) && open.contains(&("2", Number)) && open.iter().any(|(t, k)| *k == String && t.starts_with("'abc")), "{open:?}");
-        assert!(told("s = \"\"\"doc\nmore").iter().any(|(t, k)| *k == String && t.starts_with("\"\"\"doc")), "{:?}", told("s = \"\"\"doc\nmore"));
+        assert!(
+            open.contains(&("1", Number))
+                && open.contains(&("2", Number))
+                && open
+                    .iter()
+                    .any(|(t, k)| *k == String && t.starts_with("'abc")),
+            "{open:?}"
+        );
+        assert!(
+            told("s = \"\"\"doc\nmore")
+                .iter()
+                .any(|(t, k)| *k == String && t.starts_with("\"\"\"doc")),
+            "{:?}",
+            told("s = \"\"\"doc\nmore")
+        );
         assert_eq!(told(""), []);
     }
 
@@ -143,7 +189,15 @@ mod tests {
     fn marks_are_by_line_and_character() {
         use Kind::*;
         let text = "ü = \"\"\"a\nb\"\"\"\nif ü: pass\n";
-        assert_eq!(marks(text, 0..3), [(0, 4, 8, String), (1, 0, 4, String), (2, 0, 2, Keyword), (2, 6, 10, Keyword)]);
+        assert_eq!(
+            marks(text, 0..3),
+            [
+                (0, 4, 8, String),
+                (1, 0, 4, String),
+                (2, 0, 2, Keyword),
+                (2, 6, 10, Keyword)
+            ]
+        );
         assert_eq!(marks(text, 1..2), [(1, 0, 4, String)]);
         assert_eq!(marks(text, 5..9), []);
     }

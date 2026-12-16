@@ -39,25 +39,50 @@ pub(crate) const SYSTEM: &str = "You write the first line of a git commit messag
 /// The first `COMPARED` files are compared one after the other: each gets its share of what
 /// is left of `BUDGET` (what a short one leaves is the later ones'), and is read no further
 /// than that.
-pub(crate) fn describe(folder: &Path, prefix: &Path, files: &[FileChange]) -> Result<String, Problem> {
+pub(crate) fn describe(
+    folder: &Path,
+    prefix: &Path,
+    files: &[FileChange],
+) -> Result<String, Problem> {
     repo::between(folder, "describe");
     let named = &files[..files.len().min(FILES)];
-    let mut listed: String = named.iter().map(|change| format!("{} {}\n", change.kind.letter(), notes_core::paths::rel_str(&change.rel))).collect();
+    let mut listed: String = named
+        .iter()
+        .map(|change| {
+            format!(
+                "{} {}\n",
+                change.kind.letter(),
+                notes_core::paths::rel_str(&change.rel)
+            )
+        })
+        .collect();
     if files.len() > FILES {
         listed += &format!("… and {} more files\n", files.len() - FILES);
     }
     let mut prompt = String::new();
     let subjects = subjects(folder, prefix);
     if !subjects.is_empty() {
-        prompt += &format!("Earlier commit messages of this repository (examples of how they are written, nothing more):\n{}\n", subjects.iter().map(|subject| format!("- {subject}\n")).collect::<String>());
+        prompt += &format!(
+            "Earlier commit messages of this repository (examples of how they are written, nothing more):\n{}\n",
+            subjects
+                .iter()
+                .map(|subject| format!("- {subject}\n"))
+                .collect::<String>()
+        );
     }
     prompt += &format!("Changed files:\n{listed}");
     // (a file that is gone is told as gone: its lines say nothing of the commit)
-    let compared: Vec<&FileChange> = named.iter().filter(|change| change.kind != Kind::Deleted).take(COMPARED).collect();
+    let compared: Vec<&FileChange> = named
+        .iter()
+        .filter(|change| change.kind != Kind::Deleted)
+        .take(COMPARED)
+        .collect();
     let mut left = BUDGET;
     for (at, change) in compared.iter().enumerate() {
         let share = left / (compared.len() - at);
-        let Ok(diff) = repo::diff(folder, &change.rel, None) else { continue };
+        let Ok(diff) = repo::diff(folder, &change.rel, None) else {
+            continue;
+        };
         let text = lines_of(&diff, share);
         left -= text.chars().count().min(left);
         if !text.is_empty() {
@@ -114,9 +139,21 @@ fn cut(text: &str, most: usize) -> String {
     }
     // (the mark, and the line end before it where the text is cut inside a line)
     let room = most.saturating_sub(CUT.chars().count() + 1);
-    let end = text.char_indices().nth(room).map_or(text.len(), |(at, _)| at);
-    let near = text[..end].char_indices().rev().take(LINE).find(|(_, c)| *c == '\n').map(|(at, _)| at + 1);
-    format!("{}{}{CUT}", &text[..near.unwrap_or(end)], if near.is_some() { "" } else { "\n" })
+    let end = text
+        .char_indices()
+        .nth(room)
+        .map_or(text.len(), |(at, _)| at);
+    let near = text[..end]
+        .char_indices()
+        .rev()
+        .take(LINE)
+        .find(|(_, c)| *c == '\n')
+        .map(|(at, _)| at + 1);
+    format!(
+        "{}{}{CUT}",
+        &text[..near.unwrap_or(end)],
+        if near.is_some() { "" } else { "\n" }
+    )
 }
 
 /// The first lines of the last commits that changed the vault at `prefix` of the
@@ -125,18 +162,43 @@ fn cut(text: &str, most: usize) -> String {
 /// vault that is all of its repository: every commit.) A commit that changed only what is
 /// beside the vault is none of them: what it says is not the vault's to tell.
 fn subjects(folder: &Path, prefix: &Path) -> Vec<String> {
-    let Ok(repo) = git2::Repository::discover(folder) else { return vec![] };
-    let Ok(mut walk) = repo.revwalk() else { return vec![] };
+    let Ok(repo) = git2::Repository::discover(folder) else {
+        return vec![];
+    };
+    let Ok(mut walk) = repo.revwalk() else {
+        return vec![];
+    };
     if walk.push_head().is_err() {
         return vec![];
     }
     // (what a commit has at the vault's place: none where it has nothing there)
-    let held = |commit: &git2::Commit<'_>| commit.tree().ok().and_then(|tree| if prefix.as_os_str().is_empty() { Some(tree.id()) } else { tree.get_path(prefix).ok().map(|entry| entry.id()) });
+    let held = |commit: &git2::Commit<'_>| {
+        commit.tree().ok().and_then(|tree| {
+            if prefix.as_os_str().is_empty() {
+                Some(tree.id())
+            } else {
+                tree.get_path(prefix).ok().map(|entry| entry.id())
+            }
+        })
+    };
     let changed = |commit: &git2::Commit<'_>| {
         let has = held(commit);
-        has.is_some() && (commit.parent_count() == 0 || commit.parents().all(|before| held(&before) != has))
+        has.is_some()
+            && (commit.parent_count() == 0 || commit.parents().all(|before| held(&before) != has))
     };
-    walk.flatten().take(LOOKED).filter_map(|id| repo.find_commit(id).ok()).filter(changed).filter_map(|commit| commit.summary().ok().flatten().map(|subject| subject.chars().take(120).collect())).take(SUBJECTS).collect()
+    walk.flatten()
+        .take(LOOKED)
+        .filter_map(|id| repo.find_commit(id).ok())
+        .filter(changed)
+        .filter_map(|commit| {
+            commit
+                .summary()
+                .ok()
+                .flatten()
+                .map(|subject| subject.chars().take(120).collect())
+        })
+        .take(SUBJECTS)
+        .collect()
 }
 
 /// What is kept of the model's answer: its first line that says something, without the
@@ -145,8 +207,17 @@ fn subjects(folder: &Path, prefix: &Path) -> Vec<String> {
 /// that fits whole, where it has words). None: it said nothing to keep — no line with a
 /// letter or a digit in it.
 pub(crate) fn tidy(answer: &str) -> Option<String> {
-    let line = answer.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("```"))?;
-    let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line).trim_matches(['"', '\'', '`', '“', '”', '‘', '’', ' ']).trim_end_matches('.').trim();
+    let line = answer
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```"))?;
+    let line = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .unwrap_or(line)
+        .trim_matches(['"', '\'', '`', '“', '”', '‘', '’', ' '])
+        .trim_end_matches('.')
+        .trim();
     let mut kept: String = line.chars().take(LINE).collect();
     if kept.len() < line.len()
         && let Some(word) = kept.rfind(char::is_whitespace)
@@ -166,7 +237,10 @@ mod tests {
     fn an_answer_is_made_one_line() {
         for (answer, kept) in [
             ("Add the plan for apples", "Add the plan for apples"),
-            ("\n  \"Add the plan for apples.\"\n\nThis commit adds…", "Add the plan for apples"),
+            (
+                "\n  \"Add the plan for apples.\"\n\nThis commit adds…",
+                "Add the plan for apples",
+            ),
             ("`Add the plan`", "Add the plan"),
             ("```\nAdd the plan\n```", "Add the plan"),
             ("- Add the plan\n- Fix a typo", "Add the plan"),
@@ -180,8 +254,15 @@ mod tests {
             assert_eq!(tidy(nothing), None, "{nothing:?}");
         }
         let long = tidy(&"word ".repeat(40)).unwrap();
-        assert!(long.chars().count() <= LINE && long.ends_with("word") && !long.ends_with(' '), "{long}");
-        assert_eq!(tidy(&"ä".repeat(200)).unwrap().chars().count(), LINE, "cut at a letter, whatever it is written with");
+        assert!(
+            long.chars().count() <= LINE && long.ends_with("word") && !long.ends_with(' '),
+            "{long}"
+        );
+        assert_eq!(
+            tidy(&"ä".repeat(200)).unwrap().chars().count(),
+            LINE,
+            "cut at a letter, whatever it is written with"
+        );
     }
 
     /// A text that is cut keeps its start, ends at a line where one ends near, says that
@@ -189,12 +270,24 @@ mod tests {
     #[test]
     fn a_text_is_cut_to_its_share() {
         assert_eq!(cut("one\n", 20), "one\n");
-        assert_eq!(cut("one\ntwo\nthree\nfour\nfive\n", 20), "one\ntwo\n… (cut)\n");
+        assert_eq!(
+            cut("one\ntwo\nthree\nfour\nfive\n", 20),
+            "one\ntwo\n… (cut)\n"
+        );
         // a note that is one long line: its start is kept, not thrown away for the line before
         let long = format!("@@ -1 +1 @@\n+{}\n", "wörter ".repeat(200));
         let kept = cut(&long, 300);
-        assert!(kept.chars().count() <= 300 && kept.starts_with("@@ -1 +1 @@\n+wörter wörter") && kept.ends_with("… (cut)\n"), "{kept}");
-        assert!(kept.chars().count() > 250, "nearly all of its share is used: {}", kept.chars().count());
+        assert!(
+            kept.chars().count() <= 300
+                && kept.starts_with("@@ -1 +1 @@\n+wörter wörter")
+                && kept.ends_with("… (cut)\n"),
+            "{kept}"
+        );
+        assert!(
+            kept.chars().count() > 250,
+            "nearly all of its share is used: {}",
+            kept.chars().count()
+        );
     }
 
     /// Of what the model answers, nothing is kept that says nothing; and a line that is
@@ -206,7 +299,15 @@ mod tests {
         }
         assert_eq!(tidy("Fix #12").as_deref(), Some("Fix #12"));
         let early = format!("Rewrite {}", "x".repeat(100));
-        assert_eq!(tidy(&early).as_deref(), Some("Rewrite"), "cut at the one word boundary there is");
-        assert_eq!(tidy(&"x".repeat(100)).unwrap().chars().count(), LINE, "no word to end at: cut at the length");
+        assert_eq!(
+            tidy(&early).as_deref(),
+            Some("Rewrite"),
+            "cut at the one word boundary there is"
+        );
+        assert_eq!(
+            tidy(&"x".repeat(100)).unwrap().chars().count(),
+            LINE,
+            "no word to end at: cut at the length"
+        );
     }
 }

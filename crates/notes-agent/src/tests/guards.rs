@@ -13,24 +13,46 @@ fn disk(app: &App, file: &str) -> String {
 }
 
 fn held(app: &App, file: &str) -> String {
-    app.core.vault.note(Path::new(file)).map(|n| n.text.clone()).unwrap_or_default()
+    app.core
+        .vault
+        .note(Path::new(file))
+        .map(|n| n.text.clone())
+        .unwrap_or_default()
 }
 
 /// The model asks for the edit `args`: the user is asked.
 fn propose(app: &mut App, args: Value) {
     let mut fx = vec![];
-    with_agent(&mut app.core, |agent, core| agent.call("edit".into(), args.as_object().unwrap().clone(), core, &mut (), &mut fx));
-    assert!(app.agent().session.asking.is_some(), "{:?}", results(app.agent()));
+    with_agent(&mut app.core, |agent, core| {
+        agent.call(
+            "edit".into(),
+            args.as_object().unwrap().clone(),
+            core,
+            &mut (),
+            &mut fx,
+        )
+    });
+    assert!(
+        app.agent().session.asking.is_some(),
+        "{:?}",
+        results(app.agent())
+    );
 }
 
 /// The user allows what is asked, this once: what the model is told of it.
 fn allow(app: &mut App) -> Result<String, String> {
     let mut fx = vec![];
-    with_agent(&mut app.core, |agent, core| agent.decide(core, Answer::Allow, &mut (), &mut fx));
-    results(app.agent()).last().cloned().expect("the tool was answered")
+    with_agent(&mut app.core, |agent, core| {
+        agent.decide(core, Answer::Allow, &mut (), &mut fx)
+    });
+    results(app.agent())
+        .last()
+        .cloned()
+        .expect("the tool was answered")
 }
 
-const BETTER: &str = r#"{"path": "Fruit.md", "old": "Pears are fine too.", "new": "Pears are better."}"#;
+const BETTER: &str =
+    r#"{"path": "Fruit.md", "old": "Pears are fine too.", "new": "Pears are better."}"#;
 
 /// An edit the user allowed is made of the text they were shown it for, and of no other:
 /// what was typed or written by another program since stays, and the model is told to ask
@@ -46,8 +68,14 @@ fn an_allowed_edit_is_not_made_of_another_text_than_it_was_shown_for() {
     let typed = format!("{FRUIT}\nA new paragraph.\n");
     app.core.vault.set_text(fruit, typed.clone());
     let told = allow(&mut app).unwrap_err();
-    assert!(told.contains("changed since this edit was proposed"), "{told}");
-    assert_eq!((held(&app, "Fruit.md"), disk(&app, "Fruit.md")), (typed.clone(), FRUIT.to_string()));
+    assert!(
+        told.contains("changed since this edit was proposed"),
+        "{told}"
+    );
+    assert_eq!(
+        (held(&app, "Fruit.md"), disk(&app, "Fruit.md")),
+        (typed.clone(), FRUIT.to_string())
+    );
     // asked anew for the text there is now: that one is made, with the paragraph
     propose(&mut app, better.clone());
     assert_eq!(allow(&mut app), Ok("Edited “Fruit.md”.\n".to_string()));
@@ -58,17 +86,30 @@ fn an_allowed_edit_is_not_made_of_another_text_than_it_was_shown_for() {
     propose(&mut app, better.clone());
     let theirs = format!("{FRUIT}\nFrom Obsidian.\n");
     std::fs::write(app.root.join("V/Fruit.md"), &theirs).unwrap();
-    assert!(allow(&mut app).unwrap_err().contains("changed since this edit was proposed"));
-    assert_eq!((held(&app, "Fruit.md"), disk(&app, "Fruit.md")), (theirs.clone(), theirs));
+    assert!(
+        allow(&mut app)
+            .unwrap_err()
+            .contains("changed since this edit was proposed")
+    );
+    assert_eq!(
+        (held(&app, "Fruit.md"), disk(&app, "Fruit.md")),
+        (theirs.clone(), theirs)
+    );
     assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty());
 
     // a file to make, whose name was taken meanwhile: that file stays
     let mut app = App::new("stale-made");
-    propose(&mut app, json!({"path": "New.md", "old": "", "new": "# Mine\n"}));
+    propose(
+        &mut app,
+        json!({"path": "New.md", "old": "", "new": "# Mine\n"}),
+    );
     std::fs::write(app.root.join("V/New.md"), "# Theirs\n").unwrap();
     let told = allow(&mut app).unwrap_err();
     assert!(told.contains("nothing was written"), "{told}");
-    assert_eq!((disk(&app, "New.md"), held(&app, "New.md")), ("# Theirs\n".to_string(), "# Theirs\n".to_string()));
+    assert_eq!(
+        (disk(&app, "New.md"), held(&app, "New.md")),
+        ("# Theirs\n".to_string(), "# Theirs\n".to_string())
+    );
 
     // nothing changed: made as shown
     let mut app = App::new("stale-none");
@@ -85,7 +126,8 @@ fn a_note_that_is_not_on_disk_is_not_said_to_be_written() {
     let fruit = Path::new("Fruit.md");
     let write = |app: &mut App, text: &str, was: &str| {
         let mut out = vec![];
-        let done = notes_script::write_file(&mut app.core, fruit, text, Some(was), &mut (), &mut out);
+        let done =
+            notes_script::write_file(&mut app.core, fruit, text, Some(was), &mut (), &mut out);
         (done, out)
     };
 
@@ -95,8 +137,16 @@ fn a_note_that_is_not_on_disk_is_not_said_to_be_written() {
     let (done, out) = write(&mut app, "new\n", FRUIT);
     DENY_SAVE.set(false);
     assert!(done.unwrap_err().contains("not saved"));
-    assert!(out.iter().any(|e| matches!(e, Effect::Error { file: Some(f), .. } if f == fruit)), "the frontend hears of it too: {out:?}");
-    assert!(held(&app, "Fruit.md") == "new\n" && disk(&app, "Fruit.md") == FRUIT && app.core.vault.dirty().contains_key(fruit));
+    assert!(
+        out.iter()
+            .any(|e| matches!(e, Effect::Error { file: Some(f), .. } if f == fruit)),
+        "the frontend hears of it too: {out:?}"
+    );
+    assert!(
+        held(&app, "Fruit.md") == "new\n"
+            && disk(&app, "Fruit.md") == FRUIT
+            && app.core.vault.dirty().contains_key(fruit)
+    );
     app.core.flush(&mut ());
     assert_eq!(disk(&app, "Fruit.md"), "new\n");
 
@@ -107,7 +157,11 @@ fn a_note_that_is_not_on_disk_is_not_said_to_be_written() {
     BEFORE_VAULT_WRITE.set(None);
     assert!(done.unwrap_err().contains("not saved"));
     assert!(out.contains(&Effect::Conflict(fruit.into())), "{out:?}");
-    assert!(held(&app, "Fruit.md") == "ours\n" && disk(&app, "Fruit.md") == "theirs\n" && app.core.vault.conflicts() == [fruit.to_path_buf()]);
+    assert!(
+        held(&app, "Fruit.md") == "ours\n"
+            && disk(&app, "Fruit.md") == "theirs\n"
+            && app.core.vault.conflicts() == [fruit.to_path_buf()]
+    );
     // and while the user has not answered, nothing makes the version here another one
     let (done, _) = write(&mut app, "again\n", "ours\n");
     assert!(done.unwrap_err().contains("waits for the user's answer"));
@@ -124,8 +178,16 @@ fn a_note_that_is_not_on_disk_is_not_said_to_be_written() {
         app.core.vault.set_text(plan, "# Plan\n\ntyped\n".into());
         let (done, out) = write(&mut app, "new\n", FRUIT);
         assert_eq!(done, Ok(()));
-        assert!(out.iter().any(|e| matches!(e, Effect::Error { file: Some(f), .. } if f == plan)), "{out:?}");
-        assert!(disk(&app, "Fruit.md") == "new\n" && app.core.vault.dirty().contains_key(plan) && !app.core.vault.dirty().contains_key(fruit));
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::Error { file: Some(f), .. } if f == plan)),
+            "{out:?}"
+        );
+        assert!(
+            disk(&app, "Fruit.md") == "new\n"
+                && app.core.vault.dirty().contains_key(plan)
+                && !app.core.vault.dirty().contains_key(fruit)
+        );
     }
 }
 
@@ -135,12 +197,25 @@ fn a_note_that_is_not_on_disk_is_not_said_to_be_written() {
 fn a_file_that_is_no_note_is_written_only_over_what_was_read() {
     let mut app = App::new("stale-file");
     let csv = Path::new("Projects/data.csv");
-    propose(&mut app, json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}));
+    propose(
+        &mut app,
+        json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}),
+    );
     std::fs::write(app.root.join("V").join(csv), "a,b\n1,2\n5,6\n").unwrap();
-    assert!(allow(&mut app).unwrap_err().contains("changed since this edit was proposed"));
+    assert!(
+        allow(&mut app)
+            .unwrap_err()
+            .contains("changed since this edit was proposed")
+    );
     assert_eq!(disk(&app, "Projects/data.csv"), "a,b\n1,2\n5,6\n");
-    propose(&mut app, json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}));
-    assert_eq!(allow(&mut app), Ok("Edited “Projects/data.csv”.\n".to_string()));
+    propose(
+        &mut app,
+        json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}),
+    );
+    assert_eq!(
+        allow(&mut app),
+        Ok("Edited “Projects/data.csv”.\n".to_string())
+    );
     assert_eq!(disk(&app, "Projects/data.csv"), "a,b\n3,4\n5,6\n");
 }
 
@@ -150,7 +225,10 @@ fn a_file_that_is_no_note_is_written_only_over_what_was_read() {
 #[test]
 fn a_file_changed_after_the_edit_was_checked_is_not_written_over() {
     let mut app = App::new("stale-late");
-    propose(&mut app, json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}));
+    propose(
+        &mut app,
+        json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}),
+    );
     // (a sync tool adds a row, right before the vault writes)
     BEFORE_VAULT_WRITE.set(Some(|at| {
         let mut text = std::fs::read_to_string(at).unwrap();
@@ -160,11 +238,24 @@ fn a_file_changed_after_the_edit_was_checked_is_not_written_over() {
     let told = allow(&mut app);
     BEFORE_VAULT_WRITE.set(None);
     let told = told.unwrap_err();
-    assert!(told.contains("changed since this edit was proposed"), "{told}");
-    assert_eq!(disk(&app, "Projects/data.csv"), "a,b\n1,2\n5,6\n", "the row is there, and the edit is not");
+    assert!(
+        told.contains("changed since this edit was proposed"),
+        "{told}"
+    );
+    assert_eq!(
+        disk(&app, "Projects/data.csv"),
+        "a,b\n1,2\n5,6\n",
+        "the row is there, and the edit is not"
+    );
     // proposed anew, for the file as it is now: made, with the row
-    propose(&mut app, json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}));
-    assert_eq!(allow(&mut app), Ok("Edited “Projects/data.csv”.\n".to_string()));
+    propose(
+        &mut app,
+        json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}),
+    );
+    assert_eq!(
+        allow(&mut app),
+        Ok("Edited “Projects/data.csv”.\n".to_string())
+    );
     assert_eq!(disk(&app, "Projects/data.csv"), "a,b\n3,4\n5,6\n");
 }
 
@@ -173,14 +264,35 @@ fn a_file_changed_after_the_edit_was_checked_is_not_written_over() {
 #[test]
 fn a_file_moved_away_after_the_edit_was_checked_is_not_made_anew() {
     let mut app = App::new("stale-moved");
-    propose(&mut app, json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}));
-    BEFORE_VAULT_WRITE.set(Some(|at| std::fs::rename(at, at.with_file_name("moved.csv")).unwrap()));
+    propose(
+        &mut app,
+        json!({"path": "Projects/data.csv", "old": "1,2", "new": "3,4"}),
+    );
+    BEFORE_VAULT_WRITE.set(Some(|at| {
+        std::fs::rename(at, at.with_file_name("moved.csv")).unwrap()
+    }));
     let told = allow(&mut app);
     BEFORE_VAULT_WRITE.set(None);
     let told = told.unwrap_err();
-    assert!(told.contains("moved away or deleted") && told.contains("not written"), "{told}");
-    assert_eq!((disk(&app, "Projects/moved.csv").as_str(), app.root.join("V/Projects/data.csv").exists()), ("a,b\n1,2\n", false));
-    assert!(app.core.vault.files.iter().any(|f| f == Path::new("Projects/moved.csv")), "the vault was read again");
+    assert!(
+        told.contains("moved away or deleted") && told.contains("not written"),
+        "{told}"
+    );
+    assert_eq!(
+        (
+            disk(&app, "Projects/moved.csv").as_str(),
+            app.root.join("V/Projects/data.csv").exists()
+        ),
+        ("a,b\n1,2\n", false)
+    );
+    assert!(
+        app.core
+            .vault
+            .files
+            .iter()
+            .any(|f| f == Path::new("Projects/moved.csv")),
+        "the vault was read again"
+    );
 }
 
 /// A note that was moved away after the edit was found to fit it is not made anew where it
@@ -191,18 +303,30 @@ fn a_file_moved_away_after_the_edit_was_checked_is_not_made_anew() {
 fn a_note_moved_away_after_the_edit_was_checked_is_not_made_anew() {
     let better: Value = serde_json::from_str(BETTER).unwrap();
     let (fruit, moved) = (Path::new("Fruit.md"), Path::new("Moved.md"));
-    let gone = |app: &App| !app.root.join("V/Fruit.md").exists() && app.core.vault.note(fruit).is_none() && app.core.vault.dirty().is_empty();
+    let gone = |app: &App| {
+        !app.root.join("V/Fruit.md").exists()
+            && app.core.vault.note(fruit).is_none()
+            && app.core.vault.dirty().is_empty()
+    };
 
     // moved between the check and the write
     let mut app = App::new("note-moved");
     propose(&mut app, better.clone());
-    BEFORE_VAULT_WRITE.set(Some(|at| std::fs::rename(at, at.with_file_name("Moved.md")).unwrap()));
+    BEFORE_VAULT_WRITE.set(Some(|at| {
+        std::fs::rename(at, at.with_file_name("Moved.md")).unwrap()
+    }));
     let told = allow(&mut app);
     BEFORE_VAULT_WRITE.set(None);
     let told = told.unwrap_err();
-    assert!(told.contains("moved away or deleted") && told.contains("nothing was written"), "{told}");
+    assert!(
+        told.contains("moved away or deleted") && told.contains("nothing was written"),
+        "{told}"
+    );
     assert_eq!(disk(&app, "Moved.md"), FRUIT, "the note as it was moved");
-    assert!(gone(&app) && app.core.vault.note(moved).is_some(), "the vault was read again");
+    assert!(
+        gone(&app) && app.core.vault.note(moved).is_some(),
+        "the vault was read again"
+    );
     // and no later save makes it anew
     app.core.flush(&mut ());
     app.frame(Instant::now() + Duration::from_secs(60));
@@ -232,19 +356,31 @@ fn a_note_moved_away_after_the_edit_was_checked_is_not_made_anew() {
     app.core.vault.set_text(fruit, typed.clone());
     std::fs::rename(app.root.join("V/Fruit.md"), app.root.join("V/Moved.md")).unwrap();
     app.core.flush(&mut ());
-    assert_eq!((disk(&app, "Fruit.md"), disk(&app, "Moved.md")), (typed, FRUIT.to_string()));
+    assert_eq!(
+        (disk(&app, "Fruit.md"), disk(&app, "Moved.md")),
+        (typed, FRUIT.to_string())
+    );
 }
 
 /// The folder the sessions of the test's vault are kept in.
 #[cfg(unix)]
 fn sessions_dir(app: &App) -> PathBuf {
-    std::fs::read_dir(app.root.join("data/agent-sessions")).unwrap().flatten().next().expect("a session was kept").path()
+    std::fs::read_dir(app.root.join("data/agent-sessions"))
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("a session was kept")
+        .path()
 }
 
 #[cfg(unix)]
 fn writable(dir: &Path, on: bool) {
     use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if on { 0o755 } else { 0o555 })).unwrap();
+    std::fs::set_permissions(
+        dir,
+        std::fs::Permissions::from_mode(if on { 0o755 } else { 0o555 }),
+    )
+    .unwrap();
 }
 
 /// A session that is deleted ends as one that is left for a new one: what was allowed for it
@@ -254,7 +390,11 @@ fn writable(dir: &Path, on: bool) {
 #[cfg(unix)]
 #[test]
 fn a_deleted_session_takes_what_was_allowed_for_it_along() {
-    let stub = Stub::start((1..=3).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
+    let stub = Stub::start(
+        (1..=3)
+            .map(|n| answer(Kind::OpenAi, &format!("Answer {n}.")))
+            .collect(),
+    );
     let mut app = App::new("delete");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
     app.ask("First");
@@ -263,32 +403,69 @@ fn a_deleted_session_takes_what_was_allowed_for_it_along() {
     app.ask("Second");
     let second = app.agent().session.id.clone();
     app.agent_mut().allowed.allow_session(Change::Edit);
-    with_agent(&mut app.core, |agent, core| agent.set_always(core, Change::PythonNotes, true)).unwrap().unwrap();
+    with_agent(&mut app.core, |agent, core| {
+        agent.set_always(core, Change::PythonNotes, true)
+    })
+    .unwrap()
+    .unwrap();
     notes_core::agent::Host::set_model(app.agent_mut(), "other-model".into());
 
     // another session is deleted: the one there is keeps what it was allowed
     let fx = app.core.run(Command::AgentDelete(first.clone()), &mut ());
-    assert!(!fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{fx:?}");
-    assert!(app.agent().session.id == second && app.agent().allowed.has(Change::Edit) && app.agent().model() == "other-model");
-    assert_eq!(app.agent().sessions(&app.core).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [second.as_str()]);
+    assert!(
+        !fx.iter().any(|e| matches!(e, Effect::Error { .. })),
+        "{fx:?}"
+    );
+    assert!(
+        app.agent().session.id == second
+            && app.agent().allowed.has(Change::Edit)
+            && app.agent().model() == "other-model"
+    );
+    assert_eq!(
+        app.agent()
+            .sessions(&app.core)
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        [second.as_str()]
+    );
 
     // its file cannot be taken away: told through the command, and all of it stays
     let dir = sessions_dir(&app);
     writable(&dir, false);
     let fx = app.core.run(Command::AgentDelete(second.clone()), &mut ());
     writable(&dir, true);
-    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("could not be deleted"))), "{fx:?}");
-    assert!(app.agent().session.id == second && app.agent().session.items.len() == 2 && app.agent().allowed.has(Change::Edit));
+    assert!(
+        fx.iter().any(
+            |e| matches!(e, Effect::Error { msg, .. } if msg.contains("could not be deleted"))
+        ),
+        "{fx:?}"
+    );
+    assert!(
+        app.agent().session.id == second
+            && app.agent().session.items.len() == 2
+            && app.agent().allowed.has(Change::Edit)
+    );
     assert_eq!(app.agent().sessions(&app.core).len(), 1);
 
     // deleted: a new one, with nothing of it but what is always allowed in the vault
     let fx = app.core.run(Command::AgentDelete(second), &mut ());
-    assert!(!fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{fx:?}");
+    assert!(
+        !fx.iter().any(|e| matches!(e, Effect::Error { .. })),
+        "{fx:?}"
+    );
     let agent = app.agent();
-    assert!(agent.session.id.is_empty() && agent.session.items.is_empty() && agent.model() == "stub-model");
+    assert!(
+        agent.session.id.is_empty()
+            && agent.session.items.is_empty()
+            && agent.model() == "stub-model"
+    );
     assert!(!agent.allowed.has(Change::Edit) && agent.allowed.has(Change::PythonNotes));
     app.frame(Instant::now());
-    assert!(app.agent().sessions(&app.core).is_empty(), "nothing keeps it again");
+    assert!(
+        app.agent().sessions(&app.core).is_empty(),
+        "nothing keeps it again"
+    );
 }
 
 /// A session that cannot be kept is not given up: it counts as unkept until it is in its
@@ -298,7 +475,11 @@ fn a_deleted_session_takes_what_was_allowed_for_it_along() {
 #[cfg(unix)]
 #[test]
 fn a_session_that_cannot_be_kept_stays_until_its_vault_is_left() {
-    let stub = Stub::start((1..=3).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
+    let stub = Stub::start(
+        (1..=3)
+            .map(|n| answer(Kind::OpenAi, &format!("Answer {n}.")))
+            .collect(),
+    );
     let mut app = App::new("unkept");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
     app.ask("First");
@@ -314,38 +495,90 @@ fn a_session_that_cannot_be_kept_stays_until_its_vault_is_left() {
     assert!(app.send("Third"));
     let (now, mut told) = (Instant::now(), 0);
     while app.agent().running() {
-        told += app.frame(now).iter().filter(|e| matches!(e, Effect::Error { .. })).count();
+        told += app
+            .frame(now)
+            .iter()
+            .filter(|e| matches!(e, Effect::Error { .. }))
+            .count();
         std::thread::sleep(Duration::from_millis(1));
     }
-    told += (0..20).flat_map(|_| app.frame(now)).filter(|e| matches!(e, Effect::Error { .. })).count();
+    told += (0..20)
+        .flat_map(|_| app.frame(now))
+        .filter(|e| matches!(e, Effect::Error { .. }))
+        .count();
     assert_eq!(told, 1, "told once, not with every frame");
-    assert_eq!(store::load(&vault, &second).unwrap().items.len(), 2, "the file holds the turn before");
+    assert_eq!(
+        store::load(&vault, &second).unwrap().items.len(),
+        2,
+        "the file holds the turn before"
+    );
 
     // nothing takes its place meanwhile: a new session, another one, itself again
     let fx = app.core.run(Command::AgentNew, &mut ());
-    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("stays open"))), "{fx:?}");
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("stays open"))),
+        "{fx:?}"
+    );
     let fx = app.core.run(Command::AgentResume(first.clone()), &mut ());
-    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("stays open"))), "{fx:?}");
-    assert!(app.core.run(Command::AgentResume(second.clone()), &mut ()).is_empty(), "the one there is, as it is");
-    assert_eq!((app.agent().session.id.as_str(), app.agent().session.items.len()), (second.as_str(), 4));
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("stays open"))),
+        "{fx:?}"
+    );
+    assert!(
+        app.core
+            .run(Command::AgentResume(second.clone()), &mut ())
+            .is_empty(),
+        "the one there is, as it is"
+    );
+    assert_eq!(
+        (
+            app.agent().session.id.as_str(),
+            app.agent().session.items.len()
+        ),
+        (second.as_str(), 4)
+    );
 
     // its vault is left: what its file does not hold is lost, which is told
     let other = app.root.join("W");
     std::fs::create_dir_all(&other).unwrap();
     app.core.open_vault(other.clone(), &mut ());
     let fx = app.frame(now);
-    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("is lost"))), "{fx:?}");
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("is lost"))),
+        "{fx:?}"
+    );
     assert!(app.agent().session.items.is_empty());
     writable(&dir, true);
     app.frame(now + RETRY * 2);
-    assert_eq!(store::load(&vault, &second).expect("as it was last kept").items.len(), 2);
+    assert_eq!(
+        store::load(&vault, &second)
+            .expect("as it was last kept")
+            .items
+            .len(),
+        2
+    );
     assert!(store::list(&other).is_empty() && app.agent().session.items.is_empty());
 
     // and as its file has it, it is the one its vault opens with again, once
     app.core.open_vault(vault.clone(), &mut ());
     app.frame(now + RETRY * 2);
-    assert_eq!((app.agent().session.id.as_str(), app.agent().session.items.len()), (second.as_str(), 2));
-    assert_eq!(store::list(&vault).iter().filter(|s| s.id == second).count(), 1);
+    assert_eq!(
+        (
+            app.agent().session.id.as_str(),
+            app.agent().session.items.len()
+        ),
+        (second.as_str(), 2)
+    );
+    assert_eq!(
+        store::list(&vault)
+            .iter()
+            .filter(|s| s.id == second)
+            .count(),
+        1
+    );
 }
 
 /// A file read from disk is read as far as it is asked for, and no further: a long log
@@ -384,60 +617,127 @@ fn a_file_is_read_no_further_than_it_is_asked_for() {
     };
 
     // a log of some megabytes: its first line, and a part from its middle
-    let log: String = (1..=200_000).map(|n| format!("line {n} of the log\n")).collect();
+    let log: String = (1..=200_000)
+        .map(|n| format!("line {n} of the log\n"))
+        .collect();
     assert!(log.len() > 4_000_000);
     let (given, taken) = read(log.as_bytes(), 1, 1);
-    assert_eq!(given.unwrap(), "    1\tline 1 of the log\n[Lines 1 to 1, and there are more: read on with offset 2.]\n");
+    assert_eq!(
+        given.unwrap(),
+        "    1\tline 1 of the log\n[Lines 1 to 1, and there are more: read on with offset 2.]\n"
+    );
     assert_eq!(taken, "line 1 of the log\n".len());
     let (given, taken) = read(log.as_bytes(), 1000, 2);
-    assert_eq!(given.unwrap(), " 1000\tline 1000 of the log\n 1001\tline 1001 of the log\n[Lines 1000 to 1001, and there are more: read on with offset 1002.]\n");
+    assert_eq!(
+        given.unwrap(),
+        " 1000\tline 1000 of the log\n 1001\tline 1001 of the log\n[Lines 1000 to 1001, and there are more: read on with offset 1002.]\n"
+    );
     assert!(taken < 30_000, "{taken}");
     // its end, and past it
     let (given, _) = read(log.as_bytes(), 200_000, 5);
     assert_eq!(given.unwrap(), "200000\tline 200000 of the log\n");
-    assert_eq!(read(log.as_bytes(), 200_001, 5).0.unwrap_err(), "“log” has 200000 lines: there is no line 200001.");
+    assert_eq!(
+        read(log.as_bytes(), 200_001, 5).0.unwrap_err(),
+        "“log” has 200000 lines: there is no line 200001."
+    );
     assert_eq!(read(b"", 3, 5).0.unwrap(), "“log” is empty.\n");
     assert_eq!(read(b"a\r\nb", 1, 5).0.unwrap(), "    1\ta\n    2\tb\n");
 
     // more lines than a tool may give at once: whole lines, and where to read on
     let (given, taken) = read(log.as_bytes(), 1, usize::MAX);
     let given = given.unwrap();
-    let last = given.lines().rev().nth(1).unwrap().trim_start().split('\t').next().unwrap().parse::<usize>().unwrap();
-    assert!(given.len() <= tools::max_bytes() && given.ends_with(&format!("[Lines 1 to {last}, and there are more: read on with offset {}.]\n", last + 1)), "{}", &given[given.len() - 200..]);
+    let last = given
+        .lines()
+        .rev()
+        .nth(1)
+        .unwrap()
+        .trim_start()
+        .split('\t')
+        .next()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(
+        given.len() <= tools::max_bytes()
+            && given.ends_with(&format!(
+                "[Lines 1 to {last}, and there are more: read on with offset {}.]\n",
+                last + 1
+            )),
+        "{}",
+        &given[given.len() - 200..]
+    );
     assert!(taken < tools::max_bytes() + 4096, "{taken}");
-    assert_eq!(tools::bounded(given.clone()), given, "nothing is cut from it afterwards");
+    assert_eq!(
+        tools::bounded(given.clone()),
+        given,
+        "nothing is cut from it afterwards"
+    );
 
     // one line longer than a tool may give: its start, at a character, said to be that
     let long = "ä".repeat(3_000_000) + "\nnext\n";
     let looked = |text: &[u8], first: usize| {
         let mut from = Counted(text, 0, 0);
-        let given = tools::numbered("log", &mut from, first, 10, None).unwrap().unwrap();
+        let given = tools::numbered("log", &mut from, first, 10, None)
+            .unwrap()
+            .unwrap();
         (given, from.2)
     };
     let (given, seen) = looked(long.as_bytes(), 1);
-    assert!(given.len() <= tools::max_bytes() && given.starts_with("    1\tää"), "{}", given.len());
+    assert!(
+        given.len() <= tools::max_bytes() && given.starts_with("    1\tää"),
+        "{}",
+        given.len()
+    );
     // (it is not said that lines follow: that was not looked for)
     assert!(given.ends_with("ä\n[Line 1 is longer than a tool may give: this is its start. Whether lines follow it was not looked for: read on with offset 2.]\n"), "{}", &given[given.len() - 200..]);
     // the line is read as far as it is given, and no further than a reader looks ahead
-    assert!(seen <= tools::max_bytes() + PIECE, "{seen} of {}", long.len());
+    assert!(
+        seen <= tools::max_bytes() + PIECE,
+        "{seen} of {}",
+        long.len()
+    );
     // the same for a file that is one line and nothing else, as a JSON file is
     let (alone, seen) = looked(&long.as_bytes()[..3_000_000], 1);
-    assert!(alone.ends_with("read on with offset 2.]\n") && seen <= tools::max_bytes() + PIECE, "{seen}");
-    assert_eq!(read(&long.as_bytes()[..3_000_000], 2, 10).0.unwrap_err(), "“log” has 1 lines: there is no line 2.");
+    assert!(
+        alone.ends_with("read on with offset 2.]\n") && seen <= tools::max_bytes() + PIECE,
+        "{seen}"
+    );
+    assert_eq!(
+        read(&long.as_bytes()[..3_000_000], 2, 10).0.unwrap_err(),
+        "“log” has 1 lines: there is no line 2."
+    );
     assert_eq!(read(long.as_bytes(), 2, 10).0.unwrap(), "    2\tnext\n");
     // where the lines are counted already, that says what follows
-    let known = |text: &[u8], total: usize| tools::numbered("log", &mut &text[..], 1, 10, Some(total)).unwrap().unwrap();
+    let known = |text: &[u8], total: usize| {
+        tools::numbered("log", &mut &text[..], 1, 10, Some(total))
+            .unwrap()
+            .unwrap()
+    };
     assert!(known(long.as_bytes(), 2).ends_with("ä\n[Line 1 is longer than a tool may give: this is its start.]\n[Lines 1 to 1 of 2: read on with offset 2.]\n"));
-    assert!(known(&long.as_bytes()[..3_000_000], 1).ends_with("ä\n[Line 1 is longer than a tool may give: this is its start.]\n"));
+    assert!(
+        known(&long.as_bytes()[..3_000_000], 1)
+            .ends_with("ä\n[Line 1 is longer than a tool may give: this is its start.]\n")
+    );
     // a line that is as long as a tool may give, to the byte, is whole
     let fits = "x".repeat(tools::max_bytes() - tools::READ_NOTES - 8);
-    assert_eq!(read(format!("{fits}\r\nnext\n").as_bytes(), 1, 1).0.unwrap(), format!("    1\t{fits}\n[Lines 1 to 1, and there are more: read on with offset 2.]\n"));
+    assert_eq!(
+        read(format!("{fits}\r\nnext\n").as_bytes(), 1, 1)
+            .0
+            .unwrap(),
+        format!("    1\t{fits}\n[Lines 1 to 1, and there are more: read on with offset 2.]\n")
+    );
     // and after other lines it begins the next part
     let after = format!("first\n{long}");
-    assert_eq!(read(after.as_bytes(), 1, 10).0.unwrap(), "    1\tfirst\n[Lines 1 to 1, and there are more: read on with offset 2.]\n");
+    assert_eq!(
+        read(after.as_bytes(), 1, 10).0.unwrap(),
+        "    1\tfirst\n[Lines 1 to 1, and there are more: read on with offset 2.]\n"
+    );
     // no limit in the settings: all of it
     use notes_core::content::{Limits, set_limits};
-    set_limits(Limits { agent_kb: 0, ..Limits::DEFAULT });
+    set_limits(Limits {
+        agent_kb: 0,
+        ..Limits::DEFAULT
+    });
     let whole = read(long.as_bytes(), 1, 10).0.unwrap();
     set_limits(Limits::DEFAULT);
     assert_eq!(whole.len(), "    1\t".len() + long.len() + "    2\t".len());
@@ -447,16 +747,35 @@ fn a_file_is_read_no_further_than_it_is_asked_for() {
     // the tool itself: a file on disk by parts, an edit of it seen, and what is typed into a note
     let app = App::new("read-disk");
     let run = |name: &str, args: Value| tools::run(&app.core, &(), name, args.as_object().unwrap());
-    assert_eq!(run("read", json!({"path": "Projects/data.csv"})).unwrap(), "    1\ta,b\n    2\t1,2\n");
-    assert_eq!(run("read", json!({"path": "Projects/data.csv", "limit": 1})).unwrap(), "    1\ta,b\n[Lines 1 to 1, and there are more: read on with offset 2.]\n");
-    assert!(run("read", json!({"path": "Projects/data.csv", "offset": 9})).unwrap_err().contains("has 2 lines: there is no line 9"));
+    assert_eq!(
+        run("read", json!({"path": "Projects/data.csv"})).unwrap(),
+        "    1\ta,b\n    2\t1,2\n"
+    );
+    assert_eq!(
+        run("read", json!({"path": "Projects/data.csv", "limit": 1})).unwrap(),
+        "    1\ta,b\n[Lines 1 to 1, and there are more: read on with offset 2.]\n"
+    );
+    assert!(
+        run("read", json!({"path": "Projects/data.csv", "offset": 9}))
+            .unwrap_err()
+            .contains("has 2 lines: there is no line 9")
+    );
     std::fs::write(app.root.join("V/Projects/blob.txt"), b"\xff\xfe\x00").unwrap();
     let mut app = app;
     app.core.rescan(&mut ());
-    app.core.vault.set_text(Path::new("Fruit.md"), "typed\n".into());
+    app.core
+        .vault
+        .set_text(Path::new("Fruit.md"), "typed\n".into());
     let run = |name: &str, args: Value| tools::run(&app.core, &(), name, args.as_object().unwrap());
-    assert!(run("read", json!({"path": "Projects/blob.txt"})).unwrap_err().contains("no text file"));
-    assert_eq!(run("read", json!({"path": "Fruit.md"})).unwrap(), "    1\ttyped\n");
+    assert!(
+        run("read", json!({"path": "Projects/blob.txt"}))
+            .unwrap_err()
+            .contains("no text file")
+    );
+    assert_eq!(
+        run("read", json!({"path": "Fruit.md"})).unwrap(),
+        "    1\ttyped\n"
+    );
 }
 
 /// A session that cannot be kept is not left for another, and nothing of it is ended for
@@ -465,15 +784,28 @@ fn a_file_is_read_no_further_than_it_is_asked_for() {
 #[cfg(unix)]
 #[test]
 fn a_switch_that_fails_ends_nothing_of_the_session() {
-    let held = Reply::Stream(vec![Part::Send(openai::open() + &openai::text("Three.")), Part::Hold, Part::Send(openai::close("stop", 10, 2))]);
-    let stub = Stub::start(vec![answer(Kind::OpenAi, "One."), answer(Kind::OpenAi, "Two."), held, answer(Kind::OpenAi, "Four.")]);
+    let held = Reply::Stream(vec![
+        Part::Send(openai::open() + &openai::text("Three.")),
+        Part::Hold,
+        Part::Send(openai::close("stop", 10, 2)),
+    ]);
+    let stub = Stub::start(vec![
+        answer(Kind::OpenAi, "One."),
+        answer(Kind::OpenAi, "Two."),
+        held,
+        answer(Kind::OpenAi, "Four."),
+    ]);
     let mut app = App::new("switch");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
     app.ask("First");
     let first = app.agent().session.id.clone();
     app.agent_mut().new_session().unwrap();
     app.ask("Second");
-    let (second, vault, dir) = (app.agent().session.id.clone(), app.root.join("V"), sessions_dir(&app));
+    let (second, vault, dir) = (
+        app.agent().session.id.clone(),
+        app.root.join("V"),
+        sessions_dir(&app),
+    );
     assert!(app.send("Third"));
     app.until(Instant::now(), |a| a.session.items.len() == 4);
     assert!(app.send("Fourth"), "taken while the turn runs");
@@ -481,22 +813,50 @@ fn a_switch_that_fails_ends_nothing_of_the_session() {
     writable(&dir, false);
     for leave in [Command::AgentNew, Command::AgentResume(first.clone())] {
         let fx = app.core.run(leave.clone(), &mut ());
-        assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("stays open"))), "{leave:?}: {fx:?}");
+        assert!(
+            fx.iter()
+                .any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("stays open"))),
+            "{leave:?}: {fx:?}"
+        );
         let agent = app.agent();
-        assert!(agent.running() && agent.session.id == second, "{leave:?}: the turn runs on");
-        assert_eq!(agent.session.queued, ["Fourth".to_string()], "{leave:?}: and the message still waits");
+        assert!(
+            agent.running() && agent.session.id == second,
+            "{leave:?}: the turn runs on"
+        );
+        assert_eq!(
+            agent.session.queued,
+            ["Fourth".to_string()],
+            "{leave:?}: and the message still waits"
+        );
     }
     // the turn ends: what waited is sent, once
     stub.release();
-    app.until(Instant::now(), |a| !a.running() && a.session.queued.is_empty() && a.session.items.len() == 6);
-    let said: Vec<String> = app.agent().session.items.iter().map(|i| match i { Item::User(t) | Item::Text(t) => t.clone(), other => format!("{other:?}") }).collect();
-    assert_eq!(said, ["Second", "Two.", "Third", "Three.", "Fourth", "Four."]);
+    app.until(Instant::now(), |a| {
+        !a.running() && a.session.queued.is_empty() && a.session.items.len() == 6
+    });
+    let said: Vec<String> = app
+        .agent()
+        .session
+        .items
+        .iter()
+        .map(|i| match i {
+            Item::User(t) | Item::Text(t) => t.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        said,
+        ["Second", "Two.", "Third", "Three.", "Fourth", "Four."]
+    );
     assert_eq!(stub.asked().len(), 4);
 
     // it can be kept again: left as asked, with all that was said in it kept
     writable(&dir, true);
     let fx = app.core.run(Command::AgentResume(first.clone()), &mut ());
-    assert!(!fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{fx:?}");
+    assert!(
+        !fx.iter().any(|e| matches!(e, Effect::Error { .. })),
+        "{fx:?}"
+    );
     assert_eq!(app.agent().session.id, first);
     assert_eq!(store::load(&vault, &second).unwrap().items.len(), 6);
 }
@@ -508,11 +868,19 @@ fn a_switch_that_fails_ends_nothing_of_the_session() {
 #[test]
 fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
     use notes_core::app::Loss;
-    let stub = Stub::start((1..=4).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
+    let stub = Stub::start(
+        (1..=4)
+            .map(|n| answer(Kind::OpenAi, &format!("Answer {n}.")))
+            .collect(),
+    );
     let mut app = App::new("quit");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
     app.ask("First");
-    let (id, vault, dir) = (app.agent().session.id.clone(), app.root.join("V"), sessions_dir(&app));
+    let (id, vault, dir) = (
+        app.agent().session.id.clone(),
+        app.root.join("V"),
+        sessions_dir(&app),
+    );
     let kept = |n: usize| assert_eq!(store::load(&vault, &id).unwrap().items.len(), n);
 
     // the session there is: its turn was not kept, the folder is back, and the app is quit
@@ -531,7 +899,14 @@ fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
     writable(&dir, false);
     app.ask("Third");
     let (quit, fx) = app.core.shutdown(&mut ());
-    assert_eq!(quit, Loss { sessions: true, ..Loss::default() }, "{fx:?}");
+    assert_eq!(
+        quit,
+        Loss {
+            sessions: true,
+            ..Loss::default()
+        },
+        "{fx:?}"
+    );
     assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("could not be kept") && msg.contains("Quitting now loses"))), "{fx:?}");
     assert_eq!(app.core.at_stake(&()), quit);
     // (no one to ask: said for whoever started the program)
@@ -546,14 +921,24 @@ fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
 #[test]
 fn quitting_while_an_answer_comes_keeps_what_was_shown_of_it() {
     use notes_core::app::Loss;
-    let stream = Reply::Stream(vec![Part::Send(openai::open()), Part::Hold, Part::Send(openai::text("Half an ")), Part::Hold, Part::Send(openai::text("answer.") + &openai::close("stop", 10, 2))]);
+    let stream = Reply::Stream(vec![
+        Part::Send(openai::open()),
+        Part::Hold,
+        Part::Send(openai::text("Half an ")),
+        Part::Hold,
+        Part::Send(openai::text("answer.") + &openai::close("stop", 10, 2)),
+    ]);
     let stub = Stub::start(vec![stream]);
     let mut app = App::new("quit-stream");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
     assert!(app.send("First"));
     app.until(Instant::now(), |a| !a.unsaved && !a.session.id.is_empty());
     let (id, vault) = (app.agent().session.id.clone(), app.root.join("V"));
-    assert_eq!(store::load(&vault, &id).unwrap().items, [Item::User("First".into())], "the message is kept");
+    assert_eq!(
+        store::load(&vault, &id).unwrap().items,
+        [Item::User("First".into())],
+        "the message is kept"
+    );
 
     // a part of the answer comes, and is shown; nothing has kept it
     stub.release();
@@ -562,20 +947,54 @@ fn quitting_while_an_answer_comes_keeps_what_was_shown_of_it() {
     let (quit, fx) = app.core.shutdown(&mut ());
     assert_eq!(quit, Loss::default(), "{fx:?}");
     let kept = store::load(&vault, &id).unwrap();
-    assert_eq!(kept.items, [Item::User("First".into()), Item::Text("Half an ".into())]);
-    let said = |history: &[Message]| serde_json::to_string(history).unwrap().matches("Half an ").count();
-    assert_eq!((said(&kept.history), kept.history.len()), (1, 2), "{:?}", kept.history);
+    assert_eq!(
+        kept.items,
+        [Item::User("First".into()), Item::Text("Half an ".into())]
+    );
+    let said = |history: &[Message]| {
+        serde_json::to_string(history)
+            .unwrap()
+            .matches("Half an ")
+            .count()
+    };
+    assert_eq!(
+        (said(&kept.history), kept.history.len()),
+        (1, 2),
+        "{:?}",
+        kept.history
+    );
 
     // the app stays after all, and the answer comes whole: nothing of it is there twice
     stub.release();
     app.until(Instant::now(), |a| !a.running() && !a.unsaved);
     let kept = store::load(&vault, &id).unwrap();
-    assert_eq!(kept.items, [Item::User("First".into()), Item::Text("Half an answer.".into())]);
-    assert_eq!((said(&kept.history), kept.history.len()), (1, 2), "{:?}", kept.history);
+    assert_eq!(
+        kept.items,
+        [
+            Item::User("First".into()),
+            Item::Text("Half an answer.".into())
+        ]
+    );
+    assert_eq!(
+        (said(&kept.history), kept.history.len()),
+        (1, 2),
+        "{:?}",
+        kept.history
+    );
     // and it is the session that is gone on with
     app.agent_mut().new_session().unwrap();
-    assert!(with_agent(&mut app.core, |agent, core| agent.resume(&id, core)).unwrap().unwrap());
-    assert_eq!((app.agent().session.items.len(), said(&app.agent().session.history)), (2, 1));
+    assert!(
+        with_agent(&mut app.core, |agent, core| agent.resume(&id, core))
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(
+        (
+            app.agent().session.items.len(),
+            said(&app.agent().session.history)
+        ),
+        (2, 1)
+    );
 }
 
 /// What is always allowed is not read from its file with every frame: only where the vault
@@ -587,7 +1006,11 @@ fn frames_read_no_permission_file_and_a_decision_sees_what_was_taken_back() {
     let mut app = App::new("idle-reads");
     let now = Instant::now();
     app.frame(now);
-    with_agent(&mut app.core, |agent, core| agent.set_always(core, Change::Edit, true)).unwrap().unwrap();
+    with_agent(&mut app.core, |agent, core| {
+        agent.set_always(core, Change::Edit, true)
+    })
+    .unwrap()
+    .unwrap();
     let before = READS.get();
     for _ in 0..50 {
         app.frame(now + Duration::from_secs(120));
@@ -599,7 +1022,10 @@ fn frames_read_no_permission_file_and_a_decision_sees_what_was_taken_back() {
     app.frame(now);
     assert_eq!(READS.get(), before);
     propose(&mut app, serde_json::from_str(BETTER).unwrap());
-    assert!(READS.get() > before && disk(&app, "Fruit.md") == FRUIT, "asked, not made");
+    assert!(
+        READS.get() > before && disk(&app, "Fruit.md") == FRUIT,
+        "asked, not made"
+    );
 
     // while the settings show it, it is looked at again, but not with every frame
     let before = READS.get();

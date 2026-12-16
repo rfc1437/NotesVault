@@ -64,13 +64,22 @@ pub enum RightView {
     History,
 }
 
-pub const RIGHT_VIEWS: [RightView; 6] = [RightView::Backlinks, RightView::Outgoing, RightView::Tags, RightView::Outline, RightView::Git, RightView::History];
+pub const RIGHT_VIEWS: [RightView; 6] = [
+    RightView::Backlinks,
+    RightView::Outgoing,
+    RightView::Tags,
+    RightView::Outline,
+    RightView::Git,
+    RightView::History,
+];
 
 /// What is shown over everything else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Overlay {
     /// the keys (`keys::help`), scrolled this far
-    Help { scroll: usize },
+    Help {
+        scroll: usize,
+    },
     Picker(Picker),
     Prompt(Prompt),
     /// the question whether to move this file or folder to the vault's trash
@@ -86,10 +95,17 @@ pub enum Question {
     RemoveProp(PathBuf, String),
     /// put the snapshot `snap` (made at `ts`) in place of the note `rel`: the text `shown`,
     /// what the user saw of it when asked, and only that
-    Restore { rel: PathBuf, snap: PathBuf, ts: i64, shown: Rc<String> },
+    Restore {
+        rel: PathBuf,
+        snap: PathBuf,
+        ts: i64,
+        shown: Rc<String>,
+    },
     /// give up the merge that is going on: the one that went on when this was asked
     /// (`expect`: where the repository stood then) — and no other
-    AbortMerge { expect: Option<notes_core::git::Standing> },
+    AbortMerge {
+        expect: Option<notes_core::git::Standing>,
+    },
     /// git could not do something (`Effect::GitProblem`: what was being done, why not):
     /// ask the agent about it (yes), or close this (no)
     GitProblem { title: String, detail: String },
@@ -159,7 +175,12 @@ pub struct SideRow {
 }
 
 fn side(text: impl Into<String>, look: Look, go: Option<Go>) -> SideRow {
-    SideRow { text: text.into(), extra: String::new(), look, go }
+    SideRow {
+        text: text.into(),
+        extra: String::new(),
+        look,
+        go,
+    }
 }
 
 /// A message in the status bar: an error stays until it is dismissed (Esc) or, for a save
@@ -192,7 +213,15 @@ const NOTE_FOR: Duration = Duration::from_secs(4);
 /// What the effects of a try to save say went wrong, in their order: each names its file
 /// and the system's reason, or says that the settings could not be written.
 fn told(fx: &[Effect]) -> Vec<String> {
-    fx.iter().filter_map(|e| if let Effect::Error { msg, .. } | Effect::SettingsError(msg) = e { Some(msg.clone()) } else { None }).collect()
+    fx.iter()
+        .filter_map(|e| {
+            if let Effect::Error { msg, .. } | Effect::SettingsError(msg) = e {
+                Some(msg.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// What a tab shows of its content beside the core: kept by the tab (`TabS::id`) for what it
@@ -222,7 +251,15 @@ pub struct Row {
 /// file, the width, the state of the vault and of the canvases read (`docs_seen`), the
 /// colours, the folds, the language. Not the link moved to: that is marked over the page
 /// where it is drawn (`read::Link::shown`).
-type PageKey = (PathBuf, usize, (Made, u64, u64), Theme, Vec<usize>, usize, u8);
+type PageKey = (
+    PathBuf,
+    usize,
+    (Made, u64, u64),
+    Theme,
+    Vec<usize>,
+    usize,
+    u8,
+);
 
 /// For what the view of a base's tab was made: the base, its view, the vault, its text.
 type TableKey = (PathBuf, usize, Made, String);
@@ -423,12 +460,26 @@ impl App {
     pub fn view(&self) -> View {
         let ws = &self.core.ws;
         let tab = ws.tab();
-        ws.tabs.get(ws.active).and_then(|t| self.views.get(&t.id)).filter(|v| v.tab == tab).cloned().unwrap_or(View { tab, scroll: 0, link: None })
+        ws.tabs
+            .get(ws.active)
+            .and_then(|t| self.views.get(&t.id))
+            .filter(|v| v.tab == tab)
+            .cloned()
+            .unwrap_or(View {
+                tab,
+                scroll: 0,
+                link: None,
+            })
     }
 
     pub(crate) fn view_mut(&mut self) -> &mut View {
         let v = self.view();
-        let id = self.core.ws.tabs.get(self.core.ws.active).map_or(0, |t| t.id);
+        let id = self
+            .core
+            .ws
+            .tabs
+            .get(self.core.ws.active)
+            .map_or(0, |t| t.id);
         let slot = self.views.entry(id).or_insert_with(|| v.clone());
         if slot.tab != v.tab {
             *slot = v;
@@ -439,8 +490,14 @@ impl App {
     /// The width the note is shown at, and how many of its rows are in sight (below the
     /// notice of a note that could not be read).
     pub fn main_size(&self) -> (usize, usize) {
-        let notice = if self.unreadable() { draw::NOTICE } else { 0 } + if self.find_of().is_some() { 1 } else { 0 };
-        self.areas().map_or((1, 1), |a| (draw::column(self, a.main).width as usize, (a.main.height as usize).saturating_sub(notice).max(1)))
+        let notice = if self.unreadable() { draw::NOTICE } else { 0 }
+            + if self.find_of().is_some() { 1 } else { 0 };
+        self.areas().map_or((1, 1), |a| {
+            (
+                draw::column(self, a.main).width as usize,
+                (a.main.height as usize).saturating_sub(notice).max(1),
+            )
+        })
     }
 
     /// The note of the active tab could not be read: it is shown read-only, as far as it was
@@ -458,7 +515,11 @@ impl App {
     pub fn editor(&self) -> Option<&Ed> {
         let t = self.core.ws.tabs.get(self.core.ws.active)?;
         let ed = self.editors.get(&t.id)?;
-        (ed.on && edited(&t.tab) == Some(&ed.rel) && t.mode != Mode::Reading && !self.core.vault.unreadable().contains(&ed.rel)).then_some(ed)
+        (ed.on
+            && edited(&t.tab) == Some(&ed.rel)
+            && t.mode != Mode::Reading
+            && !self.core.vault.unreadable().contains(&ed.rel))
+        .then_some(ed)
     }
 
     /// The text an editor of the file at `rel` edits, as it is held now, and which text that
@@ -472,7 +533,8 @@ impl App {
 
     /// The editor shown edits a script.
     fn editing_script(&self) -> bool {
-        self.editor().is_some_and(|e| notes_core::script::is_script(&e.rel))
+        self.editor()
+            .is_some_and(|e| notes_core::script::is_script(&e.rel))
     }
 
     fn editor_mut(&mut self) -> Option<&mut Ed> {
@@ -484,7 +546,9 @@ impl App {
     /// What the editor offers at its cursor in insert mode (links after `[[`, commands after
     /// `/`, `edit::offer`), unless it was closed for what is typed there.
     pub fn offer(&self) -> Option<Offer> {
-        let ed = self.editor().filter(|e| self.focus == Focus::Main && e.vim() == Vim::Insert)?;
+        let ed = self
+            .editor()
+            .filter(|e| self.focus == Focus::Main && e.vim() == Vim::Insert)?;
         let text = &self.core.vault.note(&ed.rel)?.text;
         let o = edit::offer(text, ed.ci(), &self.core.vault.link_names())?;
         (ed.dismissed.as_deref() != Some(o.query.as_str())).then_some(o)
@@ -509,14 +573,21 @@ impl App {
                 Overlay::Prompt(_) => Ctx::Prompt,
                 Overlay::Confirm(_) | Overlay::Ask(_) => Ctx::Confirm,
             }
-        } else if self.focus == Focus::Tree && self.left_view == LeftView::Search && self.search_typing {
+        } else if self.focus == Focus::Tree
+            && self.left_view == LeftView::Search
+            && self.search_typing
+        {
             Ctx::Query
         } else if self.focus == Focus::Main && self.recovery.is_some() {
             Ctx::Recovery
         } else if self.focus == Focus::Main && self.find_of().is_some() {
             Ctx::Find
         } else if let Some(ed) = self.editor().filter(|_| self.focus == Focus::Main) {
-            if self.offer().is_some() { Ctx::Complete } else { Ctx::Editor(ed.vim()) }
+            if self.offer().is_some() {
+                Ctx::Complete
+            } else {
+                Ctx::Editor(ed.vim())
+            }
         } else if self.focus == Focus::Main && matches!(self.core.ws.tab(), Tab::Base(_)) {
             Ctx::Base
         } else {
@@ -527,14 +598,26 @@ impl App {
     /// What `read` gives of the file `rel` of the vault: within the limits of the settings,
     /// or all of it where that was asked for (`full_files`). Where it is only too large for
     /// the limit, the error says how all of it is shown.
-    fn read_file<T>(&self, rel: &Path, read: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    fn read_file<T>(
+        &self,
+        rel: &Path,
+        read: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
         let tr = notes_core::i18n::tr;
-        let Some(v) = self.core.vault.folder() else { return Err(tr("The file could not be read.").to_string()) };
+        let Some(v) = self.core.vault.folder() else {
+            return Err(tr("The file could not be read.").to_string());
+        };
         let at = v.join(rel);
         if self.full_files.contains(rel) {
             return notes_core::content::whole(|| read(&at));
         }
-        read(&at).map_err(|e| if notes_core::content::too_large(&at) { format!("{e} {}", tr(crate::read::LOAD_HINT)) } else { e })
+        read(&at).map_err(|e| {
+            if notes_core::content::too_large(&at) {
+                format!("{e} {}", tr(crate::read::LOAD_HINT))
+            } else {
+                e
+            }
+        })
     }
 
     /// The reading view of the note the active tab shows, as wide as it is shown; made again
@@ -546,16 +629,36 @@ impl App {
         let rel = match tab.clone() {
             Tab::Note(rel) | Tab::Canvas(rel) | Tab::Script(rel) | Tab::Output(rel) => rel,
             // a text file that is no note: its lines, or its table
-            Tab::File(rel) if notes_core::content::text_lang(&rel).is_some() || notes_core::content::is_converted(&rel) => rel,
+            Tab::File(rel)
+                if notes_core::content::text_lang(&rel).is_some()
+                    || notes_core::content::is_converted(&rel) =>
+            {
+                rel
+            }
             // (no file: its page is made anew whenever what the session shows changed)
             Tab::Agent => PathBuf::from(format!("\u{1}agent/{}", crate::agent::page_key(self))),
             // (nor has this one: made anew when what was read for it is another thing
             // (`DiffOf::stamp`: not when git read something else), when there is no
             // repository to say something of any more, or when it is laid out another way)
             Tab::Diff { rel, rev } => {
-                let repo = self.core.git.as_ref().is_some_and(|git| git.state().repo().is_some());
-                let stamp = if repo { self.core.git_diff(&rel, rev.as_deref()).map_or(0, |held| held.stamp) } else { self.core.git.as_ref().map_or(0, |git| git.rev()) };
-                PathBuf::from(format!("\u{1}diff/{repo}/{stamp}/{}/{}/{}", self.core.stored.diff_split, rev.unwrap_or_default(), rel_str(&rel)))
+                let repo = self
+                    .core
+                    .git
+                    .as_ref()
+                    .is_some_and(|git| git.state().repo().is_some());
+                let stamp = if repo {
+                    self.core
+                        .git_diff(&rel, rev.as_deref())
+                        .map_or(0, |held| held.stamp)
+                } else {
+                    self.core.git.as_ref().map_or(0, |git| git.rev())
+                };
+                PathBuf::from(format!(
+                    "\u{1}diff/{repo}/{stamp}/{}/{}/{}",
+                    self.core.stored.diff_split,
+                    rev.unwrap_or_default(),
+                    rel_str(&rel)
+                ))
             }
             _ => return None,
         };
@@ -572,7 +675,15 @@ impl App {
         };
         // (a file shown whole is another page than the one that is cut)
         let kind = kind + 10 * self.full_files.contains(&rel) as u8;
-        let key = (rel.clone(), width, self.shown_from(), self.theme, folds, notes_core::i18n::lang(), kind);
+        let key = (
+            rel.clone(),
+            width,
+            self.shown_from(),
+            self.theme,
+            folds,
+            notes_core::i18n::lang(),
+            kind,
+        );
         if let Some((k, seen, p)) = &*self.page.borrow()
             && *k == key
             && !seen.due()
@@ -582,17 +693,60 @@ impl App {
         // (a canvas or base embedded is the document its own tab would show: `doc_text`)
         let docs = |r: &Path| self.doc_text(r);
         let (p, seen) = notes_core::clock::seen(|| match self.core.ws.tab() {
-            Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.doc_text(&rel).unwrap_or_default(), width, self.theme, &docs),
-            Tab::Script(_) => read::script_page(&self.core.vault, &rel, self.docs.scripts.text(&rel).unwrap_or_default(), notes_script::run_of(&self.core, &rel).is_some_and(|r| r.active()), width, self.theme, &docs),
-            Tab::Output(_) => read::output_page(&self.core.vault, &rel, notes_script::run_of(&self.core, &rel), width, self.theme, &docs),
-            Tab::Agent => read::agent_page(&self.core.vault, &crate::agent::page_text(self), crate::agent::page_head(self), width, self.theme, &docs),
+            Tab::Canvas(_) => read::canvas_page(
+                &self.core.vault,
+                &rel,
+                &self.doc_text(&rel).unwrap_or_default(),
+                width,
+                self.theme,
+                &docs,
+            ),
+            Tab::Script(_) => read::script_page(
+                &self.core.vault,
+                &rel,
+                self.docs.scripts.text(&rel).unwrap_or_default(),
+                notes_script::run_of(&self.core, &rel).is_some_and(|r| r.active()),
+                width,
+                self.theme,
+                &docs,
+            ),
+            Tab::Output(_) => read::output_page(
+                &self.core.vault,
+                &rel,
+                notes_script::run_of(&self.core, &rel),
+                width,
+                self.theme,
+                &docs,
+            ),
+            Tab::Agent => read::agent_page(
+                &self.core.vault,
+                &crate::agent::page_text(self),
+                crate::agent::page_head(self),
+                width,
+                self.theme,
+                &docs,
+            ),
             Tab::Diff { rel, rev } => {
-                let state = self.core.git.as_ref().map_or(&notes_core::git::State::Unknown, |git| git.state());
-                crate::git::diff_page(&rel, rev.as_deref(), state, self.core.git_diff(&rel, rev.as_deref()), self.core.stored.diff_split, width, self.theme)
+                let state = self
+                    .core
+                    .git
+                    .as_ref()
+                    .map_or(&notes_core::git::State::Unknown, |git| git.state());
+                crate::git::diff_page(
+                    &rel,
+                    rev.as_deref(),
+                    state,
+                    self.core.git_diff(&rel, rev.as_deref()),
+                    self.core.stored.diff_split,
+                    width,
+                    self.theme,
+                )
             }
             // (read when its page is made: again after a change of the file, `take_in`)
             Tab::File(_) if notes_core::content::is_document(&rel) => {
-                let text = self.read_file(&rel, |at| notes_core::content::read_document(at).map(|d| d.without_pictures()));
+                let text = self.read_file(&rel, |at| {
+                    notes_core::content::read_document(at).map(|d| d.without_pictures())
+                });
                 read::document_page(&self.core.vault, &rel, &text, width, self.theme, &docs)
             }
             Tab::File(_) if notes_core::content::is_converted(&rel) => {
@@ -601,10 +755,20 @@ impl App {
             }
             Tab::File(_) => {
                 let doc = match notes_core::content::text_lang(&rel) {
-                    Some(lang) => self.read_file(&rel, |at| notes_core::content::read_text(at, lang)),
+                    Some(lang) => {
+                        self.read_file(&rel, |at| notes_core::content::read_text(at, lang))
+                    }
                     None => Err(notes_core::i18n::tr("The file could not be read.").to_string()),
                 };
-                read::file_page(&self.core.vault, &rel, &doc, self.raw_files.contains(&rel), width, self.theme, &docs)
+                read::file_page(
+                    &self.core.vault,
+                    &rel,
+                    &doc,
+                    self.raw_files.contains(&rel),
+                    width,
+                    self.theme,
+                    &docs,
+                )
             }
             _ => read::page_with(&self.core.vault, &rel, width, self.theme, &key.4, &docs),
         });
@@ -620,7 +784,10 @@ impl App {
     pub fn doc_text(&self, rel: &Path) -> Option<String> {
         use notes_core::vault::Docs;
         let pending = self.docs.unsaved(rel) || self.core.vault.dirty().contains_key(rel);
-        pending.then(|| self.docs.text(rel)).flatten().or_else(|| self.core.vault.doc_text(rel))
+        pending
+            .then(|| self.docs.text(rel))
+            .flatten()
+            .or_else(|| self.core.vault.doc_text(rel))
     }
 
     /// The rows of the file tree that are in sight (inside open folders), in the order the
@@ -629,17 +796,39 @@ impl App {
         let tree = self.core.vault.tree();
         let mut out = vec![];
         // depth first: a folder's own folders, then its notes and files
-        fn walk(tree: &HashMap<PathBuf, notes_core::note::Folder>, collapsed: &std::collections::BTreeSet<PathBuf>, folder: &Path, depth: usize, out: &mut Vec<Row>) {
+        fn walk(
+            tree: &HashMap<PathBuf, notes_core::note::Folder>,
+            collapsed: &std::collections::BTreeSet<PathBuf>,
+            folder: &Path,
+            depth: usize,
+            out: &mut Vec<Row>,
+        ) {
             let Some(held) = tree.get(folder) else { return };
             for f in &held.folders {
                 let open = !collapsed.contains(f);
-                out.push(Row { depth, path: f.clone(), name: f.file_name().unwrap_or_default().to_string_lossy().into_owned(), open: Some(open), badge: String::new() });
+                out.push(Row {
+                    depth,
+                    path: f.clone(),
+                    name: f
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    open: Some(open),
+                    badge: String::new(),
+                });
                 if open {
                     walk(tree, collapsed, f, depth + 1, out);
                 }
             }
             for (name, rel, badge) in &held.items {
-                out.push(Row { depth, path: rel.clone(), name: name.clone(), open: None, badge: badge.clone() });
+                out.push(Row {
+                    depth,
+                    path: rel.clone(),
+                    name: name.clone(),
+                    open: None,
+                    badge: badge.clone(),
+                });
             }
         }
         walk(&tree, &self.core.ws.collapsed, Path::new(""), 0, &mut out);
@@ -648,27 +837,54 @@ impl App {
 
     /// Where the selected row of the tree stands.
     pub fn tree_index(&self, rows: &[Row]) -> usize {
-        self.tree_sel.as_ref().and_then(|p| rows.iter().position(|r| r.path == *p)).unwrap_or(0)
+        self.tree_sel
+            .as_ref()
+            .and_then(|p| rows.iter().position(|r| r.path == *p))
+            .unwrap_or(0)
     }
 
     /// The entries of the right sidebar for the note shown: the notes linking to it, or its
     /// headings (level, text, line). Empty for anything else.
     pub fn backlinks(&self) -> Rc<Vec<(String, PathBuf, String)>> {
-        let Tab::Note(rel) = self.core.ws.tab() else { return Rc::default() };
+        let Tab::Note(rel) = self.core.ws.tab() else {
+            return Rc::default();
+        };
         let v = &self.core.vault;
         let mut cache = self.back_cache.borrow_mut();
-        if let Some((_, _, found)) = cache.as_ref().filter(|(made, of, _)| *made == v.made_from() && *of == rel) {
+        if let Some((_, _, found)) = cache
+            .as_ref()
+            .filter(|(made, of, _)| *made == v.made_from() && *of == rel)
+        {
             return found.clone();
         }
-        let found: Vec<_> = v.backlinks(&rel).into_iter().map(|n| (n.name.clone(), n.rel.clone(), v.link_lines(n, &rel).first().map(|l| l.trim().to_string()).unwrap_or_default())).collect();
+        let found: Vec<_> = v
+            .backlinks(&rel)
+            .into_iter()
+            .map(|n| {
+                (
+                    n.name.clone(),
+                    n.rel.clone(),
+                    v.link_lines(n, &rel)
+                        .first()
+                        .map(|l| l.trim().to_string())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
         let found = Rc::new(found);
         *cache = Some((v.made_from(), rel, found.clone()));
         found
     }
 
     pub fn outline(&self) -> Vec<(usize, String, usize)> {
-        let Tab::Note(rel) = self.core.ws.tab() else { return vec![] };
-        self.core.vault.note(&rel).map(|n| n.headings.clone()).unwrap_or_default()
+        let Tab::Note(rel) = self.core.ws.tab() else {
+            return vec![];
+        };
+        self.core
+            .vault
+            .note(&rel)
+            .map(|n| n.headings.clone())
+            .unwrap_or_default()
     }
 
     /// The rows of the right sidebar, as the window lists them: the backlinks of the note
@@ -687,16 +903,27 @@ impl App {
             (RightView::Tags, _) => {
                 let tags = v.tags();
                 if tags.is_empty() {
-                    out.push(side(tr("No tags yet. Write #tag in a note."), Look::Note, None));
+                    out.push(side(
+                        tr("No tags yet. Write #tag in a note."),
+                        Look::Note,
+                        None,
+                    ));
                 }
                 for (t, n) in tags {
-                    out.push(SideRow { extra: n.to_string(), ..side(t.clone(), Look::Item, Some(Go::Tag(t))) });
+                    out.push(SideRow {
+                        extra: n.to_string(),
+                        ..side(t.clone(), Look::Item, Some(Go::Tag(t)))
+                    });
                 }
             }
             (_, None) => out.push(side(tr("No note is shown."), Look::Note, None)),
             (RightView::Backlinks, Some((rel, name))) => {
                 let back = self.backlinks();
-                out.push(side(format!("{}  {}", tr("Linked mentions"), back.len()), Look::Head, None));
+                out.push(side(
+                    format!("{}  {}", tr("Linked mentions"), back.len()),
+                    Look::Head,
+                    None,
+                ));
                 if back.is_empty() {
                     out.push(side(tr("No backlinks found."), Look::Note, None));
                 }
@@ -708,9 +935,17 @@ impl App {
                 }
                 let unl = v.unlinked_mentions(&rel, &name);
                 out.push(side("", Look::Note, None));
-                out.push(side(format!("{}  {}", tr("Unlinked mentions"), unl.len()), Look::Head, None));
+                out.push(side(
+                    format!("{}  {}", tr("Unlinked mentions"), unl.len()),
+                    Look::Head,
+                    None,
+                ));
                 for n in unl.iter().map(|i| &v.notes()[*i]) {
-                    out.push(side(n.name.clone(), Look::Plain, Some(Go::Open(n.rel.clone()))));
+                    out.push(side(
+                        n.name.clone(),
+                        Look::Plain,
+                        Some(Go::Open(n.rel.clone())),
+                    ));
                 }
             }
             (RightView::Outgoing, Some((rel, _))) => {
@@ -724,8 +959,16 @@ impl App {
                     // but for a folder: that is shown in the file list)
                     out.push(match to {
                         LinkTo::File(rel) => side(l, Look::Item, Some(Go::Open(rel))),
-                        LinkTo::Folder(rel) => side(format!("{l}  ({})", tr("is a folder")), Look::Missing, Some(Go::Folder(rel))),
-                        LinkTo::Missing => side(format!("{l}  ({})", tr("not created yet")), Look::Missing, Some(Go::Link(l))),
+                        LinkTo::Folder(rel) => side(
+                            format!("{l}  ({})", tr("is a folder")),
+                            Look::Missing,
+                            Some(Go::Folder(rel)),
+                        ),
+                        LinkTo::Missing => side(
+                            format!("{l}  ({})", tr("not created yet")),
+                            Look::Missing,
+                            Some(Go::Link(l)),
+                        ),
                     });
                 }
             }
@@ -735,7 +978,11 @@ impl App {
                     out.push(side(tr("No headings in this note."), Look::Note, None));
                 }
                 for (lvl, text, line) in heads {
-                    out.push(side(format!("{}{text}", "  ".repeat(lvl.saturating_sub(1))), Look::Plain, Some(Go::Line(line))));
+                    out.push(side(
+                        format!("{}{text}", "  ".repeat(lvl.saturating_sub(1))),
+                        Look::Plain,
+                        Some(Go::Line(line)),
+                    ));
                 }
             }
         }
@@ -747,23 +994,42 @@ impl App {
     pub fn search_rows(&self) -> Vec<SideRow> {
         let q = self.search.text.to_lowercase();
         if q.is_empty() {
-            return vec![side(tr("Tip: #tag finds notes with that tag."), Look::Note, None)];
+            return vec![side(
+                tr("Tip: #tag finds notes with that tag."),
+                Look::Note,
+                None,
+            )];
         }
         let v = &self.core.vault;
         let found = v.search_lines(&q);
-        let mut out = vec![side(format!("{}  {}", tr("Results"), found.len()), Look::Head, None)];
+        let mut out = vec![side(
+            format!("{}  {}", tr("Results"), found.len()),
+            Look::Head,
+            None,
+        )];
         if found.is_empty() {
             out.push(side(tr("No matches."), Look::Note, None));
         }
         for (i, hits) in found.iter() {
             let n = &v.notes()[*i];
             let folder = n.rel.parent().map(rel_str).unwrap_or_default();
-            out.push(SideRow { extra: folder, ..side(n.name.clone(), Look::Item, Some(Go::Open(n.rel.clone()))) });
+            out.push(SideRow {
+                extra: folder,
+                ..side(n.name.clone(), Look::Item, Some(Go::Open(n.rel.clone())))
+            });
             for (line, h) in hits.iter().take(3) {
-                out.push(side(format!("  {h}"), Look::Hit, Some(Go::At(n.rel.clone(), *line))));
+                out.push(side(
+                    format!("  {h}"),
+                    Look::Hit,
+                    Some(Go::At(n.rel.clone(), *line)),
+                ));
             }
             if hits.len() > 3 {
-                out.push(side(format!("  +{} {}", hits.len() - 3, tr("more lines")), Look::Note, None));
+                out.push(side(
+                    format!("  +{} {}", hits.len() - 3, tr("more lines")),
+                    Look::Note,
+                    None,
+                ));
             }
         }
         out
@@ -777,10 +1043,27 @@ impl App {
     pub fn mark_rows(&self) -> Vec<SideRow> {
         let marks = self.bookmarks();
         if marks.is_empty() {
-            return vec![side(tr("No bookmarks yet. b bookmarks the file shown."), Look::Note, None)];
+            return vec![side(
+                tr("No bookmarks yet. b bookmarks the file shown."),
+                Look::Note,
+                None,
+            )];
         }
         let look = |rel: &Path| self.core.git_mark(rel).map_or(Look::Item, Look::Changed);
-        marks.into_iter().map(|rel| SideRow { extra: rel.parent().map(rel_str).unwrap_or_default(), ..side(rel.file_stem().unwrap_or_default().to_string_lossy().into_owned(), look(&rel), Some(Go::Open(rel.clone()))) }).collect()
+        marks
+            .into_iter()
+            .map(|rel| SideRow {
+                extra: rel.parent().map(rel_str).unwrap_or_default(),
+                ..side(
+                    rel.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    look(&rel),
+                    Some(Go::Open(rel.clone())),
+                )
+            })
+            .collect()
     }
 
     fn right_len(&self) -> usize {
@@ -811,7 +1094,12 @@ impl App {
     /// The entry selected in the right sidebar's list `rows`: the selection kept, on the
     /// last entry where the list is shorter than it was when the sidebar was last in sight.
     pub fn right_sel_in(&self, rows: &[SideRow]) -> usize {
-        self.right_sel.min(rows.iter().filter(|r| r.go.is_some()).count().saturating_sub(1))
+        self.right_sel.min(
+            rows.iter()
+                .filter(|r| r.go.is_some())
+                .count()
+                .saturating_sub(1),
+        )
     }
 
     /// The search of the left sidebar is on the screen: the sidebar shows it, is switched on,
@@ -826,7 +1114,9 @@ impl App {
     }
 
     pub fn search_shown(&self) -> bool {
-        self.left && self.left_view == LeftView::Search && self.areas().is_some_and(|a| a.left.is_some())
+        self.left
+            && self.left_view == LeftView::Search
+            && self.areas().is_some_and(|a| a.left.is_some())
     }
 
     /// The selection of the search on a result it has (its list got shorter). Only while it
@@ -844,7 +1134,12 @@ impl App {
     /// The result selected in the search's list `rows`: the selection kept, on the last
     /// result where the list is shorter than it was when the search was last in sight.
     pub fn search_sel_in(&self, rows: &[SideRow]) -> usize {
-        self.search_sel.min(rows.iter().filter(|r| r.go.is_some()).count().saturating_sub(1))
+        self.search_sel.min(
+            rows.iter()
+                .filter(|r| r.go.is_some())
+                .count()
+                .saturating_sub(1),
+        )
     }
 
     /// Where the entry `sel` of the list `rows` leads (counting only entries that lead somewhere).
@@ -877,15 +1172,29 @@ impl App {
 
     /// The panels that can have the focus, in order.
     fn panels(&self) -> Vec<Focus> {
-        [(self.left, Focus::Tree), (true, Focus::Main), (self.right, Focus::Right)].into_iter().filter(|(on, _)| *on).map(|(_, f)| f).collect()
+        [
+            (self.left, Focus::Tree),
+            (true, Focus::Main),
+            (self.right, Focus::Right),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, f)| f)
+        .collect()
     }
 
     /// When the loop is to wake without input: the core asked, a note goes, or what is
     /// shown read the clock and is to be made again then (`clock_seen`, `Seen::due_in`: at
     /// once where the day or second went by since it was made).
     pub fn deadline(&self) -> Option<Instant> {
-        let clock = self.clock_seen().and_then(|s| s.due_in()).map(|d| Instant::now() + d);
-        [self.wake_at, self.msg.as_ref().and_then(|m| m.until), clock].into_iter().flatten().min()
+        let clock = self
+            .clock_seen()
+            .and_then(|s| s.due_in())
+            .map(|d| Instant::now() + d);
+        [self.wake_at, self.msg.as_ref().and_then(|m| m.until), clock]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// What the content shown read of the clock when it was made last: a base in its tab,
@@ -898,8 +1207,18 @@ impl App {
             return None;
         }
         let seen = match self.core.ws.tab() {
-            Tab::Base(rel) => self.table.borrow().as_ref().filter(|(k, _)| k.0 == rel).map(|(_, m)| m.seen.clone()),
-            Tab::Note(rel) | Tab::Canvas(rel) if self.editor().is_none() => self.page.borrow().as_ref().filter(|(k, ..)| k.0 == rel).map(|(_, seen, _)| seen.clone()),
+            Tab::Base(rel) => self
+                .table
+                .borrow()
+                .as_ref()
+                .filter(|(k, _)| k.0 == rel)
+                .map(|(_, m)| m.seen.clone()),
+            Tab::Note(rel) | Tab::Canvas(rel) if self.editor().is_none() => self
+                .page
+                .borrow()
+                .as_ref()
+                .filter(|(k, ..)| k.0 == rel)
+                .map(|(_, seen, _)| seen.clone()),
             _ => None,
         };
         seen.filter(|s| s.reads != notes_core::clock::Reads::None)
@@ -929,7 +1248,9 @@ impl App {
             Some(a) => self.apply(a),
             None if ctx == Ctx::Editor(Vim::Normal) && self.tab_after_g(&k) => {}
             None if matches!(ctx, Ctx::Editor(_) | Ctx::Complete) => self.edit_key(k),
-            None if matches!(ctx, Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find) => self.field_key(|f| f.key(&k)),
+            None if matches!(ctx, Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find) => {
+                self.field_key(|f| f.key(&k))
+            }
             None => {}
         }
         if self.focus != was {
@@ -962,7 +1283,9 @@ impl App {
         match a {
             Act::Quit => self.quit_app(),
             Act::QuitAnyway => {
-                let (_, fx) = self.core.end(notes_core::settings::LOCK_MOMENT, &mut self.docs);
+                let (_, fx) = self
+                    .core
+                    .end(notes_core::settings::LOCK_MOMENT, &mut self.docs);
                 self.take_in(fx);
                 self.end_quit_ask();
                 self.quit = true;
@@ -1011,8 +1334,14 @@ impl App {
     /// `gj`…), which waits for the key after it; where that is a key of `Ctx::G` for a tab,
     /// the editor forgets the `g` and the tab changes. Whether it was taken.
     fn tab_after_g(&mut self, k: &KeyEvent) -> bool {
-        let g = self.editor().is_some_and(|e| e.keys.key_handler.pending() == [edtui::events::KeyInput::new('g')]);
-        let Some(a) = keys::lookup(Ctx::G, k).filter(|a| g && matches!(a, Act::NextTab | Act::PrevTab)) else { return false };
+        let g = self
+            .editor()
+            .is_some_and(|e| e.keys.key_handler.pending() == [edtui::events::KeyInput::new('g')]);
+        let Some(a) =
+            keys::lookup(Ctx::G, k).filter(|a| g && matches!(a, Act::NextTab | Act::PrevTab))
+        else {
+            return false;
+        };
         if let Some(ed) = self.editor_mut() {
             ed.keys.key_handler.reset();
         }
@@ -1057,21 +1386,35 @@ impl App {
     /// over the selection.
     pub fn paste(&mut self, text: String) {
         self.end_quit_ask();
-        if matches!(self.ctx(), Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find) {
+        if matches!(
+            self.ctx(),
+            Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find
+        ) {
             // one line: its line breaks are blanks
-            let line: String = text.trim_end_matches(['\r', '\n']).chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+            let line: String = text
+                .trim_end_matches(['\r', '\n'])
+                .chars()
+                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                .collect();
             return self.field_key(|f| {
                 f.insert(&line);
                 true
             });
         }
-        if !matches!(self.ctx(), Ctx::Editor(Vim::Normal | Vim::Insert | Vim::Visual) | Ctx::Complete) {
+        if !matches!(
+            self.ctx(),
+            Ctx::Editor(Vim::Normal | Vim::Insert | Vim::Visual) | Ctx::Complete
+        ) {
             return;
         }
         self.pull();
         // (the buffer holds line breaks as `\n` alone, `crate::editor`; a terminal sends them
         // as it likes, often as `\r`)
-        let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text };
+        let text = if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        };
         let clip = self.clip.clone();
         let Some(ed) = self.editor_mut() else { return };
         clip.quiet(true);
@@ -1089,9 +1432,19 @@ impl App {
         let was = self.focus;
         let shown = self.sides_shown();
         match m.kind {
-            MouseEventKind::Down(crossterm::event::MouseButton::Left) => self.apply(Act::Click(m.column, m.row)),
-            MouseEventKind::ScrollDown => self.apply(Act::Wheel { x: m.column, y: m.row, down: true }),
-            MouseEventKind::ScrollUp => self.apply(Act::Wheel { x: m.column, y: m.row, down: false }),
+            MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                self.apply(Act::Click(m.column, m.row))
+            }
+            MouseEventKind::ScrollDown => self.apply(Act::Wheel {
+                x: m.column,
+                y: m.row,
+                down: true,
+            }),
+            MouseEventKind::ScrollUp => self.apply(Act::Wheel {
+                x: m.column,
+                y: m.row,
+                down: false,
+            }),
             _ => {}
         }
         if self.focus != was {
@@ -1138,11 +1491,23 @@ impl App {
         let max = self.help_max.get().unwrap_or(usize::MAX);
         match &mut self.overlay {
             Some(Overlay::Help { scroll }) => {
-                let by = |s: &mut usize, n: usize, down: bool| *s = if down { s.saturating_add(n).min(max) } else { (*s).min(max).saturating_sub(n) };
+                let by = |s: &mut usize, n: usize, down: bool| {
+                    *s = if down {
+                        s.saturating_add(n).min(max)
+                    } else {
+                        (*s).min(max).saturating_sub(n)
+                    }
+                };
                 match a {
                     Act::Escape | Act::Help => self.overlay = None,
-                    Act::Down | Act::Up | Act::ScrollLine { .. } => by(scroll, 1, matches!(a, Act::Down | Act::ScrollLine { down: true })),
-                    Act::HalfDown | Act::HalfUp => by(scroll, (page / 2).max(1), a == Act::HalfDown),
+                    Act::Down | Act::Up | Act::ScrollLine { .. } => by(
+                        scroll,
+                        1,
+                        matches!(a, Act::Down | Act::ScrollLine { down: true }),
+                    ),
+                    Act::HalfDown | Act::HalfUp => {
+                        by(scroll, (page / 2).max(1), a == Act::HalfDown)
+                    }
                     Act::PageDown | Act::PageUp => by(scroll, page.max(1), a == Act::PageDown),
                     Act::Top => *scroll = 0,
                     Act::Bottom => *scroll = max.min(usize::MAX / 2),
@@ -1165,7 +1530,10 @@ impl App {
             Some(Overlay::Ask(q)) => {
                 let q = q.clone();
                 // (a problem of git's with no agent to ask about it: there is no yes to it)
-                if a == Act::Confirm(true) && matches!(q, Question::GitProblem { .. }) && !self.core.agent.as_ref().is_some_and(|agent| agent.ready()) {
+                if a == Act::Confirm(true)
+                    && matches!(q, Question::GitProblem { .. })
+                    && !self.core.agent.as_ref().is_some_and(|agent| agent.ready())
+                {
                     return;
                 }
                 // (what waits on the remote: pulled only where a pull can begin; `s` shows
@@ -1185,7 +1553,11 @@ impl App {
                 if matches!(q, Question::GitConflicts { .. }) {
                     match a {
                         Act::Confirm(true) if !self.git_agent_can_help() => return,
-                        Act::GitAbort => return self.overlay = Some(Overlay::Ask(Question::AbortMerge { expect: self.git_standing() })),
+                        Act::GitAbort => {
+                            return self.overlay = Some(Overlay::Ask(Question::AbortMerge {
+                                expect: self.git_standing(),
+                            }));
+                        }
                         _ => {}
                     }
                 }
@@ -1194,10 +1566,23 @@ impl App {
                 }
                 if a == Act::Confirm(true) {
                     match q {
-                        Question::RemoveProp(rel, key) => self.run(Command::SetProperty { rel, key, value: None }),
-                        Question::Restore { rel, snap, ts, shown } => self.restore(rel, snap, ts, &shown),
-                        Question::AbortMerge { expect } => self.run(Command::GitAbortMerge { expect }),
-                        Question::GitProblem { title, detail } => self.run(Command::GitChat { about: Some((title, detail)) }),
+                        Question::RemoveProp(rel, key) => self.run(Command::SetProperty {
+                            rel,
+                            key,
+                            value: None,
+                        }),
+                        Question::Restore {
+                            rel,
+                            snap,
+                            ts,
+                            shown,
+                        } => self.restore(rel, snap, ts, &shown),
+                        Question::AbortMerge { expect } => {
+                            self.run(Command::GitAbortMerge { expect })
+                        }
+                        Question::GitProblem { title, detail } => self.run(Command::GitChat {
+                            about: Some((title, detail)),
+                        }),
                         Question::GitConflicts { .. } => self.run(Command::GitConflictChat),
                         Question::GitIncoming => self.run(Command::GitPull),
                     }
@@ -1207,8 +1592,35 @@ impl App {
             None => {}
         }
         match self.ctx() {
-            Ctx::Find if matches!(a, Act::FindNext | Act::FindPrev | Act::Escape | Act::PageDown | Act::PageUp) => return self.find_act(a),
-            Ctx::Recovery if matches!(a, Act::Down | Act::Up | Act::Top | Act::Bottom | Act::HalfDown | Act::HalfUp | Act::PageDown | Act::PageUp | Act::ScrollLine { .. } | Act::Left | Act::Right | Act::Escape | Act::Restore | Act::RestoreTo(_) | Act::CopyText | Act::Diff) => {
+            Ctx::Find
+                if matches!(
+                    a,
+                    Act::FindNext | Act::FindPrev | Act::Escape | Act::PageDown | Act::PageUp
+                ) =>
+            {
+                return self.find_act(a);
+            }
+            Ctx::Recovery
+                if matches!(
+                    a,
+                    Act::Down
+                        | Act::Up
+                        | Act::Top
+                        | Act::Bottom
+                        | Act::HalfDown
+                        | Act::HalfUp
+                        | Act::PageDown
+                        | Act::PageUp
+                        | Act::ScrollLine { .. }
+                        | Act::Left
+                        | Act::Right
+                        | Act::Escape
+                        | Act::Restore
+                        | Act::RestoreTo(_)
+                        | Act::CopyText
+                        | Act::Diff
+                ) =>
+            {
                 return self.recovery_act(a);
             }
             _ => {}
@@ -1477,11 +1889,18 @@ impl App {
     /// after), in insert or normal mode. Where the reading view was scrolled away from the
     /// cursor, the cursor goes to the top of what it shows.
     fn enter_editor(&mut self, insert: bool) {
-        let Some(rel) = edited(&self.core.ws.tab()).cloned() else { return self.note(tr("Only a note or a script can be edited.").to_string()) };
+        let Some(rel) = edited(&self.core.ws.tab()).cloned() else {
+            return self.note(tr("Only a note or a script can be edited.").to_string());
+        };
         if self.core.vault.unreadable().contains(&rel) {
-            return self.note(tr("“{}” could not be read. It is not shown and stays untouched.").replace("{}", &notes_core::paths::rel_str(&rel)));
+            return self.note(
+                tr("“{}” could not be read. It is not shown and stays untouched.")
+                    .replace("{}", &notes_core::paths::rel_str(&rel)),
+            );
         }
-        let Some((text, rev)) = self.source(&rel).map(|(t, r)| (t.to_string(), r)) else { return };
+        let Some((text, rev)) = self.source(&rel).map(|(t, r)| (t.to_string(), r)) else {
+            return;
+        };
         if self.core.ws.mode() == Mode::Reading {
             self.run(Command::ToggleReading);
         }
@@ -1530,11 +1949,34 @@ impl App {
         let subst = (s.smart_quotes, s.smart_dashes, s.text_replace);
         let Some(ed) = self.editor_mut() else { return };
         // (edtui takes these keys only: it panics on another, an F key, Shift-Tab…)
-        use KeyCode::{Backspace, Char, Delete, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right, Tab, Up};
-        if !matches!(k.code, Char(_) | Enter | Esc | Backspace | Delete | Tab | Left | Right | Up | Down | Home | End | PageUp | PageDown) {
+        use KeyCode::{
+            Backspace, Char, Delete, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right,
+            Tab, Up,
+        };
+        if !matches!(
+            k.code,
+            Char(_)
+                | Enter
+                | Esc
+                | Backspace
+                | Delete
+                | Tab
+                | Left
+                | Right
+                | Up
+                | Down
+                | Home
+                | End
+                | PageUp
+                | PageDown
+        ) {
             return;
         }
-        let typed = ed.vim() == Vim::Insert && matches!(k.code, KeyCode::Char(_)) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let typed = ed.vim() == Vim::Insert
+            && matches!(k.code, KeyCode::Char(_))
+            && !k
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         ed.keys.on_key_event(k, ed.state.get_mut());
         self.push();
         if typed && (subst.0 || subst.1 || subst.2) {
@@ -1558,14 +2000,28 @@ impl App {
             Act::LeaveEditor => self.leave_editor(),
             Act::VimEscape => self.edit_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
             // (a script: the next line indented as Python reads it; a tab key is four blanks)
-            Act::NewLine if self.editing_script() => self.change(|text, ci| Some(notes_core::script::on_enter(text, ci))),
-            Act::Indent(true) if self.editing_script() => self.change(|text, ci| Some(notes_core::script::indent(text, ci))),
+            Act::NewLine if self.editing_script() => {
+                self.change(|text, ci| Some(notes_core::script::on_enter(text, ci)))
+            }
+            Act::Indent(true) if self.editing_script() => {
+                self.change(|text, ci| Some(notes_core::script::indent(text, ci)))
+            }
             Act::Indent(false) if self.editing_script() => {}
             Act::NewLine => self.change(|text, ci| Some(edit::on_enter(text, ci))),
             Act::Indent(more) => {
-                let list = self.editor().zip(self.core.ws.current()).and_then(|(e, rel)| self.core.vault.note(&rel).map(|n| edit::list_line(&n.text, e.ci())));
+                let list = self
+                    .editor()
+                    .zip(self.core.ws.current())
+                    .and_then(|(e, rel)| {
+                        self.core
+                            .vault
+                            .note(&rel)
+                            .map(|n| edit::list_line(&n.text, e.ci()))
+                    });
                 match list {
-                    Some(true) => self.change(move |text, ci| Some(edit::indent_line(text, ci, more))),
+                    Some(true) => {
+                        self.change(move |text, ci| Some(edit::indent_line(text, ci, more)))
+                    }
                     _ if more => self.edit_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
                     _ => {}
                 }
@@ -1585,7 +2041,10 @@ impl App {
                         // takes the entry again after the same query typed elsewhere)
                         let back = ed.ci().saturating_sub(o.start);
                         self.change(move |text, ci| {
-                            let o = Offer { start: ci.saturating_sub(back), ..o.clone() };
+                            let o = Offer {
+                                start: ci.saturating_sub(back),
+                                ..o.clone()
+                            };
                             Some(edit::take(text, ci, &o, i).1)
                         });
                     }
@@ -1599,11 +2058,15 @@ impl App {
     /// more (`Command::SetText`): the core holds every edit at once, and saves it shortly.
     fn push(&mut self) {
         let Some(id) = self.active_id() else { return };
-        let Some(ed) = self.editors.get_mut(&id) else { return };
+        let Some(ed) = self.editors.get_mut(&id) else {
+            return;
+        };
         let Some(n) = self.core.vault.note(&ed.rel) else {
             // a script: held here, and pending in the vault like any edit
             let rel = ed.rel.clone();
-            if self.docs.scripts.text(&rel).is_some_and(|t| !ed.holds(t)) && self.docs.scripts.edit(&rel, ed.text()) {
+            if self.docs.scripts.text(&rel).is_some_and(|t| !ed.holds(t))
+                && self.docs.scripts.edit(&rel, ed.text())
+            {
                 self.docs.changes += 1;
                 self.core.vault.edit_doc(&rel);
                 ed.rev = self.docs.scripts.rev(&rel).unwrap_or_default();
@@ -1614,7 +2077,10 @@ impl App {
         if ed.holds(&n.text) {
             return;
         }
-        let c = Command::SetText { rel: ed.rel.clone(), text: ed.text() };
+        let c = Command::SetText {
+            rel: ed.rel.clone(),
+            text: ed.text(),
+        };
         let fx = self.core.run(c, &mut self.docs);
         // (the note holds the buffer's text now; an editor of the same note in another tab
         // sees another text than its own, and takes it: `pull`, from `take_in`)
@@ -1633,7 +2099,11 @@ impl App {
         for ed in self.editors.values_mut() {
             let held = match self.core.vault.note(&ed.rel) {
                 Some(n) => Some((n.text.as_str(), n.rev)),
-                None => self.docs.scripts.text(&ed.rel).zip(self.docs.scripts.rev(&ed.rel)),
+                None => self
+                    .docs
+                    .scripts
+                    .text(&ed.rel)
+                    .zip(self.docs.scripts.rev(&ed.rel)),
             };
             let Some((text, rev)) = held else { continue };
             if ed.rev == rev {
@@ -1652,8 +2122,13 @@ impl App {
 
     /// The answer for the first conflict (`Vault::answer_conflict`, as the window's dialog).
     fn answer(&mut self, reload: bool) {
-        let Some(rel) = self.core.vault.conflicts().first().cloned() else { return };
-        let mut fx = self.core.vault.answer_conflict(&rel, reload, &mut self.docs);
+        let Some(rel) = self.core.vault.conflicts().first().cloned() else {
+            return;
+        };
+        let mut fx = self
+            .core
+            .vault
+            .answer_conflict(&rel, reload, &mut self.docs);
         // a canvas held only for that edit (its cards followed a file) is let go with it;
         // the other edits wait for their own save
         fx.extend(self.core.vault.release_held(&mut self.docs));
@@ -1675,7 +2150,11 @@ impl App {
         let fx = self.core.save(&mut self.docs);
         self.take_in(fx);
         let vault = &self.core.vault;
-        if self.msg.is_some() || vault.saves_waiting() || !vault.conflicts().is_empty() || self.core.settings_error().is_some() {
+        if self.msg.is_some()
+            || vault.saves_waiting()
+            || !vault.conflicts().is_empty()
+            || self.core.settings_error().is_some()
+        {
             return;
         }
         self.note(tr("All saved.").to_string());
@@ -1698,7 +2177,16 @@ impl App {
         if !all {
             self.take_in(fx);
             let why = self.msg.take().map(|m| m.text).unwrap_or_default();
-            self.msg = Some(Msg { text: format!("{} {why}", tr("Not stopped: an edit could be kept nowhere.")), error: true, file: None, until: None, settings: false });
+            self.msg = Some(Msg {
+                text: format!(
+                    "{} {why}",
+                    tr("Not stopped: an edit could be kept nowhere.")
+                ),
+                error: true,
+                file: None,
+                until: None,
+                settings: false,
+            });
         }
         self.dirty = true;
         all
@@ -1740,7 +2228,9 @@ impl App {
                 None => {}
             }
             if let Some(e) = &ended.sessions {
-                left.push(format!("what was last said to the agent could not be kept ({e})"));
+                left.push(format!(
+                    "what was last said to the agent could not be kept ({e})"
+                ));
             }
             self.left_unsaved = (!left.is_empty()).then(|| left.join("; "));
             self.take_in(fx);
@@ -1755,7 +2245,11 @@ impl App {
             return;
         }
         let i = self.tree_index(&rows);
-        let h = self.areas().and_then(|a| a.left).map_or(10, |r| draw::list_area(r, true).height as usize).max(1);
+        let h = self
+            .areas()
+            .and_then(|a| a.left)
+            .map_or(10, |r| draw::list_area(r, true).height as usize)
+            .max(1);
         let to = |n: usize| n.min(rows.len() - 1);
         let row = &rows[i];
         let sel = match a {
@@ -1773,7 +2267,8 @@ impl App {
                     i
                 } else {
                     let up = row.path.parent().filter(|p| !p.as_os_str().is_empty());
-                    up.and_then(|p| rows.iter().position(|r| r.path == p)).unwrap_or(i)
+                    up.and_then(|p| rows.iter().position(|r| r.path == p))
+                        .unwrap_or(i)
                 }
             }
             Act::Right => match row.open {
@@ -1795,7 +2290,10 @@ impl App {
                     i
                 }
                 None => {
-                    self.run(Command::Open { rel: row.path.clone(), new_tab: a == Act::EnterNewTab });
+                    self.run(Command::Open {
+                        rel: row.path.clone(),
+                        new_tab: a == Act::EnterNewTab,
+                    });
                     if self.msg.as_ref().is_none_or(|m| !m.error) {
                         self.focus = Focus::Main;
                     }
@@ -1827,7 +2325,9 @@ impl App {
             Act::Bottom => v.scroll = max,
             Act::Align(at) => {
                 // (the reading view has no cursor: the link selected stands for it)
-                let Some(row) = v.link.and_then(|i| page.links.get(i)).map(|l| l.row) else { return self.note(tr("Move to a link or a task first (n, N).").to_string()) };
+                let Some(row) = v.link.and_then(|i| page.links.get(i)).map(|l| l.row) else {
+                    return self.note(tr("Move to a link or a task first (n, N).").to_string());
+                };
                 v.scroll = match at {
                     Align::Top => row,
                     Align::Middle => row.saturating_sub(h / 2),
@@ -1843,8 +2343,16 @@ impl App {
                     (Some(i), true) => (i + 1) % n,
                     (Some(i), false) => (i + n - 1) % n,
                     // the first one in sight, or the last one above it
-                    (None, true) => page.links.iter().position(|l| l.row >= v.scroll).unwrap_or(0),
-                    (None, false) => page.links.iter().rposition(|l| l.row < v.scroll + h).unwrap_or(n - 1),
+                    (None, true) => page
+                        .links
+                        .iter()
+                        .position(|l| l.row >= v.scroll)
+                        .unwrap_or(0),
+                    (None, false) => page
+                        .links
+                        .iter()
+                        .rposition(|l| l.row < v.scroll + h)
+                        .unwrap_or(n - 1),
                 };
                 v.link = Some(next);
                 let row = page.links[next].row;
@@ -1853,7 +2361,9 @@ impl App {
                 }
             }
             Act::Enter => {
-                let Some(l) = v.link.and_then(|i| page.links.get(i)) else { return self.note(tr("Move to a link or a task first (n, N).").to_string()) };
+                let Some(l) = v.link.and_then(|i| page.links.get(i)) else {
+                    return self.note(tr("Move to a link or a task first (n, N).").to_string());
+                };
                 match l.target.clone() {
                     Target::Wiki(t) => return self.run(Command::OpenLink(t)),
                     // (a browser here may be on another machine than the user)
@@ -1864,14 +2374,36 @@ impl App {
                         }
                         return;
                     }
-                    Target::Open(rel) => return self.run(Command::Open { rel, new_tab: false }),
+                    Target::Open(rel) => {
+                        return self.run(Command::Open {
+                            rel,
+                            new_tab: false,
+                        });
+                    }
                     Target::Section { rel, frag } => {
                         // that very file, shown at the heading or block where it is a note
                         // that has it (as `Command::OpenLink` shows one of the note shown)
-                        let line = self.core.vault.note(&rel).and_then(|n| notes_core::md::section(&n.text.split('\n').collect::<Vec<_>>(), &frag)).map(|(s, _)| s);
+                        let line = self
+                            .core
+                            .vault
+                            .note(&rel)
+                            .and_then(|n| {
+                                notes_core::md::section(
+                                    &n.text.split('\n').collect::<Vec<_>>(),
+                                    &frag,
+                                )
+                            })
+                            .map(|(s, _)| s);
                         return self.run(match line {
-                            Some(line) => Command::OpenAt { rel, line, new_tab: false },
-                            None => Command::Open { rel, new_tab: false },
+                            Some(line) => Command::OpenAt {
+                                rel,
+                                line,
+                                new_tab: false,
+                            },
+                            None => Command::Open {
+                                rel,
+                                new_tab: false,
+                            },
                         });
                     }
                     Target::Prop(key) => {
@@ -1894,24 +2426,45 @@ impl App {
         // (on its list, also where that changed while the sidebar was out of sight)
         self.right_sel = self.right_sel.min(n.saturating_sub(1));
         let mut sel = self.right_sel;
-        let h = self.areas().and_then(|a| a.right).map_or(10, |r| draw::list_area(r, false).height as usize).max(1);
+        let h = self
+            .areas()
+            .and_then(|a| a.right)
+            .map_or(10, |r| draw::list_area(r, false).height as usize)
+            .max(1);
         if list_move(&mut sel, n, &a, h) {
             self.right_sel = sel;
             return;
         }
         match a {
             Act::Left | Act::Right => {
-                let i = RIGHT_VIEWS.iter().position(|v| *v == self.right_view).unwrap_or(0);
+                let i = RIGHT_VIEWS
+                    .iter()
+                    .position(|v| *v == self.right_view)
+                    .unwrap_or(0);
                 let n = RIGHT_VIEWS.len();
-                self.right_view = RIGHT_VIEWS[if a == Act::Right { (i + 1) % n } else { (i + n - 1) % n }];
+                self.right_view = RIGHT_VIEWS[if a == Act::Right {
+                    (i + 1) % n
+                } else {
+                    (i + n - 1) % n
+                }];
                 self.right_sel = 0;
             }
             Act::Enter | Act::EnterNewTab => {
                 // (a vault in no repository: one is made of its folder)
-                if self.right_view == RightView::Git && self.core.git.as_ref().is_some_and(|git| *git.state() == notes_core::git::State::NoRepo) {
+                if self.right_view == RightView::Git
+                    && self
+                        .core
+                        .git
+                        .as_ref()
+                        .is_some_and(|git| *git.state() == notes_core::git::State::NoRepo)
+                {
                     return self.run(Command::GitInit);
                 }
-                let go = if crate::git::lists(self.right_view) { self.git_go(self.right_sel) } else { App::go_of(self.right_rows(), self.right_sel) };
+                let go = if crate::git::lists(self.right_view) {
+                    self.git_go(self.right_sel)
+                } else {
+                    App::go_of(self.right_rows(), self.right_sel)
+                };
                 if let Some(go) = go {
                     self.side_go(go, a == Act::EnterNewTab);
                 }
@@ -1933,11 +2486,22 @@ impl App {
         let rows = self.search_rows();
         // (on its list, also where that changed while the search was out of sight)
         self.search_sel = self.search_sel_in(&rows);
-        let h = self.areas().and_then(|a| a.left).map_or(10, |r| r.height.saturating_sub(2) as usize).max(1);
+        let h = self
+            .areas()
+            .and_then(|a| a.left)
+            .map_or(10, |r| r.height.saturating_sub(2) as usize)
+            .max(1);
         let mut sel = self.search_sel;
-        if list_move(&mut sel, rows.iter().filter(|r| r.go.is_some()).count(), &a, h) {
+        if list_move(
+            &mut sel,
+            rows.iter().filter(|r| r.go.is_some()).count(),
+            &a,
+            h,
+        ) {
             self.search_sel = sel;
-        } else if let (Act::Enter | Act::EnterNewTab, Some(go)) = (&a, App::go_of(rows, self.search_sel)) {
+        } else if let (Act::Enter | Act::EnterNewTab, Some(go)) =
+            (&a, App::go_of(rows, self.search_sel))
+        {
             self.side_go(go, a == Act::EnterNewTab);
             if self.msg.as_ref().is_none_or(|m| !m.error) {
                 self.focus = Focus::Main;
@@ -1949,10 +2513,21 @@ impl App {
     fn marks_act(&mut self, a: Act) {
         let rows = self.mark_rows();
         let mut sel = self.mark_sel;
-        let h = self.areas().and_then(|a| a.left).map_or(10, |r| draw::list_area(r, true).height as usize).max(1);
-        if list_move(&mut sel, rows.iter().filter(|r| r.go.is_some()).count(), &a, h) {
+        let h = self
+            .areas()
+            .and_then(|a| a.left)
+            .map_or(10, |r| draw::list_area(r, true).height as usize)
+            .max(1);
+        if list_move(
+            &mut sel,
+            rows.iter().filter(|r| r.go.is_some()).count(),
+            &a,
+            h,
+        ) {
             self.mark_sel = sel;
-        } else if let (Act::Enter | Act::EnterNewTab, Some(go)) = (&a, App::go_of(rows, self.mark_sel)) {
+        } else if let (Act::Enter | Act::EnterNewTab, Some(go)) =
+            (&a, App::go_of(rows, self.mark_sel))
+        {
             self.side_go(go, a == Act::EnterNewTab);
             if self.msg.as_ref().is_none_or(|m| !m.error) {
                 self.focus = Focus::Main;
@@ -1974,7 +2549,13 @@ impl App {
             Go::Tag(t) => {
                 // as the window's: the search, for the tag
                 self.search = Field::new(&t);
-                (self.left, self.left_view, self.focus, self.search_typing, self.search_sel) = (true, LeftView::Search, Focus::Tree, false, 0);
+                (
+                    self.left,
+                    self.left_view,
+                    self.focus,
+                    self.search_typing,
+                    self.search_sel,
+                ) = (true, LeftView::Search, Focus::Tree, false, 0);
             }
         }
     }
@@ -1983,7 +2564,8 @@ impl App {
     /// search is shown and typed into.
     fn show_left(&mut self, v: LeftView) {
         if v == LeftView::Search {
-            (self.left, self.left_view, self.focus, self.search_typing) = (true, v, Focus::Tree, true);
+            (self.left, self.left_view, self.focus, self.search_typing) =
+                (true, v, Focus::Tree, true);
             self.search.all = false;
         } else if self.left && self.left_view == v {
             self.left = false;
@@ -1999,10 +2581,21 @@ impl App {
 
     fn open_picker(&mut self, kind: PKind) {
         if !pick::can_open(self, &kind) {
-            return self.note(tr(if kind == PKind::Templates { "Open a note first." } else { "No file is shown." }).to_string());
+            return self.note(
+                tr(if kind == PKind::Templates {
+                    "Open a note first."
+                } else {
+                    "No file is shown."
+                })
+                .to_string(),
+            );
         }
         self.agent_picker_opened(&kind);
-        self.overlay = Some(Overlay::Picker(Picker { kind, field: Field::default(), sel: 0 }));
+        self.overlay = Some(Overlay::Picker(Picker {
+            kind,
+            field: Field::default(),
+            sel: 0,
+        }));
     }
 
     /// The rows of the picker's list that are in sight at once.
@@ -2012,29 +2605,59 @@ impl App {
 
     /// Keys of a picker: move, take (in a new tab), close.
     fn picker_act(&mut self, a: Act) {
-        let Some(Overlay::Picker(p)) = &self.overlay else { return };
+        let Some(Overlay::Picker(p)) = &self.overlay else {
+            return;
+        };
         let items = pick::items(self, p);
         let h = self.picker_rows();
-        let Some(Overlay::Picker(p)) = &mut self.overlay else { return };
+        let Some(Overlay::Picker(p)) = &mut self.overlay else {
+            return;
+        };
         if list_move(&mut p.sel, items.len(), &a, h) {
             return;
         }
         match a {
             Act::Enter | Act::EnterNewTab => {
-                let Some(it) = items.into_iter().nth(p.sel) else { return };
+                let Some(it) = items.into_iter().nth(p.sel) else {
+                    return;
+                };
                 let again = p.clone();
                 self.overlay = None;
                 // a setting changed, a vault taken off the list: the list stays, as the window's page does
                 let reopen = match (&again.kind, &it.act) {
-                    (PKind::Settings | PKind::ManageVaults, Act::Cmd(Command::SetPref(_) | Command::ForgetVault(_))) => Some(again),
+                    (
+                        PKind::Settings | PKind::ManageVaults,
+                        Act::Cmd(Command::SetPref(_) | Command::ForgetVault(_)),
+                    ) => Some(again),
                     (PKind::VaultPrefs(_), Act::Cmd(Command::VaultSignOut { .. })) => Some(again),
                     // (a setting of the agent that is turned over, a session deleted)
-                    (PKind::Settings, Act::Agent(crate::agent::AgentAct::Kind | crate::agent::AgentAct::Effort | crate::agent::AgentAct::Test | crate::agent::AgentAct::Revoke(_))) => Some(again),
-                    (PKind::AgentSessions, Act::Cmd(Command::AgentDelete(_))) => Some(Picker { sel: 0, ..again }),
-                    (PKind::Language, _) => Some(Picker { kind: PKind::Settings, field: Field::default(), sel: pick::settings(self).iter().position(|(n, ..)| *n == "Language").unwrap_or(0) }),
+                    (
+                        PKind::Settings,
+                        Act::Agent(
+                            crate::agent::AgentAct::Kind
+                            | crate::agent::AgentAct::Effort
+                            | crate::agent::AgentAct::Test
+                            | crate::agent::AgentAct::Revoke(_),
+                        ),
+                    ) => Some(again),
+                    (PKind::AgentSessions, Act::Cmd(Command::AgentDelete(_))) => {
+                        Some(Picker { sel: 0, ..again })
+                    }
+                    (PKind::Language, _) => Some(Picker {
+                        kind: PKind::Settings,
+                        field: Field::default(),
+                        sel: pick::settings(self)
+                            .iter()
+                            .position(|(n, ..)| *n == "Language")
+                            .unwrap_or(0),
+                    }),
                     _ => None,
                 };
-                self.apply(if a == Act::EnterNewTab { pick::in_new_tab(it.act) } else { it.act });
+                self.apply(if a == Act::EnterNewTab {
+                    pick::in_new_tab(it.act)
+                } else {
+                    it.act
+                });
                 if let Some(p) = reopen.filter(|_| self.overlay.is_none()) {
                     self.overlay = Some(Overlay::Picker(p));
                 }
@@ -2046,21 +2669,36 @@ impl App {
 
     /// Ask for a new name of `rel`: its name offered, selected (typing replaces it).
     fn ask_rename(&mut self, rel: PathBuf) {
-        let name = if self.core.vault.folders.contains(&rel) { rel.file_name() } else { rel.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
-        self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::Rename(rel), field: Field::selected(&name), error: None }));
+        let name = if self.core.vault.folders.contains(&rel) {
+            rel.file_name()
+        } else {
+            rel.file_stem()
+        }
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+        self.overlay = Some(Overlay::Prompt(Prompt {
+            ask: Ask::Rename(rel),
+            field: Field::selected(&name),
+            error: None,
+        }));
     }
 
     /// Keys of a prompt: the answer given (one the core does not take keeps the prompt open,
     /// saying why), or none.
     fn prompt_act(&mut self, a: Act) {
-        let Some(Overlay::Prompt(p)) = &self.overlay else { return };
+        let Some(Overlay::Prompt(p)) = &self.overlay else {
+            return;
+        };
         let p = p.clone();
         match a {
             Act::Escape => {
                 self.overlay = None;
                 // (a clone that waits for this sign-in is given up with it: a sign-in
                 // at that host later clones nothing)
-                if matches!(p.ask, Ask::GitUser(_) | Ask::GitSecret { .. }) && self.core.git_doing().is_none() {
+                if matches!(p.ask, Ask::GitUser(_) | Ask::GitSecret { .. })
+                    && self.core.git_doing().is_none()
+                {
                     let fx = self.core.run(Command::GitCancel, &mut self.docs);
                     self.take_in(fx);
                 }
@@ -2173,7 +2811,13 @@ impl App {
                 };
                 let err = match done {
                     Ok(fx) => {
-                        let err = fx.iter().find_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.clone()) } else { None });
+                        let err = fx.iter().find_map(|e| {
+                            if let Effect::Error { msg, .. } = e {
+                                Some(msg.clone())
+                            } else {
+                                None
+                            }
+                        });
                         self.take_in(fx);
                         err
                     }
@@ -2182,7 +2826,11 @@ impl App {
                 match err {
                     None => {
                         self.overlay = then;
-                        if let Some(Overlay::Prompt(Prompt { ask: Ask::Prop(_, key), .. })) = &self.overlay {
+                        if let Some(Overlay::Prompt(Prompt {
+                            ask: Ask::Prop(_, key),
+                            ..
+                        })) = &self.overlay
+                        {
                             let key = key.clone();
                             self.select_prop(&key);
                         }
@@ -2207,7 +2855,13 @@ impl App {
         match c {
             Command::NewNote(_) => {
                 let fx = self.core.run(c, &mut self.docs);
-                let made = fx.iter().find_map(|e| if let Effect::Created(rel) = e { Some(rel.clone()) } else { None });
+                let made = fx.iter().find_map(|e| {
+                    if let Effect::Created(rel) = e {
+                        Some(rel.clone())
+                    } else {
+                        None
+                    }
+                });
                 self.take_in(fx);
                 if let Some(rel) = made {
                     self.focus = Focus::Main;
@@ -2245,16 +2899,32 @@ impl App {
 
     /// The selection of the editor (visual mode) into a new note, linked in its place.
     fn extract(&mut self) {
-        let sel = self.editor().and_then(|e| e.state.borrow().selection.clone().map(|s| (s, e.rel.clone())));
-        let Some((sel, rel)) = sel else { return self.note(tr("Select text in the editor first (v, V).").to_string()) };
-        let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) else { return };
+        let sel = self.editor().and_then(|e| {
+            e.state
+                .borrow()
+                .selection
+                .clone()
+                .map(|s| (s, e.rel.clone()))
+        });
+        let Some((sel, rel)) = sel else {
+            return self.note(tr("Select text in the editor first (v, V).").to_string());
+        };
+        let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) else {
+            return;
+        };
         let lines = crate::editor::lines_of(&text);
         let (s, e) = (sel.start(), sel.end());
         let (a, b) = if sel.line_mode {
-            (crate::editor::ci_of(&lines, Index2::new(s.row, 0)), crate::editor::ci_of(&lines, Index2::new(e.row, usize::MAX)))
+            (
+                crate::editor::ci_of(&lines, Index2::new(s.row, 0)),
+                crate::editor::ci_of(&lines, Index2::new(e.row, usize::MAX)),
+            )
         } else {
             // (the end is the last char selected)
-            (crate::editor::ci_of(&lines, s), crate::editor::ci_of(&lines, e) + 1)
+            (
+                crate::editor::ci_of(&lines, s),
+                crate::editor::ci_of(&lines, e) + 1,
+            )
         };
         let byte = |ci: usize| text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
         let range = (byte(a), byte(b));
@@ -2317,7 +2987,11 @@ impl App {
         } else if let Some(right) = a.right.filter(|r| r.contains(at)) {
             self.focus = Focus::Right;
             let list = draw::list_area(right, false);
-            let picked = if crate::git::lists(self.right_view) { self.git_pick(list, y) } else { draw::side_pick(self.right_rows(), list, self.right_sel, y) };
+            let picked = if crate::git::lists(self.right_view) {
+                self.git_pick(list, y)
+            } else {
+                draw::side_pick(self.right_rows(), list, self.right_sel, y)
+            };
             if let Some(i) = picked {
                 self.right_sel = i;
                 self.right_act(Act::Enter);
@@ -2333,15 +3007,26 @@ impl App {
         let at = Position::new(x, y);
         let step = if down { Act::Down } else { Act::Up };
         let focus = self.focus;
-        if let Some(left) = a.left.filter(|r| r.contains(at) && self.left_view == LeftView::Files) {
+        if let Some(left) = a
+            .left
+            .filter(|r| r.contains(at) && self.left_view == LeftView::Files)
+        {
             let h = draw::list_area(left, true).height as usize;
             let max = self.tree_rows().len().saturating_sub(h);
-            self.tree_top = if down { (self.tree_top + 3).min(max) } else { self.tree_top.saturating_sub(3) };
+            self.tree_top = if down {
+                (self.tree_top + 3).min(max)
+            } else {
+                self.tree_top.saturating_sub(3)
+            };
         } else if a.left.is_some_and(|r| r.contains(at)) {
             let typing = std::mem::take(&mut self.search_typing);
             self.focus = Focus::Tree;
             for _ in 0..3 {
-                if self.left_view == LeftView::Search { self.search_act(step.clone()) } else { self.marks_act(step.clone()) }
+                if self.left_view == LeftView::Search {
+                    self.search_act(step.clone())
+                } else {
+                    self.marks_act(step.clone())
+                }
             }
             (self.focus, self.search_typing) = (focus, typing);
         } else if a.right.is_some_and(|r| r.contains(at)) {
@@ -2355,7 +3040,14 @@ impl App {
         {
             // the cursor moves three screen rows (over lines wrapped), and the view with it
             let st = ed.state.get_mut();
-            st.execute(Move::times(if down { Motion::ScreenDown } else { Motion::ScreenUp }, 3));
+            st.execute(Move::times(
+                if down {
+                    Motion::ScreenDown
+                } else {
+                    Motion::ScreenUp
+                },
+                3,
+            ));
         } else if a.main.contains(at) && matches!(self.core.ws.tab(), Tab::Base(_)) {
             for _ in 0..3 {
                 self.base_act(step.clone());
@@ -2372,7 +3064,13 @@ impl App {
     /// A note in the status bar, gone again after a while, or with the next key that does
     /// something.
     pub(crate) fn note(&mut self, text: String) {
-        self.msg = Some(Msg { text, error: false, file: None, until: Some(Instant::now() + NOTE_FOR), settings: false });
+        self.msg = Some(Msg {
+            text,
+            error: false,
+            file: None,
+            until: Some(Instant::now() + NOTE_FOR),
+            settings: false,
+        });
     }
 
     fn clear_note(&mut self) {
@@ -2403,7 +3101,9 @@ impl App {
 
     /// Why the settings are not written, as the question about a quit held back says it.
     fn settings_why(&self) -> Option<String> {
-        self.core.settings_error().map(|e| format!("{} ({e})", tr("The settings could not be saved.")))
+        self.core
+            .settings_error()
+            .map(|e| format!("{} ({e})", tr("The settings could not be saved.")))
     }
 
     // ---------- the core ----------
@@ -2430,12 +3130,23 @@ impl App {
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
         // what became of the last thing that changed the repository, taken in once
-        if let Some((n, outcome)) = self.core.git_outcome().filter(|(n, _)| *n != self.git_seen).cloned() {
+        if let Some((n, outcome)) = self
+            .core
+            .git_outcome()
+            .filter(|(n, _)| *n != self.git_seen)
+            .cloned()
+        {
             self.git_took(n, outcome);
         }
         // Taken where nothing of the user's would be replaced: no message is kept, or the
         // last suggestion as it came — and not while the prompt is open.
-        let typing = matches!(&self.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit, .. })));
+        let typing = matches!(
+            &self.overlay,
+            Some(Overlay::Prompt(Prompt {
+                ask: Ask::GitCommit,
+                ..
+            }))
+        );
         let unchanged = Some(&self.git_message) == self.git_suggested.as_ref();
         let told = self.core.git_suggestion().cloned().unwrap_or_default();
         if let Some((n, text)) = told.text.filter(|(n, _)| *n != self.git_suggestion) {
@@ -2448,7 +3159,11 @@ impl App {
         if self.overlay.is_none()
             && let Some(host) = self.git_sign_in_due.take()
         {
-            self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitUser(host), field: Field::default(), error: None }));
+            self.overlay = Some(Overlay::Prompt(Prompt {
+                ask: Ask::GitUser(host),
+                field: Field::default(),
+                error: None,
+            }));
             self.dirty = true;
         }
         if self.overlay.is_none()
@@ -2466,9 +3181,13 @@ impl App {
         // commit, by giving it up, here or with another program)
         let going = self.core.git_conflicts().map(|conflicts| conflicts.merge);
         if self.git_conflicts_due {
-            let stopped = matches!(self.core.git_outcome(), Some((_, notes_core::git::Outcome::Conflicts { .. })));
+            let stopped = matches!(
+                self.core.git_outcome(),
+                Some((_, notes_core::git::Outcome::Conflicts { .. }))
+            );
             if !stopped || going.is_some() {
-                (self.git_conflicts_due, self.git_conflicts_for) = (false, going.clone().filter(|_| stopped));
+                (self.git_conflicts_due, self.git_conflicts_for) =
+                    (false, going.clone().filter(|_| stopped));
             }
         }
         if self.git_conflicts_for.is_some() && self.git_conflicts_for != going {
@@ -2478,7 +3197,9 @@ impl App {
         // stood when it was asked — the merge, and the branch and commit it is made into)
         let other = match &self.overlay {
             Some(Overlay::Ask(Question::GitConflicts { merge })) => Some(merge) != going.as_ref(),
-            Some(Overlay::Ask(Question::AbortMerge { expect: Some(expect) })) => going.is_none() || Some(expect) != self.git_standing().as_ref(),
+            Some(Overlay::Ask(Question::AbortMerge {
+                expect: Some(expect),
+            })) => going.is_none() || Some(expect) != self.git_standing().as_ref(),
             _ => false,
         };
         if other {
@@ -2494,7 +3215,13 @@ impl App {
         // what waits on the remote: asked about once nothing else is open (never over
         // another question, a picker or a prompt) — and not at all, or no longer, once
         // nothing waits (pulled, here or elsewhere)
-        let waits = self.core.git.as_ref().and_then(|git| git.state().repo()).and_then(|repo| repo.upstream.as_ref()).is_some_and(|upstream| upstream.behind > 0);
+        let waits = self
+            .core
+            .git
+            .as_ref()
+            .and_then(|git| git.state().repo())
+            .and_then(|repo| repo.upstream.as_ref())
+            .is_some_and(|upstream| upstream.behind > 0);
         if !waits {
             self.git_incoming_due = false;
             if self.overlay == Some(Overlay::Ask(Question::GitIncoming)) {
@@ -2517,13 +3244,24 @@ impl App {
         // (told whenever the diff tabs that are open are others than before)
         let mark = notes_core::git::diff_tabs_mark(self.core.ws.tabs.iter().map(|t| &t.tab));
         if std::mem::replace(&mut self.diff_tabs, mark) != mark {
-            self.run(Command::GitDiffKeep(self.core.ws.tabs.iter().map(|t| t.tab.clone()).filter(|tab| matches!(tab, Tab::Diff { .. })).collect()));
+            self.run(Command::GitDiffKeep(
+                self.core
+                    .ws
+                    .tabs
+                    .iter()
+                    .map(|t| t.tab.clone())
+                    .filter(|tab| matches!(tab, Tab::Diff { .. }))
+                    .collect(),
+            ));
         }
         // the history panel is in sight: the history of the file shown is read for it, and
         // again once the repository has a new commit
         if self.right_view == RightView::History
             && self.right_shown()
-            && let Some(rel) = self.core.git_file().filter(|rel| self.core.git_log_due(rel))
+            && let Some(rel) = self
+                .core
+                .git_file()
+                .filter(|rel| self.core.git_log_due(rel))
         {
             self.run(Command::GitLog(rel));
         }
@@ -2544,7 +3282,11 @@ impl App {
         if self.core.git.as_ref().map(|git| git.rev()) != git {
             self.dirty = true;
         }
-        if self.msg.as_ref().is_some_and(|m| m.until.is_some_and(|t| t <= now)) {
+        if self
+            .msg
+            .as_ref()
+            .is_some_and(|m| m.until.is_some_and(|t| t <= now))
+        {
             self.msg = None;
             self.dirty = true;
         }
@@ -2554,24 +3296,42 @@ impl App {
     /// and read again (as the pages are kept by, `PageKey`).
     fn shown_from(&self) -> (Made, u64, u64) {
         // (and of the runs of the scripts: what each shows of its output, how it stands)
-        (self.core.vault.made_from(), self.docs_seen, self.docs.changes + notes_script::scripts(&self.core).map_or(0, |s| s.runs.iter().map(|r| r.rev).sum::<u64>()))
+        (
+            self.core.vault.made_from(),
+            self.docs_seen,
+            self.docs.changes
+                + notes_script::scripts(&self.core)
+                    .map_or(0, |s| s.runs.iter().map(|r| r.rev).sum::<u64>()),
+        )
     }
 
     /// Where the repository stands, as it is known: what a question about it is bound to.
     pub fn git_standing(&self) -> Option<notes_core::git::Standing> {
-        self.core.git.as_ref().and_then(|git| git.state().repo()).map(|repo| repo.standing())
+        self.core
+            .git
+            .as_ref()
+            .and_then(|git| git.state().repo())
+            .map(|repo| repo.standing())
     }
 
     /// Whether a pull can begin from here (`Repo::to_pull`: nothing changed here, no merge
     /// going on): what the question about what waits on the remote offers it by.
     pub fn git_can_pull(&self) -> bool {
-        self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.to_pull())
+        self.core
+            .git
+            .as_ref()
+            .and_then(|git| git.state().repo())
+            .is_some_and(|repo| repo.to_pull())
     }
 
     /// Whether the agent can be asked to help with the conflicts of the merge that is
     /// going on: one is set up, and a file among them is one its tools take.
     pub fn git_agent_can_help(&self) -> bool {
-        self.core.agent.as_ref().is_some_and(|agent| agent.ready()) && self.core.git_conflicts().is_some_and(|conflicts| !conflicts.files.is_empty())
+        self.core.agent.as_ref().is_some_and(|agent| agent.ready())
+            && self
+                .core
+                .git_conflicts()
+                .is_some_and(|conflicts| !conflicts.files.is_empty())
     }
 
     /// Take in what came of a call of the core, in the order it happened: what is shown beside
@@ -2582,17 +3342,39 @@ impl App {
                 self.dirty = true;
             }
             match e {
-                Effect::Error { msg, file } => self.msg = Some(Msg { text: msg, error: true, file, until: None, settings: false }),
+                Effect::Error { msg, file } => {
+                    self.msg = Some(Msg {
+                        text: msg,
+                        error: true,
+                        file,
+                        until: None,
+                        settings: false,
+                    })
+                }
                 // (asked once nothing else is: `tick`. The last one there was, where more
                 // than one came meanwhile.)
-                Effect::GitProblem { title, detail } => self.git_problem_due = Some((title, detail)),
+                Effect::GitProblem { title, detail } => {
+                    self.git_problem_due = Some((title, detail))
+                }
                 Effect::GitConflicts => self.git_conflicts_due = true,
                 // (asked once nothing else is: `tick`; what it says is how the repository
                 // stands then)
                 Effect::GitIncoming { .. } => self.git_incoming_due = true,
-                Effect::SettingsError(msg) => self.msg = Some(Msg { text: msg, error: true, file: None, until: None, settings: true }),
+                Effect::SettingsError(msg) => {
+                    self.msg = Some(Msg {
+                        text: msg,
+                        error: true,
+                        file: None,
+                        until: None,
+                        settings: true,
+                    })
+                }
                 Effect::Written(rel) => {
-                    if self.msg.as_ref().is_some_and(|m| m.file.as_deref() == Some(rel.as_path())) {
+                    if self
+                        .msg
+                        .as_ref()
+                        .is_some_and(|m| m.file.as_deref() == Some(rel.as_path()))
+                    {
                         self.msg = None; // the save that failed went through now
                     }
                 }
@@ -2628,7 +3410,9 @@ impl App {
                     self.bases.retain(|id, _| ids.contains(id));
                     let v = &self.core.vault;
                     self.folds.retain(|rel, _| v.note(rel).is_some());
-                    if self.tree_sel.as_ref().is_some_and(|p| v.note(p).is_none() && !v.files.contains(p) && !v.folders.contains(p)) {
+                    if self.tree_sel.as_ref().is_some_and(|p| {
+                        v.note(p).is_none() && !v.files.contains(p) && !v.folders.contains(p)
+                    }) {
                         self.tree_sel = None;
                     }
                 }
@@ -2638,7 +3422,13 @@ impl App {
                         self.tree_sel = Some(n);
                     }
                     for v in self.views.values_mut() {
-                        if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) | Tab::Output(p) | Tab::Diff { rel: p, rev: None } = &mut v.tab
+                        if let Tab::Note(p)
+                        | Tab::Canvas(p)
+                        | Tab::Base(p)
+                        | Tab::File(p)
+                        | Tab::Script(p)
+                        | Tab::Output(p)
+                        | Tab::Diff { rel: p, rev: None } = &mut v.tab
                             && let Some(n) = remap(p)
                         {
                             *p = n;
@@ -2650,7 +3440,11 @@ impl App {
                             ed.rel = n;
                         }
                     }
-                    self.folds = self.folds.drain().map(|(p, f)| (remap(&p).unwrap_or(p), f)).collect();
+                    self.folds = self
+                        .folds
+                        .drain()
+                        .map(|(p, f)| (remap(&p).unwrap_or(p), f))
+                        .collect();
                     for b in self.bases.values_mut() {
                         if let Some(n) = remap(&b.rel) {
                             b.rel = n;
@@ -2675,18 +3469,47 @@ impl App {
                     // (and who was to be asked to sign in was asked for the last one's remote)
                     self.git_sign_in_due = None;
                     // (nor is a problem of its repository told, or asked about, here)
-                    (self.git_problem_due, self.git_conflicts_due, self.git_conflicts_for, self.git_incoming_due) = (None, false, None, false);
+                    (
+                        self.git_problem_due,
+                        self.git_conflicts_due,
+                        self.git_conflicts_for,
+                        self.git_incoming_due,
+                    ) = (None, false, None, false);
                     // (what waits on its remote is asked about anew, once the new one is checked)
-                    if matches!(&self.overlay, Some(Overlay::Ask(Question::GitProblem { .. } | Question::GitConflicts { .. } | Question::GitIncoming))) {
+                    if matches!(
+                        &self.overlay,
+                        Some(Overlay::Ask(
+                            Question::GitProblem { .. }
+                                | Question::GitConflicts { .. }
+                                | Question::GitIncoming
+                        ))
+                    ) {
                         self.overlay = None;
                     }
                     // (the message that was typed or suggested was for its repository)
                     (self.git_message, self.git_suggested) = (String::new(), None);
-                    if matches!(&self.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit | Ask::GitName | Ask::GitEmail(_) | Ask::GitRemote | Ask::GitUser(_) | Ask::GitSecret { .. }, .. }))) {
+                    if matches!(
+                        &self.overlay,
+                        Some(Overlay::Prompt(Prompt {
+                            ask: Ask::GitCommit
+                                | Ask::GitName
+                                | Ask::GitEmail(_)
+                                | Ask::GitRemote
+                                | Ask::GitUser(_)
+                                | Ask::GitSecret { .. },
+                            ..
+                        }))
+                    ) {
                         self.overlay = None;
                     }
                     self.editors.clear();
-                    (self.tree_sel, self.tree_top, self.right_sel, self.search_sel, self.mark_sel) = (None, 0, 0, 0, 0);
+                    (
+                        self.tree_sel,
+                        self.tree_top,
+                        self.right_sel,
+                        self.search_sel,
+                        self.mark_sel,
+                    ) = (None, 0, 0, 0, 0);
                     *self.page.borrow_mut() = None;
                     self.bases.clear();
                     self.folds.clear();
@@ -2694,7 +3517,9 @@ impl App {
                 }
                 Effect::ShowLine { rel, line } => {
                     // what is folded over the line opens
-                    if let (Some(f), Some(n)) = (self.folds.get_mut(&rel), self.core.vault.note(&rel)) {
+                    if let (Some(f), Some(n)) =
+                        (self.folds.get_mut(&rel), self.core.vault.note(&rel))
+                    {
                         let lines: Vec<&str> = n.text.split('\n').collect();
                         notes_core::md::unfold_over(&lines, f, line);
                     }
@@ -2713,7 +3538,11 @@ impl App {
         let v = &self.core.vault;
         let tabs: HashMap<u64, &Tab> = self.core.ws.tabs.iter().map(|t| (t.id, &t.tab)).collect();
         let scripts = &self.docs.scripts;
-        self.editors.retain(|id, ed| tabs.get(id).is_some_and(|t| edited(t) == Some(&ed.rel)) && (v.note(&ed.rel).is_some() || scripts.is_open(&ed.rel)) && !v.unreadable().contains(&ed.rel));
+        self.editors.retain(|id, ed| {
+            tabs.get(id).is_some_and(|t| edited(t) == Some(&ed.rel))
+                && (v.note(&ed.rel).is_some() || scripts.is_open(&ed.rel))
+                && !v.unreadable().contains(&ed.rel)
+        });
         self.pull();
         // a selection past the end of a list that got shorter (of the lists on the screen)
         self.clamp_right();
@@ -2726,7 +3555,10 @@ impl App {
 /// The file whose text an editor edits in a tab that shows `tab`: a note, or a script.
 /// Where the folder of a new vault is offered to go: the user's documents, or their home.
 fn vault_home() -> String {
-    let home = std::env::home_dir().map(|h| h.join("Documents")).filter(|d| d.is_dir()).or_else(std::env::home_dir);
+    let home = std::env::home_dir()
+        .map(|h| h.join("Documents"))
+        .filter(|d| d.is_dir())
+        .or_else(std::env::home_dir);
     home.map(|h| h.display().to_string()).unwrap_or_default()
 }
 

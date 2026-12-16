@@ -117,7 +117,9 @@ impl System {
         use keyring_core::api::CredentialStoreApi;
         let unavailable = |e: keyring::Error| Unavailable(e.to_string());
         let store = apple_native_keyring_store::protected::Store::new().map_err(unavailable)?;
-        Ok(keyring::Entry { inner: store.build(SERVICE, account, None).map_err(unavailable)? })
+        Ok(keyring::Entry {
+            inner: store.build(SERVICE, account, None).map_err(unavailable)?,
+        })
     }
 }
 
@@ -133,7 +135,11 @@ impl Store for System {
 
     fn set(&self, account: &str, secret: &str) -> Result<(), Unavailable> {
         let entry = Self::entry(account)?;
-        let done = if secret.is_empty() { entry.delete_credential() } else { entry.set_password(secret) };
+        let done = if secret.is_empty() {
+            entry.delete_credential()
+        } else {
+            entry.set_password(secret)
+        };
         match done {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(Unavailable(e.to_string())),
@@ -189,11 +195,15 @@ struct Memory(Kept);
 impl Store for Memory {
     fn get(&self, account: &str) -> Result<Option<String>, Unavailable> {
         let kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        kept.as_ref().map(|kept| kept.get(account).cloned()).ok_or_else(|| Unavailable("no store".into()))
+        kept.as_ref()
+            .map(|kept| kept.get(account).cloned())
+            .ok_or_else(|| Unavailable("no store".into()))
     }
     fn set(&self, account: &str, secret: &str) -> Result<(), Unavailable> {
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = kept.as_mut().ok_or_else(|| Unavailable("no store".into()))?;
+        let kept = kept
+            .as_mut()
+            .ok_or_else(|| Unavailable("no store".into()))?;
         match secret.is_empty() {
             true => drop(kept.remove(account)),
             false => drop(kept.insert(account.to_string(), secret.to_string())),
@@ -206,7 +216,9 @@ impl Store for Memory {
 /// a Linux without a Secret Service; what it kept is gone either way.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn test_store_answers(answers: bool) {
-    MEMORY.with(|kept| *kept.lock().unwrap_or_else(|e| e.into_inner()) = answers.then(Default::default));
+    MEMORY.with(|kept| {
+        *kept.lock().unwrap_or_else(|e| e.into_inner()) = answers.then(Default::default)
+    });
 }
 
 /// Whether a secret may be kept with the settings where no store answers: on Linux alone.
@@ -216,7 +228,12 @@ pub const FALLBACK: bool = cfg!(any(target_os = "linux", feature = "test-hooks")
 /// The secret of `account`, from `store` or, where that cannot be asked and this system
 /// allows it (`fallback`: `FALLBACK`), from the settings, which hold `in_settings`. A secret
 /// the settings hold while the store answers is moved into the store.
-pub fn load(store: &dyn Store, account: &str, in_settings: Option<&str>, fallback: bool) -> Result<Loaded, Unavailable> {
+pub fn load(
+    store: &dyn Store,
+    account: &str,
+    in_settings: Option<&str>,
+    fallback: bool,
+) -> Result<Loaded, Unavailable> {
     let in_settings = in_settings.filter(|k| !k.is_empty());
     match store.get(account) {
         Ok(kept) => {
@@ -226,9 +243,21 @@ pub fn load(store: &dyn Store, account: &str, in_settings: Option<&str>, fallbac
                 None => false,
             };
             let key = in_settings.map(str::to_string).or(kept);
-            Ok(Loaded { key, place: if in_settings.is_some() && !moved { Place::Settings } else { Place::System }, moved })
+            Ok(Loaded {
+                key,
+                place: if in_settings.is_some() && !moved {
+                    Place::Settings
+                } else {
+                    Place::System
+                },
+                moved,
+            })
         }
-        Err(_) if fallback => Ok(Loaded { key: in_settings.map(str::to_string), place: Place::Settings, moved: false }),
+        Err(_) if fallback => Ok(Loaded {
+            key: in_settings.map(str::to_string),
+            place: Place::Settings,
+            moved: false,
+        }),
         Err(e) => Err(e),
     }
 }
@@ -236,7 +265,12 @@ pub fn load(store: &dyn Store, account: &str, in_settings: Option<&str>, fallbac
 /// Keep `secret` under `account` (an empty one: none): in `store`, or where that cannot be
 /// asked and this system allows it, with the settings — the caller's to write there then,
 /// and to take out of them where it is `Place::System`.
-pub fn save(store: &dyn Store, account: &str, secret: &str, fallback: bool) -> Result<Place, Unavailable> {
+pub fn save(
+    store: &dyn Store,
+    account: &str,
+    secret: &str,
+    fallback: bool,
+) -> Result<Place, Unavailable> {
     match store.set(account, secret) {
         Ok(()) => Ok(Place::System),
         Err(_) if fallback => Ok(Place::Settings),
@@ -263,22 +297,37 @@ mod tests {
 
     impl Fake {
         fn with(key: Option<&str>) -> Fake {
-            Fake(Some(RefCell::new(key.map(|key| (AGENT_KEY.to_string(), key.to_string())).into_iter().collect())))
+            Fake(Some(RefCell::new(
+                key.map(|key| (AGENT_KEY.to_string(), key.to_string()))
+                    .into_iter()
+                    .collect(),
+            )))
         }
         fn kept(&self) -> Option<String> {
-            self.0.as_ref().and_then(|k| k.borrow().get(AGENT_KEY).cloned())
+            self.0
+                .as_ref()
+                .and_then(|k| k.borrow().get(AGENT_KEY).cloned())
         }
     }
 
     impl Store for Fake {
         fn get(&self, account: &str) -> Result<Option<String>, Unavailable> {
-            self.0.as_ref().map(|k| k.borrow().get(account).cloned()).ok_or_else(|| Unavailable("no store".into()))
+            self.0
+                .as_ref()
+                .map(|k| k.borrow().get(account).cloned())
+                .ok_or_else(|| Unavailable("no store".into()))
         }
         fn set(&self, account: &str, secret: &str) -> Result<(), Unavailable> {
-            let kept = self.0.as_ref().ok_or_else(|| Unavailable("no store".into()))?;
+            let kept = self
+                .0
+                .as_ref()
+                .ok_or_else(|| Unavailable("no store".into()))?;
             match secret.is_empty() {
                 true => drop(kept.borrow_mut().remove(account)),
-                false => drop(kept.borrow_mut().insert(account.to_string(), secret.to_string())),
+                false => drop(
+                    kept.borrow_mut()
+                        .insert(account.to_string(), secret.to_string()),
+                ),
             }
             Ok(())
         }
@@ -293,13 +342,33 @@ mod tests {
         assert_eq!(store.get(AGENT_KEY), Ok(None));
         store.set(AGENT_KEY, "sk-test").unwrap();
         store.set("git:example.org", "ann\ntoken").unwrap();
-        assert_eq!(std::thread::spawn(move || (store.get(AGENT_KEY), store.get("git:example.org"), store.get("git:other"))).join().unwrap(), (Ok(Some("sk-test".into())), Ok(Some("ann\ntoken".into())), Ok(None)));
+        assert_eq!(
+            std::thread::spawn(move || (
+                store.get(AGENT_KEY),
+                store.get("git:example.org"),
+                store.get("git:other")
+            ))
+            .join()
+            .unwrap(),
+            (
+                Ok(Some("sk-test".into())),
+                Ok(Some("ann\ntoken".into())),
+                Ok(None)
+            )
+        );
         assert_eq!(super::store().get(AGENT_KEY), Ok(Some("sk-test".into())));
-        assert_eq!(std::thread::spawn(|| super::store().get(AGENT_KEY)).join().unwrap(), Ok(None));
+        assert_eq!(
+            std::thread::spawn(|| super::store().get(AGENT_KEY))
+                .join()
+                .unwrap(),
+            Ok(None)
+        );
         super::store().set("git:example.org", "").unwrap();
         assert_eq!(super::store().get("git:example.org"), Ok(None));
         test_store_answers(false);
-        assert!(super::store().get(AGENT_KEY).is_err() && super::store().set(AGENT_KEY, "sk").is_err());
+        assert!(
+            super::store().get(AGENT_KEY).is_err() && super::store().set(AGENT_KEY, "sk").is_err()
+        );
         test_store_answers(true);
         assert_eq!(super::store().get(AGENT_KEY), Ok(None));
     }
@@ -316,13 +385,45 @@ mod tests {
     #[test]
     fn the_key_is_kept_by_the_store_where_one_answers() {
         let store = Fake::with(Some("sk-store"));
-        assert_eq!(load(&store, AGENT_KEY, None, true).unwrap(), Loaded { key: Some("sk-store".into()), place: Place::System, moved: false });
-        assert_eq!(load(&store, "git:example.org", None, true).unwrap(), Loaded { key: None, place: Place::System, moved: false }, "each under its own account");
-        assert_eq!(load(&Fake::with(None), AGENT_KEY, None, true).unwrap(), Loaded { key: None, place: Place::System, moved: false });
+        assert_eq!(
+            load(&store, AGENT_KEY, None, true).unwrap(),
+            Loaded {
+                key: Some("sk-store".into()),
+                place: Place::System,
+                moved: false
+            }
+        );
+        assert_eq!(
+            load(&store, "git:example.org", None, true).unwrap(),
+            Loaded {
+                key: None,
+                place: Place::System,
+                moved: false
+            },
+            "each under its own account"
+        );
+        assert_eq!(
+            load(&Fake::with(None), AGENT_KEY, None, true).unwrap(),
+            Loaded {
+                key: None,
+                place: Place::System,
+                moved: false
+            }
+        );
         let store = Fake::with(None);
-        assert_eq!(load(&store, AGENT_KEY, Some("sk-file"), true).unwrap(), Loaded { key: Some("sk-file".into()), place: Place::System, moved: true });
+        assert_eq!(
+            load(&store, AGENT_KEY, Some("sk-file"), true).unwrap(),
+            Loaded {
+                key: Some("sk-file".into()),
+                place: Place::System,
+                moved: true
+            }
+        );
         assert_eq!(store.kept().as_deref(), Some("sk-file"));
-        assert_eq!(save(&store, AGENT_KEY, "sk-new", false).unwrap(), Place::System);
+        assert_eq!(
+            save(&store, AGENT_KEY, "sk-new", false).unwrap(),
+            Place::System
+        );
         assert_eq!(store.kept().as_deref(), Some("sk-new"));
         // (no key: nothing is kept)
         assert_eq!(save(&store, AGENT_KEY, "", false).unwrap(), Place::System);
@@ -334,9 +435,26 @@ mod tests {
     #[test]
     fn without_a_store_the_key_goes_to_the_settings_on_linux_alone() {
         let none = Fake(None);
-        assert_eq!(load(&none, AGENT_KEY, Some("sk-file"), true).unwrap(), Loaded { key: Some("sk-file".into()), place: Place::Settings, moved: false });
-        assert_eq!(load(&none, AGENT_KEY, None, true).unwrap(), Loaded { key: None, place: Place::Settings, moved: false });
-        assert_eq!(save(&none, AGENT_KEY, "sk-new", true).unwrap(), Place::Settings);
+        assert_eq!(
+            load(&none, AGENT_KEY, Some("sk-file"), true).unwrap(),
+            Loaded {
+                key: Some("sk-file".into()),
+                place: Place::Settings,
+                moved: false
+            }
+        );
+        assert_eq!(
+            load(&none, AGENT_KEY, None, true).unwrap(),
+            Loaded {
+                key: None,
+                place: Place::Settings,
+                moved: false
+            }
+        );
+        assert_eq!(
+            save(&none, AGENT_KEY, "sk-new", true).unwrap(),
+            Place::Settings
+        );
         assert!(load(&none, AGENT_KEY, Some("sk-file"), false).is_err());
         assert!(save(&none, AGENT_KEY, "sk-new", false).is_err());
         // (taken out of a store only by the store: not told as done where it cannot be asked)
@@ -349,6 +467,17 @@ mod tests {
     #[test]
     fn a_secret_is_not_printed() {
         let secret = Secret::new("s3ntinel");
-        assert_eq!((format!("{secret:?}"), format!("{:?}", Some(secret.clone())), secret.expose()), ("Secret(…)".to_string(), "Some(Secret(…))".to_string(), "s3ntinel"));
+        assert_eq!(
+            (
+                format!("{secret:?}"),
+                format!("{:?}", Some(secret.clone())),
+                secret.expose()
+            ),
+            (
+                "Secret(…)".to_string(),
+                "Some(Secret(…))".to_string(),
+                "s3ntinel"
+            )
+        );
     }
 }
