@@ -386,6 +386,10 @@ impl App {
         notes_script::install(&mut core);
         notes_agent::install(&mut core);
         notes_git::install(&mut core);
+        // (on Windows and macOS only the window has a browser to give the agent)
+        if !cfg!(target_os = "linux") {
+            core.web_why = notes_core::web::NO_WINDOW;
+        }
         App {
             core,
             theme,

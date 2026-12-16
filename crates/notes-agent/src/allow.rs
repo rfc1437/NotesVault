@@ -35,11 +35,17 @@ pub enum Change {
     Git,
     /// the tools of git that talk to the remote: fetch, pull, push
     GitRemote,
+    /// `web_search`: a query sent to a search engine
+    WebSearch,
+    /// `web_fetch`: a page of the web opened. Allowed, it holds for the addresses the user
+    /// typed in the session or a result of the session held; any other one is asked for
+    /// every time.
+    WebFetch,
 }
 
 impl Change {
     /// All of them, in the order the settings list them.
-    pub const ALL: [Change; 9] = [
+    pub const ALL: [Change; 11] = [
         Change::Edit,
         Change::EditScript,
         Change::PythonNotes,
@@ -49,14 +55,20 @@ impl Change {
         Change::PythonDelete,
         Change::Git,
         Change::GitRemote,
+        Change::WebSearch,
+        Change::WebFetch,
     ];
 
     /// Whether it can be allowed for good in a vault (`Answer::AllowAlways`). Not what
     /// talks to the remote: a push shows the user's commits to others and cannot be taken
     /// back, so it is allowed for a session at most — where "always" is answered, that is
-    /// what it comes to.
+    /// what it comes to. Nor what reaches the web: a page can tell the model to put text
+    /// of the vault into an address, and an "always" would let that go unasked for good.
     pub fn lasting(&self) -> bool {
-        *self != Change::GitRemote
+        !matches!(
+            self,
+            Change::GitRemote | Change::WebSearch | Change::WebFetch
+        )
     }
 
     /// The kinds of what Python does, as the sandbox names them (`notes_script::Ask`).
@@ -87,6 +99,8 @@ impl Change {
             Change::PythonDelete => "trash or merge files",
             Change::Git => "commit, and mark conflicts as resolved",
             Change::GitRemote => "fetch, pull and push",
+            Change::WebSearch => "search the web",
+            Change::WebFetch => "open web pages",
         })
     }
 }

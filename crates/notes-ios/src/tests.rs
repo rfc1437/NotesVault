@@ -605,7 +605,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
             || name.contains("agent")
             || *name == "Git: Suggest commit message"
     });
-    assert_eq!(never.len(), 12, "{never:?}");
+    assert_eq!(never.len(), 13, "{never:?}");
     assert_eq!(later, [""; 0]);
     let run = Run::start("palette", &[("Note.md", "n\n")]);
     let names: Vec<String> = run

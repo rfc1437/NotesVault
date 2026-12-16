@@ -60,6 +60,9 @@ pub struct Core {
     /// what loads web pages for the agent (`crate::web::Host`), installed by a frontend
     /// that has a browser for it; none: the agent has no web tools
     pub web: Option<Box<dyn crate::web::Host>>,
+    /// why there is no `web`, as the user is told where they ask for it (a text of
+    /// `i18n::tr`): the frontend's to say, `crate::web::NO_BROWSER` where it says nothing
+    pub web_why: &'static str,
     /// what the start made of the settings by itself (`restore_into`), which is no change
     /// to save while nothing else is changed (`keep`); none once something was
     shown: Option<Shown>,
@@ -142,6 +145,7 @@ impl Default for Core {
             agent: None,
             git: None,
             web: None,
+            web_why: crate::web::NO_BROWSER,
             shown: None,
         }
     }
@@ -973,6 +977,7 @@ impl Core {
                 self.with_agent(|host, c| host.resend(c, item, text))
             }
             Command::AgentCompact => self.with_agent(|host, c| host.compact(c)),
+            Command::AgentWeb(on) => self.agent_web(on, out),
             Command::GitLog(rel) => self.with_git(|host, c| host.follow(c, rel)),
             Command::GitLogMore => self.with_git(|host, c| host.more(c)),
             Command::GitDiff { rel, rev } => self.with_git(|host, c| host.compare(c, rel, rev)),
@@ -1052,6 +1057,20 @@ impl Core {
     }
 
     /// A preference put where it lives, and the settings saved.
+    /// The agent may use the web from its next turn on (`on`), or no longer; none: the
+    /// other way round from now. Where no frontend gave it a browser (`web`), nothing
+    /// changes, and the user is told why (`web_why`).
+    fn agent_web(&mut self, on: Option<bool>, out: &mut Vec<Effect>) {
+        if self.web.is_none() {
+            return out.push(Effect::Error {
+                msg: i18n::tr(self.web_why).to_string(),
+                file: None,
+            });
+        }
+        self.stored.agent_web = on.unwrap_or(!self.stored.agent_web);
+        self.store_into(true, None, out);
+    }
+
     fn pref_into(&mut self, p: crate::settings::Pref, out: &mut Vec<Effect>) {
         use crate::settings::Pref;
         let c = &mut self.vault.config;
@@ -1078,6 +1097,11 @@ impl Core {
             Pref::Limit(l, n) => {
                 self.stored.limits.set(l, n);
                 crate::content::set_limits(self.stored.limits);
+            }
+            Pref::WebEngine(name) => self.stored.web_engine = name.trim().to_string(),
+            Pref::WebEngines(list, chosen) => {
+                self.stored.web_engines = list;
+                self.stored.web_engine = chosen.trim().to_string();
             }
         }
         self.store_into(true, None, out);

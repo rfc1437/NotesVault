@@ -332,6 +332,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
             }),
         ),
         ("Agent: Settings", String::new(), Act::AgentSettings),
+        c("Agent: Toggle web access"),
         (
             "Git: Show changes",
             String::new(),

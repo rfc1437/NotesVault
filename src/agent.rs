@@ -61,6 +61,19 @@ pub(crate) struct AgentUi {
     form: Option<Form>,
     /// what the settings page says of an import, kept over the frame its fields are made anew in
     imported: Option<String>,
+    /// the fields of a search engine on the settings page
+    engine: EngineForm,
+}
+
+/// A search engine as it is typed on the settings page: added to the list, or put in place
+/// of the one at `at`.
+#[derive(Default)]
+struct EngineForm {
+    name: String,
+    url: String,
+    at: Option<usize>,
+    /// why it could not be taken
+    error: Option<String>,
 }
 
 impl AgentUi {
@@ -789,6 +802,11 @@ impl App {
             /// read what opencode is set up with, to choose from; take the one at this place
             Offer,
             Take(usize),
+            /// web access on or off; the default search engine; the list of engines
+            Web(bool),
+            Engine(String),
+            /// the list, and the name of the default engine with it
+            Engines(Vec<notes_core::web::Engine>, String),
         }
         let mut todo = vec![];
         let mut key_left = false;
@@ -819,7 +837,7 @@ impl App {
             })
         };
         egui::ScrollArea::vertical().id_salt("agent settings").auto_shrink(false).show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(tr("The agent sends your messages, and the notes it reads for them, to the endpoint you name here, and nowhere else. Nothing is sent before you send a message.")).size(12.5).color(p.muted)).wrap());
+            ui.add(egui::Label::new(RichText::new(tr("The agent sends your messages, and the notes it reads for them, to the endpoint you name here. With web access on, what it searches for goes to the search engine and the addresses it opens to their sites, and what comes back (results, the text of pages) goes to the endpoint as notes do. Nothing is sent before you send a message.")).size(12.5).color(p.muted)).wrap());
             ui.add_space(8.0);
             let imported = form.imported.clone().unwrap_or_else(|| tr("Take over a model opencode is set up with on this machine: its address, key, model and context size.").to_string());
             row(ui, tr("Import from opencode"), &imported, &mut |ui| {
@@ -958,6 +976,78 @@ impl App {
                     todo.push(Do::Test);
                 }
             });
+            // the web: whether the agent may use it, and with which engines it searches
+            let stored = &self.core.stored;
+            let has_web = self.core.web.is_some();
+            let web_says = if has_web {
+                tr("The agent may search the web and open pages. It asks you first in every session, and for every address that neither you nor a result gave it.")
+            } else {
+                tr(self.core.web_why)
+            };
+            row(ui, tr("Web access"), web_says, &mut |ui| {
+                let mut on = stored.agent_web && has_web;
+                if ui.add_enabled(has_web, egui::Checkbox::without_text(&mut on)).changed() {
+                    todo.push(Do::Web(on));
+                }
+            });
+            let engines = stored.engines();
+            let default = stored.engine();
+            row(ui, tr("Search engine"), tr("What the agent and the web viewer search with, where no other engine is named."), &mut |ui| {
+                egui::ComboBox::from_id_salt("web engine").selected_text(&default.name).show_ui(ui, |ui| {
+                    for e in &engines {
+                        if ui.selectable_label(e.name == default.name, &e.name).on_hover_text(&e.url).clicked() {
+                            todo.push(Do::Engine(e.name.clone()));
+                        }
+                    }
+                });
+            });
+            ui.label(RichText::new(tr("Search engines")).size(14.5));
+            ui.add(egui::Label::new(RichText::new(tr("Each has a name, and the address of its results with {} where the query goes. An engine you add on this computer or your network (a SearXNG) is searched with there; nothing else there is opened.")).size(12.0).color(p.muted)).wrap());
+            let typed = &mut self.agent_ui.engine;
+            // (the list as the settings hold it: empty is the app's own)
+            let listed = &stored.web_engines;
+            let shown = if listed.is_empty() { notes_core::web::engines() } else { listed.clone() };
+            for (i, e) in shown.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&e.name).size(13.0));
+                    ui.label(RichText::new(&e.url).size(12.0).color(p.muted));
+                    if ui.small_button(tr("Edit")).clicked() {
+                        (typed.name, typed.url, typed.at, typed.error) = (e.name.clone(), e.url.clone(), Some(i), None);
+                    }
+                    if ui.add_enabled(shown.len() > 1, egui::Button::new(tr("Remove")).small()).clicked() {
+                        typed.at = None;
+                        todo.push(Do::Engines(notes_core::web::without_engine(listed, i), stored.web_engine.clone()));
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut typed.name).hint_text(tr("Name")).desired_width(120.0));
+                ui.add(egui::TextEdit::singleline(&mut typed.url).hint_text("https://searx.example/search?q={}").desired_width(300.0));
+                let label = if typed.at.is_some() { tr("Save") } else { tr("Add") };
+                if ui.button(label).clicked() {
+                    let engine = notes_core::web::Engine { name: typed.name.clone(), url: typed.url.clone() };
+                    match notes_core::web::with_engine(listed, &stored.web_engine, typed.at, engine) {
+                        Ok((list, chosen)) => {
+                            *typed = EngineForm::default();
+                            todo.push(Do::Engines(list, chosen));
+                        }
+                        Err(why) => typed.error = Some(tr(why).to_string()),
+                    }
+                }
+                if typed.at.is_some() && ui.button(tr("Cancel")).clicked() {
+                    *typed = EngineForm::default();
+                }
+                if ui.add_enabled(!listed.is_empty(), egui::Button::new(tr("Reset"))).on_hover_text(tr("Use the app's own list of engines again")).clicked() {
+                    *typed = EngineForm::default();
+                    todo.push(Do::Engines(vec![], stored.web_engine.clone()));
+                }
+            });
+            if let Some(why) = &typed.error {
+                ui.label(RichText::new(why).size(12.0).color(p.muted));
+            }
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
             ui.label(RichText::new(tr("Always allowed in this vault")).size(14.5));
             if agent.allowed.always().is_empty() {
                 ui.add(egui::Label::new(RichText::new(tr("Nothing: the agent asks before every kind of change. “Always allow” in its question puts a kind here.")).size(12.0).color(p.muted)).wrap());
@@ -1016,6 +1106,13 @@ impl App {
                     }
                 }
 
+                Do::Web(on) => self.run_cmd(Command::AgentWeb(Some(on))),
+                Do::Engine(name) => self.run_cmd(Command::SetPref(
+                    notes_core::settings::Pref::WebEngine(name),
+                )),
+                Do::Engines(list, chosen) => self.run_cmd(Command::SetPref(
+                    notes_core::settings::Pref::WebEngines(list, chosen),
+                )),
                 Do::Revoke(kind) => {
                     let failed = notes_agent::with_agent(core, |agent, core| {
                         agent.set_always(core, kind, false)
@@ -1160,6 +1257,81 @@ mod tests {
         assert!(click(&mut app, "Copy").0, "the session stays to be read");
         app.apply(Act::AgentSettings, &egui::Context::default());
         assert!(app.settings && app.settings_page == AGENT_PAGE);
+    }
+
+    /// Web access is turned on by its command where the window has a browser to give, and
+    /// said to be out of reach where it has none; the engines are changed on the settings
+    /// page, entry by entry, and put back.
+    #[test]
+    fn web_access_and_the_search_engines_are_set() {
+        let mut app = App::new();
+        let ctx = egui::Context::default();
+        let page = |app: &mut App, label: &str| {
+            // (a screen that shows all of the page)
+            let size = egui::Vec2::new(1000.0, 3000.0);
+            crate::extras::review_tests::click_label_on(&ctx, label, size, |ui| {
+                app.agent_settings_ui(ui, &md::pal(true))
+            })
+        };
+        // no browser: nothing changes, and the user is told why
+        app.run_cmd(Command::AgentWeb(None));
+        assert!(!app.core.stored.agent_web);
+        assert_eq!(
+            app.error.as_ref().map(|(msg, _)| msg.as_str()),
+            Some(notes_core::web::NO_BROWSER)
+        );
+        assert!(page(&mut app, notes_core::web::NO_BROWSER));
+        // a browser: the command turns it on and off
+        app.core.web = Some(Box::new(notes_agent::stub::Web::new(vec![])));
+        app.run_cmd(Command::AgentWeb(None));
+        assert!(app.core.stored.agent_web);
+        app.run_cmd(Command::AgentWeb(Some(false)));
+        assert!(!app.core.stored.agent_web);
+        // the first engine removed: the user's own list, and the next one is the default
+        assert!(page(&mut app, "Remove"));
+        assert_eq!(
+            app.core.stored.web_engines.len(),
+            notes_core::web::ENGINES.len() - 1
+        );
+        assert_eq!(app.core.stored.engine().name, "Brave");
+        // a broken one is not taken, and said why
+        app.agent_ui.engine.name = "Mine".into();
+        app.agent_ui.engine.url = "https://mine.example/".into();
+        assert!(page(&mut app, "Add"));
+        assert!(app.agent_ui.engine.error.is_some());
+        app.agent_ui.engine.url = "http://192.168.1.5/search?q={}".into();
+        assert!(page(&mut app, "Add"));
+        assert_eq!(
+            app.core.stored.web_engines.last().map(|e| e.name.as_str()),
+            Some("Mine")
+        );
+        assert!(app.agent_ui.engine.name.is_empty());
+        // the default one, and the app's list again
+        app.run_cmd(Command::SetPref(notes_core::settings::Pref::WebEngine(
+            "Mine".into(),
+        )));
+        assert!(app.core.stored.own_engine(&app.core.stored.engine()));
+        // "Edit" fills the fields with an engine (the first one listed), "Cancel" empties them
+        assert!(page(&mut app, "Edit"));
+        let typed = &app.agent_ui.engine;
+        assert_eq!((typed.name.as_str(), typed.at), ("Brave", Some(0)));
+        assert!(page(&mut app, "Cancel"));
+        assert!(app.agent_ui.engine.at.is_none() && app.agent_ui.engine.name.is_empty());
+        // the default one renamed and saved: it stays the one searched with
+        let at = app.core.stored.web_engines.len() - 1;
+        app.agent_ui.engine = EngineForm {
+            name: "Home".into(),
+            url: "http://192.168.1.5/search?q={}".into(),
+            at: Some(at),
+            error: None,
+        };
+        assert!(page(&mut app, "Save"));
+        assert_eq!(app.core.stored.web_engines[at].name, "Home");
+        assert_eq!(app.core.stored.engine().name, "Home");
+        assert!(app.core.stored.own_engine(&app.core.stored.engine()));
+        assert!(page(&mut app, "Reset"));
+        assert!(app.core.stored.web_engines.is_empty());
+        assert_eq!(app.core.stored.engine().name, "DuckDuckGo");
     }
 
     /// What the agent asks before a change is answered by its four buttons; what its code

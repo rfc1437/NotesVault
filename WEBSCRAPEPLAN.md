@@ -313,6 +313,33 @@ macOS; step 4 is not needed for either.
 - **Step 1 is done** (`crates/notes-core/src/web.rs`). The web viewer searches with the
   default engine now, which for DuckDuckGo is its page without scripts, plainer than the
   one it showed before.
-- An engine of the user's own on this machine or its network (a SearXNG at
-  `http://192.168.…`) is refused by `allowed_url` like any such address. To decide in step
-  2: whether the address of an engine the user set up is let through for its searches.
+- **Decided in step 2: an engine of the user's own on this machine or its network** (a
+  SearXNG at `http://192.168.…` or `localhost`) is let through for its own searches only:
+  `web_search` with that engine (`web::allowed_search`, beside `allowed_url`; the engine
+  is the user's where it is in `web_engines` and is not one of `ENGINES`,
+  `Settings::own_engine`). `web_fetch` and every other address keep all of `allowed_url`'s
+  rules, and so do the app's own engines; the scheme, the length and the rule against a
+  name and password hold for the user's engine too, and the query must go after the host:
+  an engine whose `{}` is in the host, the port or a user part is no engine
+  (`Engine::fixed_host`, refused when it is added or edited and never let through by
+  `allowed_search`, whatever a settings file holds). The model chooses no such address: it
+  names an engine of the list, and its query goes into the engine's address encoded. For
+  the browsers (LINUXWEBVIEWPLAN steps 1–2): the address a request starts at was checked
+  by the core already; their check of redirects and navigations must not turn the first
+  load of such a search away.
+- **Step 2 is done** (text only). `Command::AgentWeb` takes `Option<bool>` (none: toggle),
+  so that one entry of the palette both turns it on and off. Where `Core::web` is none,
+  the command changes nothing and says why (`Core::web_why`, the frontend's text:
+  `web::NO_BROWSER`, or `web::NO_WINDOW` in a terminal on Windows and macOS); the
+  window's switch is greyed then, with the same text. Reading on with `offset` serves the
+  page held where the address is the one asked or the one the page ended at. An address
+  "a result contained" is one in the text of a web tool's result below its first line
+  (that line names the page itself, so an address the model made stays one to ask for).
+  The destination of a Markdown link (between `](` and its closing parenthesis, a title
+  left out) and an address in `<…>` count as written; in prose a trailing full stop or `!`
+  is cut. The first line of a result holds at most 300 bytes of the address and 200 of
+  the title, each no more than an eighth of what a tool may give, and the lines given
+  leave room for it: at the smallest bound (1 kB) the line that it is data and the note
+  on how to read on still fit.
+  Renaming the default engine keeps it the default (`with_engine` gives the new name
+  along, `Pref::WebEngines(list, default)`).

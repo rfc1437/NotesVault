@@ -318,6 +318,10 @@ pub enum Command {
     AgentCompact,
     /// Save the session of the agent as a note of the vault, and show it.
     AgentSaveNote,
+    /// The agent may search the web and read pages (`Settings::agent_web`), or no longer;
+    /// none: the other way round from now. Where the frontend has no browser to give it,
+    /// the user is told why instead (`Core::web_why`).
+    AgentWeb(Option<bool>),
     /// Insert what the agent answered last into the note shown, before line `at` (none: at
     /// its end).
     AgentInsert {
@@ -428,6 +432,11 @@ pub fn catalogue() -> Vec<Entry> {
             "Agent: Insert last answer into note",
             String::new(),
             Command::AgentInsert { at: None },
+        ),
+        e(
+            "Agent: Toggle web access",
+            String::new(),
+            Command::AgentWeb(None),
         ),
         e(
             "Git: Show changes of current file",

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 mod guards;
 #[cfg(feature = "live-tests")]
 mod live;
+mod web;
 
 /// A bound for a test that would hang otherwise: no test depends on how long anything takes.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -282,13 +283,14 @@ fn a_question_is_answered_with_the_tools_of_the_vault() {
             }
             assert_eq!(a.body["model"], "stub-model");
             assert_eq!(a.body["stream"], true);
-            // (the tools of git are offered in a repository only, which this vault is in none)
+            // (the tools of git are offered in a repository only, which this vault is in none,
+            // and those of the web where the app has a browser, which this one has not)
             assert_eq!(
                 a.body["tools"].as_array().map(Vec::len),
                 Some(
                     tools::TOOLS
                         .iter()
-                        .filter(|tool| !tools::is_git(tool.name))
+                        .filter(|tool| !tools::is_git(tool.name) && !tools::is_web(tool.name))
                         .count()
                 ),
                 "{kind:?}: {}",

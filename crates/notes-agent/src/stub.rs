@@ -385,3 +385,99 @@ pub mod anthropic {
         json!({"data": data, "has_more": false, "first_id": data.first().map(|m| m["id"].clone()), "last_id": data.last().map(|m| m["id"].clone())})
     }
 }
+
+/// A host of the web for tests (`notes_core::web::Host`): it answers the pages asked for
+/// with what the test wrote for them, in the order they are asked, and keeps what it was
+/// asked and which of its tickets were let go. Its clones are one host: one goes into the
+/// core (`Core::web`), the test looks through another. No page of the web is loaded.
+#[derive(Clone, Default)]
+pub struct Web(Arc<Mutex<WebState>>);
+
+#[derive(Default)]
+struct WebState {
+    /// what the next pages asked for are answered with
+    pages: VecDeque<Result<notes_core::web::Page, String>>,
+    /// what was asked, under its ticket
+    asked: Vec<(u64, notes_core::web::Request)>,
+    /// the answers that are there and not taken yet
+    ready: Vec<(u64, Result<notes_core::web::Page, String>)>,
+    /// the tickets let go (`drop_ticket`)
+    dropped: Vec<u64>,
+    /// what is asked is not answered: it waits, as a page that is slow to load
+    held: bool,
+}
+
+impl Web {
+    /// A host that answers with `pages`, one for each page asked for, in their order.
+    pub fn new(pages: Vec<Result<notes_core::web::Page, String>>) -> Web {
+        let web = Web::default();
+        web.state().pages = pages.into();
+        web
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, WebState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A page at `url` called `title`, of the text `markdown`.
+    pub fn page(url: &str, title: &str, markdown: &str) -> Result<notes_core::web::Page, String> {
+        Ok(notes_core::web::Page {
+            url: url.into(),
+            title: title.into(),
+            markdown: markdown.into(),
+            shot: None,
+        })
+    }
+
+    /// What is asked from now on is not answered: it waits, as a page that is slow to load.
+    pub fn hold(&self) {
+        self.state().held = true;
+    }
+
+    /// The addresses asked for, in their order.
+    pub fn asked(&self) -> Vec<String> {
+        self.state()
+            .asked
+            .iter()
+            .map(|(_, r)| r.url.clone())
+            .collect()
+    }
+
+    /// The tickets of what was asked, in their order.
+    pub fn tickets(&self) -> Vec<u64> {
+        self.state().asked.iter().map(|(t, _)| *t).collect()
+    }
+
+    /// The tickets let go, in their order.
+    pub fn dropped(&self) -> Vec<u64> {
+        self.state().dropped.clone()
+    }
+}
+
+impl notes_core::web::Host for Web {
+    fn ask(&mut self, request: notes_core::web::Request) -> u64 {
+        let mut s = self.state();
+        let ticket = s.asked.len() as u64 + 1;
+        s.asked.push((ticket, request));
+        if !s.held {
+            let page = s
+                .pages
+                .pop_front()
+                .unwrap_or_else(|| Err("the test wrote no page for this".into()));
+            s.ready.push((ticket, page));
+        }
+        ticket
+    }
+
+    fn take(&mut self, ticket: u64) -> Option<Result<notes_core::web::Page, String>> {
+        let mut s = self.state();
+        let at = s.ready.iter().position(|(t, _)| *t == ticket)?;
+        Some(s.ready.remove(at).1)
+    }
+
+    fn drop_ticket(&mut self, ticket: u64) {
+        let mut s = self.state();
+        s.ready.retain(|(t, _)| *t != ticket);
+        s.dropped.push(ticket);
+    }
+}

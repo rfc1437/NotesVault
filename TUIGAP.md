@@ -250,6 +250,13 @@ whether that is a limit of a terminal or something not built yet.
 - **Supported — a message while it answers.** `i` on the tab writes a message also while a
   turn runs: it waits, shown under the session, and is sent when the answer before it is
   there.
+- **Not supported yet — the web's settings.** **Agent: Toggle web access** is in the palette
+  of both, and says why where there is no browser to give the agent (on Linux: Ladybird
+  was not found; in a terminal on Windows or macOS: web access needs the window). The
+  window's settings page of the agent has **Web access**, **Search engine** and the list
+  of engines (add, edit, remove, reset); the terminal's settings list has none of them
+  yet (WEBSCRAPEPLAN step 5). The engines are shared settings: what the window sets holds
+  in the terminal.
 - **Different.** The agent is not a view of the right sidebar, which is too narrow to read
   a conversation in: it is a tab. A message is typed on one line, in a prompt, not in a
   field of several lines under the session; `@` and `/` are typed out, not completed. The

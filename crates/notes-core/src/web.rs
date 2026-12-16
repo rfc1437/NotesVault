@@ -92,10 +92,24 @@ impl Engine {
     }
 
     /// Whether this can be searched with: it has a name, and its address is one of the web
-    /// with a place for the query.
+    /// with a place for the query — after its host (`fixed_host`).
     pub fn usable(&self) -> bool {
-        let scheme = self.url.starts_with("https://") || self.url.starts_with("http://");
-        !self.name.trim().is_empty() && scheme && self.url.contains("{}")
+        !self.name.trim().is_empty() && self.url.contains("{}") && self.fixed_host()
+    }
+
+    /// Whether the query goes into the path or the query of its address alone: its scheme
+    /// is `http` or `https`, and what stands between `://` and the path (the host, the
+    /// port, a user part) holds no `{}`. Else a query would choose where a search goes.
+    pub fn fixed_host(&self) -> bool {
+        let url = self.url.trim();
+        let Some(rest) = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+        else {
+            return false;
+        };
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        !rest[..end].contains("{}") && !rest[..end].is_empty()
     }
 }
 
@@ -123,6 +137,15 @@ impl crate::settings::Settings {
         all.swap_remove(i)
     }
 
+    /// Whether `engine` is one the user added themselves (`web_engines`): not one of the
+    /// app's own (`ENGINES`), also where the user's list holds a copy of it.
+    pub fn own_engine(&self, engine: &Engine) -> bool {
+        self.web_engines.contains(engine)
+            && !ENGINES
+                .iter()
+                .any(|(name, url)| engine.name == *name && engine.url == *url)
+    }
+
     /// The engine called `name` (as the letters are, large or small), where there is one.
     pub fn engine_named(&self, name: &str) -> Option<Engine> {
         self.engines()
@@ -130,6 +153,84 @@ impl crate::settings::Settings {
             .find(|e| e.name.eq_ignore_ascii_case(name.trim()))
     }
 }
+
+/// The engines `list` holds with `engine` put in: at place `at` in place of the one there,
+/// or at the end (none). Why not, where it cannot be used (`Engine::usable`) or another one
+/// of the list has its name. An empty `list` is the app's own (`engines`), as the settings
+/// have it: what the user changes of that becomes their own list. With it, the name of the
+/// default engine (`Settings::web_engine`), `chosen` before: the new name where that is the
+/// one put in place of.
+pub fn with_engine(
+    list: &[Engine],
+    chosen: &str,
+    at: Option<usize>,
+    engine: Engine,
+) -> Result<(Vec<Engine>, String), &'static str> {
+    let mut list = if list.is_empty() {
+        engines()
+    } else {
+        list.to_vec()
+    };
+    let engine = Engine {
+        name: engine.name.trim().to_string(),
+        url: engine.url.trim().to_string(),
+    };
+    if !engine.usable() {
+        return Err(
+            "An engine needs a name, and an address that starts with http:// or https:// and has {} where the query goes, after the host.",
+        );
+    }
+    let taken = list
+        .iter()
+        .enumerate()
+        .any(|(i, e)| Some(i) != at && e.name.eq_ignore_ascii_case(&engine.name));
+    if taken {
+        return Err("Another engine of the list has that name.");
+    }
+    // (the default one keeps being the default under its new name)
+    let mut chosen = chosen.to_string();
+    match at.and_then(|i| list.get_mut(i)) {
+        Some(there) => {
+            if there.name == chosen {
+                chosen = engine.name.clone();
+            }
+            *there = engine;
+        }
+        None => list.push(engine),
+    }
+    Ok((own(list), chosen))
+}
+
+/// The engines `list` holds without the one at place `at`. An empty `list` is the app's own,
+/// and so is what is left where nothing is. (Both give the app's own list as an empty one.)
+pub fn without_engine(list: &[Engine], at: usize) -> Vec<Engine> {
+    let mut list = if list.is_empty() {
+        engines()
+    } else {
+        list.to_vec()
+    };
+    if at < list.len() {
+        list.remove(at);
+    }
+    own(list)
+}
+
+/// `list` as the settings keep it: empty where it is the app's own.
+fn own(list: Vec<Engine>) -> Vec<Engine> {
+    if list == engines() { vec![] } else { list }
+}
+
+/// Why the agent has no web tools where no frontend gave it a browser (`Core::web_why`), as
+/// the user is told: on Linux, that Ladybird was not found.
+pub const NO_BROWSER: &str = if cfg!(target_os = "linux") {
+    "Web access for the agent needs the browser Ladybird, which was not found on this computer."
+} else {
+    "Web access for the agent is not available in this version of the app on this system."
+};
+
+/// The same, in a terminal on a system where only the window has a browser to give.
+pub const NO_WINDOW: &str =
+    "Web access for the agent needs the window of the app: the terminal has no browser to give it.";
 
 /// What typed text is as an address: "example.org" -> "https://example.org"; an address
 /// stays what it is; other text becomes a search with `engine`.
@@ -160,6 +261,23 @@ pub const URL_MAX: usize = 2000;
 /// ASCII), so that what is checked here is what gets loaded. A public name that leads to a
 /// private address is not caught: names are not looked up here.
 pub fn allowed_url(url: &str) -> Result<String, String> {
+    checked(url, false)
+}
+
+/// The address of a search for `query` with `engine`, as it is loaded for the agent, or why
+/// it is not: as `allowed_url` has it, but for an engine the user added themselves
+/// (`Settings::own_engine`) on this machine or its network — a SearXNG of their own at
+/// `http://192.168.…` or `localhost` —, whose searches are let through. Only its searches:
+/// what the agent opens otherwise, and the app's own engines, keep every rule; the scheme,
+/// the length and the rule against a name and password hold for it too.
+pub fn allowed_search(engine: &Engine, query: &str, own: bool) -> Result<String, String> {
+    // (a settings file may hold what the settings page refuses: a host the query chooses
+    // is never let through)
+    checked(&engine.search_url(query), own && engine.fixed_host())
+}
+
+/// `allowed_url`; `local`: a host of this machine or its network is let through.
+fn checked(url: &str, local: bool) -> Result<String, String> {
     let url = url.trim();
     if url.chars().count() > URL_MAX {
         return Err(format!("The address is longer than {URL_MAX} characters."));
@@ -184,15 +302,16 @@ pub fn allowed_url(url: &str) -> Result<String, String> {
     }
     let (host, port) = split_port(authority).ok_or("The address has no host that can be read.")?;
     let host = host.to_ascii_lowercase();
-    let private = || {
+    let refused = || {
         format!("“{host}” is this machine or one of its network: such addresses are not loaded.")
     };
+    let private = || if local { Ok(()) } else { Err(refused()) };
     if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         let ip: Ipv6Addr = v6
             .parse()
             .map_err(|_| "The address has no host that can be read.")?;
         if private_v6(ip) {
-            return Err(private());
+            private()?;
         }
     } else {
         if host.is_empty()
@@ -213,14 +332,12 @@ pub fn allowed_url(url: &str) -> Result<String, String> {
                 |_| "The host of the address is a number that is no plain IPv4 address.",
             )?;
             if private_v4(ip) {
-                return Err(private());
+                private()?;
             }
-        } else if name.is_empty()
-            || name == "localhost"
-            || name.ends_with(".localhost")
-            || name.ends_with(".local")
-        {
-            return Err(private());
+        } else if name.is_empty() {
+            return Err(refused());
+        } else if name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local") {
+            private()?;
         }
     }
     Ok(format!("{scheme}://{host}{port}{tail}"))
@@ -572,5 +689,138 @@ mod tests {
         ] {
             assert_eq!(unwrap_redirect(link), target, "{link}");
         }
+    }
+
+    #[test]
+    fn an_engine_of_the_users_own_may_search_on_their_network() {
+        let mut s = Settings::default();
+        let searx = Engine {
+            name: "SearXNG".into(),
+            url: "http://192.168.1.5:8080/search?q={}".into(),
+        };
+        let home = Engine {
+            name: "Home".into(),
+            url: "http://localhost/search?q={}".into(),
+        };
+        let duck = engines().remove(0);
+        // (an engine that is not on the user's list is none of theirs)
+        assert!(!s.own_engine(&searx));
+        s.web_engines = vec![searx.clone(), home.clone(), duck.clone()];
+        assert!(s.own_engine(&searx) && s.own_engine(&home) && !s.own_engine(&duck));
+        assert_eq!(
+            allowed_search(&searx, "rust egui", true).as_deref(),
+            Ok("http://192.168.1.5:8080/search?q=rust%20egui")
+        );
+        assert_eq!(
+            allowed_search(&home, "a/b", true).as_deref(),
+            Ok("http://localhost/search?q=a%2Fb")
+        );
+        // the same address as anything else, or of an engine of the app's: refused
+        assert!(allowed_search(&searx, "x", false).is_err());
+        assert!(allowed_url(&searx.search_url("x")).is_err());
+        assert!(allowed_url("http://localhost/search?q=x").is_err());
+        // the other rules hold for it too
+        for url in [
+            "ftp://192.168.1.5/?q={}",
+            "http://me:pw@192.168.1.5/?q={}",
+            "http://192.168.1.5:99999/?q={}",
+            "http://[fe80::1/?q={}",
+        ] {
+            let engine = Engine {
+                name: "Bad".into(),
+                url: url.into(),
+            };
+            assert!(allowed_search(&engine, "x", true).is_err(), "{url}");
+        }
+        let long = Engine {
+            name: "Long".into(),
+            url: format!("http://10.0.0.1/?q={{}}&pad={}", "a".repeat(URL_MAX)),
+        };
+        assert!(allowed_search(&long, "x", true).is_err());
+        // a query never chooses where a search goes: not its host, nor its port, nor a
+        // user part — whatever the settings file holds
+        for url in [
+            "http://{}/search",
+            "http://{}.example/search",
+            "http://192.168.1.5:{}/search",
+            "http://{}@example.org/search",
+            "https://{}",
+        ] {
+            let engine = Engine {
+                name: "Chooser".into(),
+                url: url.into(),
+            };
+            assert!(!engine.usable() && !engine.fixed_host(), "{url}");
+            for query in ["192.168.1.1", "localhost", "8080", "10.0.0.1", "[::1]"] {
+                // (the exception is not granted: what it gives is what any address gets)
+                assert_eq!(
+                    allowed_search(&engine, query, true),
+                    allowed_search(&engine, query, false),
+                    "{url} {query}"
+                );
+                // and no host of this machine or its network is reached by it
+                if let Ok(to) = allowed_search(&engine, query, true) {
+                    assert!(to.contains(".example"), "{url} {query}: {to}");
+                }
+            }
+        }
+        // (the settings do not list it, so nothing searches with it)
+        s.web_engines = vec![Engine {
+            name: "Chooser".into(),
+            url: "http://{}/search".into(),
+        }];
+        assert_eq!(s.engines(), engines());
+    }
+
+    #[test]
+    fn the_list_of_engines_is_changed_entry_by_entry() {
+        let own = Engine {
+            name: "SearXNG".into(),
+            url: " http://192.168.1.5/search?q={} ".into(),
+        };
+        // (the app's list is where the changes start, and becomes the user's own)
+        let (added, chosen) = with_engine(&[], "", None, own.clone()).unwrap();
+        assert_eq!(chosen, "");
+        assert_eq!(added.len(), ENGINES.len() + 1);
+        assert_eq!(added[ENGINES.len()].url, "http://192.168.1.5/search?q={}");
+        let renamed = Engine {
+            name: "Searx".into(),
+            ..own.clone()
+        };
+        // (renamed while it is the default one: it stays the default one)
+        let (edited, chosen) =
+            with_engine(&added, "SearXNG", Some(ENGINES.len()), renamed.clone()).unwrap();
+        assert_eq!(
+            (edited[ENGINES.len()].name.as_str(), chosen.as_str()),
+            ("Searx", "Searx")
+        );
+        let (_, chosen) = with_engine(&added, "Brave", Some(ENGINES.len()), renamed).unwrap();
+        assert_eq!(chosen, "Brave");
+        assert_eq!(
+            with_engine(&added, "", None, own.clone()),
+            Err("Another engine of the list has that name.")
+        );
+        // (its own name stays its own when it is edited)
+        assert!(with_engine(&added, "", Some(ENGINES.len()), own.clone()).is_ok());
+        for broken in [
+            ("", "https://a.example/?q={}"),
+            ("A", "https://a.example/"),
+            ("A", "file:///{}"),
+            ("A", "http://{}/search"),
+            ("A", "http://a.example:{}/"),
+        ] {
+            let engine = Engine {
+                name: broken.0.into(),
+                url: broken.1.into(),
+            };
+            assert!(with_engine(&added, "", None, engine).is_err(), "{broken:?}");
+        }
+        let fewer = without_engine(&added, 0);
+        assert_eq!(fewer.len(), ENGINES.len());
+        assert_eq!(fewer[0].name, "Brave");
+        assert_eq!(without_engine(&[], 99), []);
+        assert_eq!(without_engine(&fewer[..1], 0), []);
+        // (what comes back to the app's list is kept as none of the user's own)
+        assert_eq!(without_engine(&added, ENGINES.len()), []);
     }
 }

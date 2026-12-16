@@ -413,6 +413,10 @@ enum Pending {
     /// what becomes of the thing git was asked to do, by its number
     /// (`notes_core::git::Host::op`): its end is waited for, and nobody else's
     Git { op: u64 },
+    /// the user's word on loading this page of the web
+    WebAsk(tools::WebCall),
+    /// the page the web's host loads under this ticket (`notes_core::web::Host::ask`)
+    Web { ticket: u64, call: tools::WebCall },
 }
 
 /// The agent of the open vault: what a core holds as its `notes_core::agent::Host`.
@@ -474,6 +478,11 @@ pub struct Agent {
     orphans: Vec<PathBuf>,
     /// what a turn that is over asked git to read: wanted no more, said with the next frame
     unread: Vec<u64>,
+    /// the same of the pages it asked the web's host for
+    unloaded: Vec<u64>,
+    /// the page of the web loaded last in the session, under the address it was asked
+    /// by: `web_fetch` reads on in it with an `offset`, without loading it again
+    web_page: Option<(String, notes_core::web::Page)>,
     /// how many pieces of code it ran: each under a name of its own
     codes: u64,
 }
@@ -657,7 +666,7 @@ impl Agent {
             &self.key,
             history,
             turn::preamble(core),
-            turn::in_repository(core),
+            (turn::in_repository(core), turn::web_on(core)),
             core.wake,
         ));
         (self.turn_until, self.unsaved) = (None, true);
@@ -874,7 +883,7 @@ impl Agent {
         };
         self.queue.clear();
         self.allowed.new_session();
-        (self.model, self.unsaved) = (None, false);
+        (self.model, self.unsaved, self.web_page) = (None, false, None);
     }
 
     /// Go on with the session kept under the name `id` for the vault `core` has open, in
@@ -969,6 +978,7 @@ impl Agent {
                     plan: Some(ticket), ..
                 },
             ) => self.unread.push(ticket),
+            Some(Pending::Web { ticket, .. }) => self.unloaded.push(ticket),
             // (what git was asked to do is done, or not: its outcome is the panel's to tell)
             _ => {}
         }
@@ -1159,9 +1169,12 @@ impl Agent {
                 self.unread.extend(plan);
                 self.answer_tool(rejected());
             }
-            Some(Pending::Edit(_) | Pending::EditUnsure(_)) if answer == Answer::Reject => {
+            Some(Pending::Edit(_) | Pending::EditUnsure(_) | Pending::WebAsk(_))
+                if answer == Answer::Reject =>
+            {
                 self.answer_tool(rejected())
             }
+            Some(Pending::WebAsk(call)) => self.load(call, core),
             // (it may be a file in conflict: what it holds is kept first, as of one)
             Some(Pending::EditUnsure(edit)) => self.write(core, &edit, true, docs, out),
             Some(Pending::Edit(edit)) => self.apply(core, &edit, true, docs, out),
@@ -1175,7 +1188,8 @@ impl Agent {
                 waiting @ (Pending::GitRead { .. }
                 | Pending::GitPlan { .. }
                 | Pending::EditCheck { .. }
-                | Pending::Git { .. }),
+                | Pending::Git { .. }
+                | Pending::Web { .. }),
             ) => self.pending = Some(waiting),
             Some(Pending::Python { key, code }) => {
                 let verdict = match answer {
@@ -1408,6 +1422,7 @@ impl Agent {
                 Some(code) => self.run_python(code.to_string(), core),
             },
             name if tools::is_git(name) => self.git(name, &args, core, docs, out),
+            name if tools::is_web(name) => self.web(name, &args, core),
             _ => {
                 let given = tools::run(core, docs, &name, &args);
                 self.answer_tool(given);
@@ -1723,6 +1738,94 @@ impl Agent {
         });
     }
 
+    /// The model calls the tool `name` of the web's. The page is loaded by the web's host
+    /// and answered in a later frame (`watch`), once the user allowed it: a search, and
+    /// opening an address the user typed in the session or a result of it held, for the
+    /// session; any other address every time. Reading on in the page held loads nothing,
+    /// and asks nothing.
+    fn web(&mut self, name: &str, args: &Map<String, Value>, core: &mut Core) {
+        if !turn::web_on(core) {
+            return self.answer_tool(Err(
+                "Web access is turned off: the tools of the web cannot be used now.".into(),
+            ));
+        }
+        let call = match tools::plan_web(name, args, &core.stored) {
+            Ok(call) => call,
+            Err(refused) => return self.answer_tool(Err(refused)),
+        };
+        if call.reads_on
+            && let Some((_, page)) = self
+                .web_page
+                .as_ref()
+                .filter(|(asked, page)| *asked == call.url || page.url == call.url)
+        {
+            let given = tools::web_page(page, &call);
+            return self.answer_tool(given);
+        }
+        let (kind, known) = match call.search {
+            Some(_) => (Change::WebSearch, true),
+            None => (Change::WebFetch, self.known(&call.url)),
+        };
+        if known && self.allowed_now(core, kind) {
+            return self.load(call, core);
+        }
+        let detail = if known {
+            call.url.clone()
+        } else {
+            format!(
+                "{}\n\n{}",
+                call.url,
+                tr(
+                    "Neither you nor a result of this session gave this address: the agent made it. What it holds is sent to the site that is opened."
+                )
+            )
+        };
+        self.session.asking = Some(Asking::of(
+            vec![kind],
+            call.what(),
+            detail,
+            Answer::AllowSession,
+        ));
+        self.session.rev += 1;
+        self.pending = Some(Pending::WebAsk(call));
+    }
+
+    /// Whether the address `url` (as `allowed_url` takes it) is one the user typed in this
+    /// session, or a result of the web's tools in it held: one the model did not make up.
+    /// (Not the address a result says it is of, in its first line: what was opened once
+    /// unknown is asked for again.)
+    fn known(&self, url: &str) -> bool {
+        self.session.items.iter().any(|item| {
+            let text = match item {
+                Item::User(text) => text.as_str(),
+                Item::Tool(ToolUse {
+                    name,
+                    result: Some(Ok(text)),
+                    ..
+                }) if tools::is_web(name) => text.split_once('\n').map_or("", |(_, rest)| rest),
+                _ => return false,
+            };
+            tools::links(text).iter().any(|link| link == url)
+        })
+    }
+
+    /// Ask the web's host for the page `call` names: the tool waits for it (`watch`).
+    fn load(&mut self, call: tools::WebCall, core: &mut Core) {
+        let request = notes_core::web::Request {
+            url: call.url.clone(),
+            screenshot: notes_core::web::Shot::None,
+        };
+        match core.web.as_mut().filter(|_| core.stored.agent_web) {
+            Some(web) => {
+                let ticket = web.ask(request);
+                self.pending = Some(Pending::Web { ticket, call });
+            }
+            None => self.answer_tool(Err(
+                "Web access is turned off: the tools of the web cannot be used now.".into(),
+            )),
+        }
+    }
+
     /// Changes of this kind are made without asking, as it stands at this moment: also
     /// with what another running app allowed or took back since it was last looked at.
     fn allowed_now(&mut self, core: &Core, kind: Change) -> bool {
@@ -1775,7 +1878,32 @@ impl Agent {
                 }
                 return;
             }
-            Some(Pending::GitPlan { .. } | Pending::GitAsk { .. } | Pending::EditCheck { .. }) => {
+            Some(
+                Pending::GitPlan { .. }
+                | Pending::GitAsk { .. }
+                | Pending::EditCheck { .. }
+                | Pending::WebAsk(_),
+            ) => {
+                return;
+            }
+            Some(Pending::Web { ticket, call }) => {
+                let taken = match core.web.as_mut() {
+                    Some(web) => web.take(*ticket),
+                    // (the frontend let its browser go)
+                    None => Some(Err("the browser is gone".to_string())),
+                };
+                match taken {
+                    None => {}
+                    Some(Ok(page)) => {
+                        let given = tools::web_page(&page, call);
+                        self.web_page = Some((call.url.clone(), page));
+                        self.answer_tool(given);
+                    }
+                    Some(Err(why)) => {
+                        let said = format!("The page could not be loaded: {why}");
+                        self.answer_tool(Err(said));
+                    }
+                }
                 return;
             }
             // (over once git has told what came of this very thing: a pull is two steps of
@@ -1909,6 +2037,11 @@ impl Agent {
         }
         for ticket in std::mem::take(&mut self.unread) {
             core.git_drop_read(ticket);
+        }
+        for ticket in std::mem::take(&mut self.unloaded) {
+            if let Some(web) = core.web.as_mut() {
+                web.drop_ticket(ticket);
+            }
         }
         for key in std::mem::take(&mut self.orphans) {
             if let Some(scripts) = notes_script::scripts_mut(core) {

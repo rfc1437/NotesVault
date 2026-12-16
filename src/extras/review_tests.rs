@@ -244,9 +244,20 @@ fn frame(
     label: &str,
     draw: &mut impl FnMut(&mut egui::Ui),
 ) -> Option<Pos2> {
+    frame_on(ctx, events, label, Vec2::new(1000.0, 700.0), draw)
+}
+
+/// `frame` on a screen of `size`.
+fn frame_on(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    label: &str,
+    size: Vec2,
+    draw: &mut impl FnMut(&mut egui::Ui),
+) -> Option<Pos2> {
     let input = egui::RawInput {
         focused: true,
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         events,
         ..Default::default()
     };
@@ -285,13 +296,29 @@ fn chosen(app: &App, id: &str, ts: i64) -> Option<(String, Option<PathBuf>)> {
 pub(crate) fn click_label(
     ctx: &egui::Context,
     label: &str,
+    draw: impl FnMut(&mut egui::Ui),
+) -> bool {
+    click_label_on(ctx, label, Vec2::new(1000.0, 700.0), draw)
+}
+
+/// `click_label` on a screen of `size`: one that shows all of a long page.
+pub(crate) fn click_label_on(
+    ctx: &egui::Context,
+    label: &str,
+    size: Vec2,
     mut draw: impl FnMut(&mut egui::Ui),
 ) -> bool {
-    frame(ctx, vec![], label, &mut draw);
-    let Some(pos) = frame(ctx, vec![], label, &mut draw) else {
+    frame_on(ctx, vec![], label, size, &mut draw);
+    let Some(pos) = frame_on(ctx, vec![], label, size, &mut draw) else {
         return false;
     };
-    frame(ctx, vec![egui::Event::PointerMoved(pos)], label, &mut draw);
+    frame_on(
+        ctx,
+        vec![egui::Event::PointerMoved(pos)],
+        label,
+        size,
+        &mut draw,
+    );
     for pressed in [true, false] {
         let event = egui::Event::PointerButton {
             pos,
@@ -299,7 +326,7 @@ pub(crate) fn click_label(
             pressed,
             modifiers: Modifiers::NONE,
         };
-        frame(ctx, vec![event], label, &mut draw);
+        frame_on(ctx, vec![event], label, size, &mut draw);
     }
     true
 }

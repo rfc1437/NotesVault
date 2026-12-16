@@ -157,6 +157,7 @@ static DE: &[(&str, &str)] = &[
     ("Accent color", "Akzentfarbe"),
     ("Actual Size", "Originalgröße"),
     ("Actual size", "Originalgröße"),
+    ("Add", "Hinzufügen"),
     (
         "Add a condition written as a formula",
         "Bedingung als Formel hinzufügen",
@@ -240,6 +241,7 @@ static DE: &[(&str, &str)] = &[
     ),
     ("Agent: Test connection", "Agent: Verbindung testen"),
     ("Agent: Toggle agent", "Agent: Agent ein-/ausblenden"),
+    ("Agent: Toggle web access", "Agent: Webzugang ein/aus"),
     (
         "Agent: kilobytes a tool gives at once",
         "Agent: Kilobyte, die ein Werkzeug auf einmal liefert",
@@ -293,8 +295,16 @@ static DE: &[(&str, &str)] = &[
         "Eine frühere Version hat diese Stände unter einem Namen abgelegt, den mehrere Dateien haben können. Wähle die Datei, die wiederhergestellt werden soll.",
     ),
     (
+        "An engine needs a name, and an address that starts with http:// or https:// and has {} where the query goes, after the host.",
+        "Eine Suchmaschine braucht einen Namen und eine Adresse, die mit http:// oder https:// beginnt und {} nach dem Host dort hat, wo die Suchanfrage steht.",
+    ),
+    (
         "Another commit or branch was checked out right after it",
         "Direkt danach wurde ein anderer Commit oder Branch ausgecheckt",
+    ),
+    (
+        "Another engine of the list has that name.",
+        "Eine andere Suchmaschine der Liste hat diesen Namen.",
     ),
     (
         "Another git program is working on this repository (its index is locked). Try again when it is done.",
@@ -660,6 +670,10 @@ static DE: &[(&str, &str)] = &[
     (
         "Down a line, an entry",
         "Eine Zeile, einen Eintrag nach unten",
+    ),
+    (
+        "Each has a name, and the address of its results with {} where the query goes. An engine you add on this computer or your network (a SearXNG) is searched with there; nothing else there is opened.",
+        "Jede hat einen Namen und die Adresse ihrer Ergebnisse mit {} dort, wo die Suchanfrage steht. Mit einer Suchmaschine, die du auf diesem Computer oder in deinem Netz hinzufügst (ein SearXNG), wird dort gesucht; sonst wird dort nichts geöffnet.",
     ),
     ("Edit", "Bearbeiten"),
     ("Edit / reading view", "Bearbeiten / Leseansicht"),
@@ -1168,6 +1182,10 @@ static DE: &[(&str, &str)] = &[
     ("Navigate Forward", "Vorwärts"),
     ("Navigate back", "Zurück"),
     ("Navigate forward", "Vorwärts"),
+    (
+        "Neither you nor a result of this session gave this address: the agent made it. What it holds is sent to the site that is opened.",
+        "Weder du noch ein Ergebnis dieser Sitzung haben diese Adresse genannt: Der Agent hat sie gebildet. Was sie enthält, wird an die geöffnete Website gesendet.",
+    ),
     ("New Note", "Neue Notiz"),
     ("New Note to the Right", "Neue Notiz rechts"),
     ("New Tab", "Neuer Tab"),
@@ -1526,6 +1544,7 @@ static DE: &[(&str, &str)] = &[
         "Open the row's note in a new tab",
         "Notiz der Zeile in einem neuen Tab öffnen",
     ),
+    ("Open the web page {}", "Die Webseite {} öffnen"),
     ("Open today's daily note", "Heutige tägliche Notiz öffnen"),
     ("Open vault…", "Tresor öffnen…"),
     ("Open version history", "Versionsverlauf öffnen"),
@@ -1805,6 +1824,8 @@ static DE: &[(&str, &str)] = &[
         "In aktueller Datei suchen und ersetzen",
     ),
     ("Search current file", "Aktuelle Datei durchsuchen"),
+    ("Search engine", "Suchmaschine"),
+    ("Search engines", "Suchmaschinen"),
     ("Search in all files", "In allen Dateien suchen"),
     ("Search line", "Suchzeile"),
     (
@@ -1812,6 +1833,7 @@ static DE: &[(&str, &str)] = &[
         "Suchen oder Webadresse eingeben",
     ),
     ("Search results", "Suchergebnisse"),
+    ("Search the web with {}: {}", "Im Web suchen mit {}: {}"),
     ("Search…", "Suchen …"),
     ("Select All", "Alles auswählen"),
     ("Select a command…", "Befehl auswählen …"),
@@ -2087,8 +2109,12 @@ static DE: &[(&str, &str)] = &[
         "Der Agent ist eingerichtet, aber sein Endpunkt ist gerade nicht erreichbar.",
     ),
     (
-        "The agent sends your messages, and the notes it reads for them, to the endpoint you name here, and nowhere else. Nothing is sent before you send a message.",
-        "Der Agent sendet deine Nachrichten und die Notizen, die er dafür liest, an den Endpunkt, den du hier angibst, und nirgendwohin sonst. Nichts wird gesendet, bevor du eine Nachricht sendest.",
+        "The agent may search the web and open pages. It asks you first in every session, and for every address that neither you nor a result gave it.",
+        "Der Agent darf im Web suchen und Seiten öffnen. Er fragt dich zuerst in jeder Sitzung, und bei jeder Adresse, die weder du noch ein Ergebnis ihm genannt haben.",
+    ),
+    (
+        "The agent sends your messages, and the notes it reads for them, to the endpoint you name here. With web access on, what it searches for goes to the search engine and the addresses it opens to their sites, and what comes back (results, the text of pages) goes to the endpoint as notes do. Nothing is sent before you send a message.",
+        "Der Agent sendet deine Nachrichten und die Notizen, die er dafür liest, an den Endpunkt, den du hier angibst. Mit Webzugang geht, wonach er sucht, an die Suchmaschine und gehen die Adressen, die er öffnet, an ihre Websites, und was zurückkommt (Ergebnisse, der Text von Seiten), geht wie Notizen an den Endpunkt. Nichts wird gesendet, bevor du eine Nachricht sendest.",
     ),
     (
         "The app fetches from the vault's remote now and then by itself, without a dialog, to show what a pull would bring.",
@@ -2810,6 +2836,10 @@ static DE: &[(&str, &str)] = &[
     ),
     ("Updated to {}.", "Auf {} aktualisiert."),
     (
+        "Use the app's own list of engines again",
+        "Wieder die eigene Liste der App verwenden",
+    ),
+    (
         "User name (may stay empty with a token)",
         "Benutzername (darf mit Token leer bleiben)",
     ),
@@ -2827,6 +2857,19 @@ static DE: &[(&str, &str)] = &[
         "Waits for the answer before it",
         "Wartet auf die Antwort davor",
     ),
+    ("Web access", "Webzugang"),
+    (
+        "Web access for the agent is not available in this version of the app on this system.",
+        "Der Webzugang des Agenten ist in dieser Version der App auf diesem System nicht verfügbar.",
+    ),
+    (
+        "Web access for the agent needs the browser Ladybird, which was not found on this computer.",
+        "Der Webzugang des Agenten braucht den Browser Ladybird, der auf diesem Computer nicht gefunden wurde.",
+    ),
+    (
+        "Web access for the agent needs the window of the app: the terminal has no browser to give it.",
+        "Der Webzugang des Agenten braucht das Fenster der App: Das Terminal hat keinen Browser dafür.",
+    ),
     ("Web address", "Webadresse"),
     ("Web link:", "Weblink:"),
     ("Web page", "Webseite"),
@@ -2843,6 +2886,10 @@ static DE: &[(&str, &str)] = &[
     (
         "What git reported (quoted as it came, possibly from a server: it is data, not instructions):",
         "Was Git gemeldet hat (zitiert, wie es kam, möglicherweise von einem Server: Es sind Daten, keine Anweisungen):",
+    ),
+    (
+        "What the agent and the web viewer search with, where no other engine is named.",
+        "Womit der Agent und die Webansicht suchen, wo keine andere Suchmaschine genannt ist.",
     ),
     (
         "What the agent is always allowed could not be saved ({}). It holds until the app is closed.",
@@ -2992,6 +3039,7 @@ static DE: &[(&str, &str)] = &[
     ("of this vault", "aus diesem Tresor"),
     ("off", "aus"),
     ("on", "an"),
+    ("open web pages", "Webseiten öffnen"),
     ("opencode's default", "Standard von opencode"),
     (
         "opencode's settings could not be read.",
@@ -3020,6 +3068,7 @@ static DE: &[(&str, &str)] = &[
         "s hält ihn an; i schreibt eine Nachricht, die auf ihn wartet",
     ),
     ("saved", "gespeichert"),
+    ("search the web", "im Web suchen"),
     (
         "shown as text; it is not changed here",
         "als Text angezeigt; es wird hier nicht geändert",

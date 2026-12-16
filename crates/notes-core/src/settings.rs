@@ -465,6 +465,11 @@ pub enum Pref {
     SnapshotDays(u32),
     /// how much of a file is shown or read (0: all of it)
     Limit(crate::content::Limit, u32),
+    /// the search engine searched with where none is named, by its name (`web_engine`)
+    WebEngine(String),
+    /// the user's own list of search engines (`web_engines`; empty: the app's), and the
+    /// name of the default one with it (`web_engine`: one that was renamed in it)
+    WebEngines(Vec<crate::web::Engine>, String),
 }
 
 /// Where the settings a `Store` loaded came from.

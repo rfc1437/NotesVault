@@ -583,6 +583,7 @@ pub fn commands() -> Vec<(&'static str, Act)> {
             }),
         ),
         ("Agent: Settings", Act::Palette(PKind::Settings)),
+        c("Agent: Toggle web access"),
         // the terminal's own
         (
             "Agent: Send message",
