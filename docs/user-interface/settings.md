@@ -36,8 +36,24 @@ With **Deutsch** the whole interface is in German, the command palette included:
 | --- | --- | --- |
 | Base color scheme | Dark | Light or Dark. |
 | Font size | 16 | Size of the note text, 12 to 26. |
+| Trackpad scroll speed | 1.5 | Linux only: how fast two fingers on a trackpad scroll, 0.5 to 4. See [Trackpad scrolling on Linux](#trackpad-scrolling-on-linux). |
 | Theme | Default | Default, Nord, Solarized, Sepia or High contrast. |
 | Accent color | the theme's | Colour of links, selections and highlights. **Reset** returns to the theme's. |
+
+### Trackpad scrolling on Linux
+
+macOS and Windows scroll a trackpad themselves: the content follows the fingers at the speed
+set in the system and keeps moving for a moment after they lift. Linux leaves both to the
+program, so under Wayland Notes Vault does it:
+
+- two fingers scroll at **Trackpad scroll speed** times what the system reports;
+- when the fingers lift while moving, the scroll coasts on and slows down. A click, a key or
+  a new scroll stops it;
+- at the end of a list the content gives a little and springs back.
+
+A mouse wheel is not affected. Under X11 the system reports neither precise distances nor the
+lift of the fingers, so a trackpad scrolls there as a wheel does. The setting is not shown on
+macOS and Windows.
 
 ## Files & links
 

@@ -175,6 +175,8 @@ names the pages with the details.
   the same menus are in the window.
 - Settings: dark and light mode, theme presets and accent colour, font size, readable line
   length, default views, English or German, your own keyboard shortcuts for every command.
+- On Linux (Wayland) a trackpad scrolls as on macOS: the scroll coasts on after the fingers
+  lift, at a [speed you set](docs/user-interface/settings.md#trackpad-scrolling-on-linux).
 - Saved layouts (workspaces) with sidebars and tabs.
 - A web viewer tab (macOS and Windows) that can also open links from notes.
 - `notesvault://` links open notes from other apps, for example

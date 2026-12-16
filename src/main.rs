@@ -18,6 +18,7 @@ mod mermaid;
 mod panes;
 mod props;
 mod scripts;
+mod scroll;
 mod sys;
 mod vaults;
 mod watch;
@@ -331,6 +332,10 @@ struct App {
     settings_page: usize,
     dark: bool,
     font_size: f32,
+    /// How fast a trackpad scrolls, and what is known of its scroll between two frames
+    /// (`scroll::Trackpad`): used on Linux alone.
+    scroll_speed: f32,
+    trackpad: scroll::Trackpad,
     readable: bool,
     scroll_to: Option<usize>,
     /// The note whose title field takes the keyboard next (where the keys go).
@@ -496,6 +501,8 @@ impl App {
             settings_page: 0,
             dark: true,
             font_size: 16.0,
+            scroll_speed: settings::SCROLL_SPEED,
+            trackpad: Default::default(),
             readable: true,
             scroll_to: None,
             focus_title: None,
@@ -2106,6 +2113,12 @@ impl App {
                             row(ui, crate::i18n::tr("Font size"), "Font size of the note text.", &mut |ui| {
                                 ui.add(egui::Slider::new(&mut self.font_size, 12.0..=26.0).step_by(1.0));
                             });
+                            // (macOS and Windows scroll a trackpad themselves, at the speed set in the system)
+                            if cfg!(target_os = "linux") {
+                                row(ui, crate::i18n::tr("Trackpad scroll speed"), "How fast two fingers on a trackpad scroll (Wayland).", &mut |ui| {
+                                    ui.add(egui::Slider::new(&mut self.scroll_speed, settings::SCROLL_SPEED_MIN..=settings::SCROLL_SPEED_MAX).step_by(0.1));
+                                });
+                            }
                             let mut theme = self.theme;
                             let mut accent = self.accent;
                             row(ui, crate::i18n::tr("Theme"), "Color theme of the whole app.", &mut |ui| {

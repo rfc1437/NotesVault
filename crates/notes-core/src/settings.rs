@@ -239,6 +239,12 @@ impl VaultFolder {
     }
 }
 
+/// How fast a trackpad scrolls where nothing else is set (`Settings::scroll_speed`), and
+/// the least and the most it can be set to.
+pub const SCROLL_SPEED: f32 = 1.5;
+pub const SCROLL_SPEED_MIN: f32 = 0.5;
+pub const SCROLL_SPEED_MAX: f32 = 4.0;
+
 /// The shared settings, as plain values. What a frontend does not know (written by a later
 /// version) is kept and written back as it was.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -268,6 +274,11 @@ pub struct Settings {
     pub accent: Option<[u8; 4]>,
     #[serde(serialize_with = "short")]
     pub font_size: f32,
+    /// how fast two fingers on a trackpad scroll, as a factor of what the system reports
+    /// (`SCROLL_SPEED_MIN` to `SCROLL_SPEED_MAX`); used by the window on Linux alone, where
+    /// the system leaves that to the program
+    #[serde(serialize_with = "short")]
+    pub scroll_speed: f32,
     pub readable: bool,
     /// the changes of a file (`workspace::Tab::Diff`) are shown side by side: what was
     /// beside what is. Else in one column.
@@ -336,6 +347,7 @@ impl Default for Settings {
             theme: 0,
             accent: None,
             font_size: 16.0,
+            scroll_speed: SCROLL_SPEED,
             readable: true,
             diff_split: false,
             git_auto_fetch: true,

@@ -868,9 +868,12 @@ fn without_a_base_the_file_is_what_it_was() {
     let s = sample_with_paths(Path::new("/home/me"), Path::new("/srv"));
     // (a checkout may have given the lines of the file other ends: the settings write `\n`)
     let was = WITHOUT_BASE.replace("\r\n", "\n");
-    assert_eq!(s.to_json(), was);
+    // (but for what was added to the settings since: the scroll speed of a trackpad)
+    let now = was.replace("  \"sessions\"", "  \"scroll_speed\": 1.5,\n  \"sessions\"");
+    assert_ne!(now, was);
+    assert_eq!(s.to_json(), now);
     assert!(Store::at(&d.0).save(&s).unwrap());
-    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), was);
+    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), now);
     // and the file of that release is read as it was
     fs::write(d.0.join(FILE), &was).unwrap();
     assert_eq!(Store::at(&d.0).load(), (s, Origin::File));

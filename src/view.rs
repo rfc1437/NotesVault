@@ -2,6 +2,14 @@
 use super::*;
 
 impl eframe::App for App {
+    /// Two fingers on a trackpad scroll at the speed set, and coast on when they lift
+    /// (`scroll::Trackpad`). On Linux alone: macOS and Windows do that themselves.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if cfg!(target_os = "linux") && self.trackpad.pass(raw, self.scroll_speed) {
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.ctx.is_none() {
@@ -624,6 +632,8 @@ impl App {
     pub(crate) fn restore_settings(&mut self, s: settings::Settings) {
         self.dark = s.dark;
         self.font_size = s.font_size;
+        // (a value no slider gives, written by hand: the nearest one, or the default)
+        self.scroll_speed = if s.scroll_speed.is_finite() { s.scroll_speed.clamp(settings::SCROLL_SPEED_MIN, settings::SCROLL_SPEED_MAX) } else { settings::SCROLL_SPEED };
         self.readable = s.readable;
         self.hotkeys = extras::hotkeys_from_text(&s.hotkeys);
         self.web_links = s.web_links;
@@ -648,6 +658,7 @@ impl App {
         let s = &mut self.core.stored;
         s.dark = self.dark;
         s.font_size = self.font_size;
+        s.scroll_speed = self.scroll_speed;
         s.readable = self.readable;
         let hotkeys = extras::hotkeys_to_text(&self.hotkeys);
         if hotkeys != extras::hotkeys_to_text(&extras::hotkeys_from_text(&s.hotkeys)) {
