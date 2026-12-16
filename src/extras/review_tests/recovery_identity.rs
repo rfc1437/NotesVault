@@ -108,7 +108,7 @@ fn legacy_snapshot_is_restored_only_where_the_user_chose() {
     let files = app.snapshot_files();
     assert_eq!(files.len(), 2, "{files:?}");
     assert_eq!(entry(&files, "A/B.md").dests, [nested]);
-    assert!(files.contains(&line));
+    assert!(files.contains(&line), "{line:?} not in {files:?}");
 }
 
 #[test]

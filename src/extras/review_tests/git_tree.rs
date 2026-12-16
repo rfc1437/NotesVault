@@ -46,9 +46,15 @@ fn the_file_tree_shows_what_git_tells_changed() {
     let tree = |app: &App| colours(names, |ui| app.file_tree(ui, Path::new(""), 0, &mut vec![], &p));
     assert_eq!(tree(&app), names.map(|name| Some(if name == "Welcome" { p.text } else { plain })), "no repository was read yet");
 
-    // the worker reads the repository, and wakes the app when it has: the frame after that
+    // the worker reads the repository, and wakes the app when it has: the frame after that.
+    // (The reading is held until the frame that asked for it is over: it cannot be taken in
+    // by that one.)
     let frame = |app: &mut App| app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
+    let (reading, read) = notes_git::test_hooks::held_at(&vault.0, "status");
     frame(&mut app);
+    reading.recv().unwrap();
+    assert_eq!(tree(&app), names.map(|name| Some(if name == "Welcome" { p.text } else { plain })), "nothing was read yet");
+    read.send(()).unwrap();
     woken.wait();
     frame(&mut app);
     let told = [p.modified, p.added, p.modified, plain, plain, plain, p.text];
@@ -87,14 +93,39 @@ fn read(dir: &Path) -> (App, notes_git::test_hooks::Woken) {
     app.open_vault(dir.to_path_buf());
     DENY_WATCH.set(false);
     frame(&mut app);
-    woken.wait();
-    frame(&mut app);
+    settle(&mut app, &woken);
     (app, woken)
+}
+
+/// The repository of `app` is read again, and that very reading taken in (a frame may have
+/// taken in one asked for before, or this one with another thing the app was woken for).
+fn reread(app: &mut App, woken: &notes_git::test_hooks::Woken) {
+    let before = notes_git::test_hooks::readings(&app.core).0;
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    let asked = notes_git::test_hooks::readings(&app.core).0;
+    assert!(asked > before, "the repository was not asked to be read again");
+    while notes_git::test_hooks::readings(&app.core).1 < asked {
+        woken.wait();
+        frame(app);
+    }
 }
 
 /// A turn of the core, as a frame begins with one.
 fn frame(app: &mut App) {
     app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
+}
+
+/// A frame, and one each time the worker woke the app after that, until nothing git asked
+/// for is on its way (`notes_git::test_hooks::settled`): all of it is taken in, whichever
+/// frame took what in (one can take in more than it was woken for).
+fn settle(app: &mut App, woken: &notes_git::test_hooks::Woken) {
+    frame(app);
+    while !notes_git::test_hooks::settled(&app.core) {
+        woken.wait();
+        frame(app);
+    }
 }
 
 /// The git panel says where the repository stands and lists the changed files by their
@@ -144,11 +175,7 @@ fn the_git_panel_lists_the_changes() {
 
     // all committed: nothing is listed, and the panel says so
     commit(&vault.0);
-    let mut git = app.core.git.take().unwrap();
-    git.refresh(&app.core);
-    app.core.git = Some(git);
-    woken.wait();
-    frame(&mut app);
+    reread(&mut app, &woken);
     let texts: Vec<String> = painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect();
     assert!(texts.starts_with(&["trunk".to_string(), "No changes since the last commit.".to_string()]) && !texts.iter().any(|t| notes_core::git::GROUPS.contains(&t.as_str())), "{texts:?}");
 
@@ -208,8 +235,7 @@ fn the_history_panel_lists_the_commits_of_the_file_shown() {
         }
         assert_eq!(asked, wait, "{texts:?}");
         if wait {
-            woken.wait();
-            frame(app);
+            settle(app, &woken);
         }
         texts
     };
@@ -237,8 +263,7 @@ fn the_history_panel_lists_the_commits_of_the_file_shown() {
     assert!(matches!(&acts[..], [Act::Cmd(Command::Show { tab: Tab::Diff { rel, rev: None }, new_tab: false })] if rel == Path::new("Welcome.md")));
     // the rest of the history is read when it is asked for
     app.apply(Act::Cmd(Command::GitLogMore), &ctx);
-    woken.wait();
-    frame(&mut app);
+    settle(&mut app, &woken);
     let log = app.core.git_log().unwrap();
     assert!(log.commits.len() == LOG_PAGE + 4 && !log.more && log.commits.last().unwrap().summary == "both are new");
 
@@ -301,8 +326,7 @@ fn the_changes_of_a_file_are_shown_in_a_tab() {
             app.apply(act, &ctx);
         }
         if wait {
-            woken.wait();
-            frame(app);
+            settle(app, &woken);
         }
         texts
     };
@@ -343,11 +367,7 @@ fn the_changes_of_a_file_are_shown_in_a_tab() {
 
     // the file changes: read again, with what was read in sight meanwhile
     fs::write(vault.0.join("Welcome.md"), lines(&[(6, "line six"), (7, "line seven")])).unwrap();
-    let mut git = app.core.git.take().unwrap();
-    git.refresh(&app.core);
-    app.core.git = Some(git);
-    woken.wait();
-    frame(&mut app);
+    reread(&mut app, &woken);
     let texts = draw(&mut app, true);
     assert!(texts.iter().any(|(t, _)| t == "line six") && !texts.iter().any(|(t, _)| t == "line seven"), "{texts:?}");
     assert!(draw(&mut app, false).iter().any(|(t, _)| t == "line seven"));
@@ -400,8 +420,7 @@ fn a_diff_tab_keeps_its_halves_and_says_what_there_is_to_say() {
         painted(|ui| app.diff_view(ui, Path::new(rel), rev, &p, &mut acts));
         if !acts.is_empty() {
             acts.drain(..).for_each(|act| app.apply(act, &ctx));
-            woken.wait();
-            frame(app);
+            settle(app, &woken);
         }
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| app.diff_view(ui, Path::new(rel), rev, &p, &mut vec![]));
@@ -433,11 +452,7 @@ fn a_diff_tab_keeps_its_halves_and_says_what_there_is_to_say() {
     // the repository is gone: that is said, and nothing of what was read
     assert!(said(shown(&mut app, "Welcome.md", None)).contains(&"short is".to_string()));
     fs::remove_dir_all(vault.0.join(".git")).unwrap();
-    let mut git = app.core.git.take().unwrap();
-    git.refresh(&app.core);
-    app.core.git = Some(git);
-    woken.wait();
-    frame(&mut app);
+    reread(&mut app, &woken);
     assert_eq!(said(shown(&mut app, "Welcome.md", None)), ["This vault is not a git repository."]);
     drop(app);
     let _ = fs::remove_dir_all(&root);
@@ -473,8 +488,7 @@ fn the_changes_of_a_canvas_with_a_pending_edit_are_shown() {
     let mut acts = vec![];
     painted(|ui| app.diff_view(ui, rel, None, &p, &mut acts));
     acts.drain(..).for_each(|act| app.apply(act, &ctx));
-    woken.wait();
-    frame(&mut app);
+    settle(&mut app, &woken);
     let texts = painted(|ui| app.diff_view(ui, rel, None, &p, &mut vec![]));
     assert!(texts.iter().any(|(t, colour)| t.contains("a card that is not saved") && *colour == p.added), "{texts:?}");
     drop(app);
@@ -507,10 +521,7 @@ fn a_commit_is_made_from_the_git_panel() {
         acts
     };
     // the worker did what was asked of it: the frame after that
-    let done = |app: &mut App| {
-        woken.wait();
-        frame(app);
-    };
+    let done = |app: &mut App| settle(app, &woken);
     for name in ["Git: Commit…", "Git: Set remote…", "Git: Initialise repository"] {
         assert!(commands().iter().any(|(n, _, _)| *n == name), "{name} is not in the palette");
     }
@@ -522,10 +533,7 @@ fn a_commit_is_made_from_the_git_panel() {
     assert!(app.right && app.right_view == RightView::Git);
     app.git_ui.message = "The first commit".into();
     // what is typed stays: the repository is read again, the sidebar shows something else
-    let mut git = app.core.git.take().unwrap();
-    git.refresh(&app.core);
-    app.core.git = Some(git);
-    done(&mut app);
+    reread(&mut app, &woken);
     app.apply(Act::RightView(RightView::Tags), &ctx);
     app.apply(Act::RightView(RightView::Git), &ctx);
     assert!(texts(&mut app).contains(&"The first commit".to_string()));
@@ -555,10 +563,7 @@ fn a_commit_is_made_from_the_git_panel() {
 
     // what is typed while a commit is made is for the next one: it stays
     fs::write(vault.0.join("Welcome.md"), "changed\n").unwrap();
-    let mut git = app.core.git.take().unwrap();
-    git.refresh(&app.core);
-    app.core.git = Some(git);
-    done(&mut app);
+    reread(&mut app, &woken);
     app.git_ui.message = "The second commit".into();
     click(&mut app, "Commit").into_iter().for_each(|act| app.apply(act, &ctx));
     app.git_ui.message = "Typed meanwhile".into();
@@ -596,10 +601,7 @@ fn a_commit_is_made_from_the_git_panel() {
     let acts = click(&mut app, "Initialise repository");
     assert!(matches!(&acts[..], [Act::Cmd(Command::GitInit)]));
     acts.into_iter().for_each(|act| app.apply(act, &ctx));
-    for _ in 0..2 {
-        woken.wait();
-        frame(&mut app);
-    }
+    settle(&mut app, &woken);
     let shown = texts(&mut app);
     assert!(shown.contains(&"main".to_string()) && shown.contains(&"Note.md".to_string()) && shown.contains(&"The vault is a git repository now.".to_string()), "{shown:?}");
     drop(app);
@@ -629,8 +631,7 @@ fn a_commit_waits_for_a_cell_that_is_being_typed() {
     app.bases.get_mut(rel).unwrap().1.edit = None;
     app.apply(Act::Cmd(Command::GitCommit { message: "settled".into() }), &ctx);
     assert_eq!(app.core.git_doing(), Some(notes_core::git::Doing::Commit));
-    woken.wait();
-    frame(&mut app);
+    settle(&mut app, &woken);
     assert!(matches!(app.core.git_outcome(), Some((_, notes_core::git::Outcome::NeedsIdentity { .. }))));
     drop(app);
     let _ = fs::remove_dir_all(&root);
@@ -671,12 +672,7 @@ fn a_merge_is_settled_from_the_git_panel() {
         acts
     };
     // the worker did what was asked, and the repository is read again
-    let done = |app: &mut App| {
-        for _ in 0..2 {
-            woken.wait();
-            frame(app);
-        }
-    };
+    let done = |app: &mut App| settle(app, &woken);
     let note = |app: &App| app.core.vault.note(Path::new("Welcome.md")).map(|note| note.text.clone()).unwrap_or_default();
     for name in ["Git: Merge upstream", "Git: Mark file resolved", "Git: Mark file resolved (keep conflict markers)", "Git: Abort merge"] {
         assert!(commands().iter().any(|(n, _, _)| *n == name), "{name} is not in the palette");
@@ -719,8 +715,7 @@ fn a_merge_is_settled_from_the_git_panel() {
     let acts = click(&mut app, "Mark resolved");
     assert!(matches!(&acts[..], [Act::Cmd(Command::GitResolve { rel: Some(rel), anyway: false })] if rel == Path::new("Welcome.md")), "and the file's changes are not opened");
     acts.into_iter().for_each(|act| app.apply(act, &ctx));
-    woken.wait();
-    frame(&mut app);
+    settle(&mut app, &woken);
     assert!(app.git_ui.problem_due.take().is_some_and(|(_, detail)| detail.contains("conflict markers")));
     // what is typed into the note settles it, saved first
     app.apply(Act::Cmd(Command::SetText { rel: "Welcome.md".into(), text: "ours and theirs\n".into() }), &ctx);
@@ -760,8 +755,7 @@ fn a_merge_that_waits_for_who_makes_it_says_so() {
     let (mut app, woken) = read(&vault.0);
     let (p, ctx) = (pal(true), egui::Context::default());
     app.apply(Act::Cmd(Command::GitMerge), &ctx);
-    woken.wait();
-    frame(&mut app);
+    settle(&mut app, &woken);
     let shown: Vec<String> = painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect();
     assert!(shown.iter().any(|t| t == "Save and merge") && !shown.iter().any(|t| t == "Save and commit"), "{shown:?}");
     drop(app);
@@ -795,6 +789,10 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
     };
     // frames, each when the app was woken, until `there`
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a frame first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            frame(app);
+        }
         while !there(app) {
             woken.wait();
             frame(app);
@@ -926,6 +924,10 @@ fn a_repository_is_cloned_from_a_form() {
         acts
     };
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a frame first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            frame(app);
+        }
         while !there(app) {
             woken.wait();
             frame(app);
@@ -1053,6 +1055,10 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
         acts
     };
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a frame first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            frame(app);
+        }
         while !there(app) {
             woken.wait();
             frame(app);
@@ -1186,6 +1192,10 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
         acts
     };
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a frame first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            frame(app);
+        }
         while !there(app) {
             woken.wait();
             frame(app);
@@ -1307,6 +1317,10 @@ fn a_problem_of_git_is_told_in_a_dialog_that_starts_a_chat() {
         acts
     };
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a frame first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            frame(app);
+        }
         while !there(app) {
             woken.wait();
             frame(app);
@@ -1415,6 +1429,10 @@ fn a_merge_that_stops_at_conflicts_offers_the_agent() {
         acts
     };
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a frame first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            frame(app);
+        }
         while !there(app) {
             woken.wait();
             frame(app);

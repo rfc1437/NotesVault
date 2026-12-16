@@ -622,14 +622,18 @@ fn the_file_tree_shows_what_git_tells_changed() {
     };
     assert_eq!(colour(&app, "Changed"), Color::Reset, "no repository was read yet");
 
-    // the worker reads the repository, and wakes the loop when it has
+    // the worker reads the repository, and wakes the loop when it has: the reading is held
+    // until the turn of the loop that asked for it is over (it cannot be taken in by that)
     let woken;
     (app.core.wake, woken) = notes_git::test_hooks::waker();
     notes_git::install(&mut app.core);
+    let (reading, read) = notes_git::test_hooks::held_at(&d.vault(), "status");
     let now = Instant::now();
     app.tick(now);
-    woken.wait();
+    reading.recv().unwrap();
     app.dirty = false;
+    read.send(()).unwrap();
+    woken.wait();
     app.tick(now);
     assert!(app.dirty, "what was read is drawn without a key");
     for (name, shown) in [("Changed", Color::Yellow), ("Fresh", Color::Green), ("Sub", Color::Yellow), ("Same", Color::Reset), ("Clean", Color::Reset)] {
@@ -668,11 +672,19 @@ pub(super) fn with_git(d: &Dir, w: u16, h: u16) -> (App, notes_git::test_hooks::
     let woken;
     (app.core.wake, woken) = notes_git::test_hooks::waker();
     notes_git::install(&mut app.core);
-    let now = Instant::now();
-    app.tick(now);
-    woken.wait();
-    app.tick(now);
+    settle(&mut app, &woken);
     (app, woken)
+}
+
+/// A turn of the loop, and one each time the worker woke it after that, until nothing git
+/// asked for is on its way (`notes_git::test_hooks::settled`): all of it is taken in,
+/// whichever turn took what in (one can take in more than it was woken for).
+pub(super) fn settle(app: &mut App, woken: &notes_git::test_hooks::Woken) {
+    app.tick(Instant::now());
+    while !notes_git::test_hooks::settled(&app.core) {
+        woken.wait();
+        app.tick(Instant::now());
+    }
 }
 
 /// The git panel of the right sidebar says where the repository stands and lists the changed
@@ -727,11 +739,7 @@ fn the_git_panel_lists_the_changes() {
 
     // all committed: nothing is listed, and the panel says so
     notes_git::test_hooks::commit(&d.vault());
-    let mut git = app.core.git.take().unwrap();
-    git.refresh(&app.core);
-    app.core.git = Some(git);
-    woken.wait();
-    app.tick(Instant::now());
+    reread(&mut app, &woken);
     let s = screen(&app);
     assert!(s.contains("trunk") && s.contains("No changes since the last") && !s.contains("Changes  "), "{s}");
 
@@ -803,10 +811,7 @@ fn the_history_panel_lists_the_commits_of_the_file_shown() {
     fs::write(vault.join("Fresh.md"), "new\n").unwrap();
     let (mut app, woken) = with_git(&d, 140, 30);
     // a frame when the worker has read what was asked of it
-    let read = |app: &mut App| {
-        woken.wait();
-        app.tick(Instant::now());
-    };
+    let read = |app: &mut App| settle(app, &woken);
 
     typ(&mut app, ":git: show file history<Enter>");
     assert!(app.right && app.right_view == RightView::History && app.focus == Focus::Right);
@@ -897,11 +902,7 @@ fn the_changes_of_a_file_are_shown_in_a_tab() {
     fs::write(d.vault().join("Welcome.md"), lines(&[(6, "line six")])).unwrap();
     let (mut app, woken) = with_git(&d, 140, 40);
     // a turn of the loop in which the tab asks for what it shows, and one when that is read
-    let read = |app: &mut App| {
-        app.tick(Instant::now());
-        woken.wait();
-        app.tick(Instant::now());
-    };
+    let read = |app: &mut App| settle(app, &woken);
     let diff = |rel: &str| Tab::Diff { rel: rel.into(), rev: None };
 
     app.run(Command::Open { rel: "Same.md".into(), new_tab: false });
@@ -949,14 +950,9 @@ fn the_changes_of_a_file_are_shown_in_a_tab() {
 
     // the file changes: read again, with what was read in sight meanwhile
     fs::write(d.vault().join("Welcome.md"), lines(&[(6, "line six"), (7, "line seven")])).unwrap();
-    let mut git = app.core.git.take().unwrap();
-    git.refresh(&app.core);
-    app.core.git = Some(git);
-    woken.wait();
-    app.tick(Instant::now());
+    reread(&mut app, &woken);
     assert!(screen(&app).contains("+ line six") && !screen(&app).contains("line seven"));
-    woken.wait();
-    app.tick(Instant::now());
+    settle(&mut app, &woken);
     assert!(screen(&app).contains("+ line seven"), "{}", screen(&app));
 
     // the tab follows its file when that is renamed, and stays when it is trashed
@@ -989,11 +985,7 @@ fn what_a_pull_would_bring_to_a_file_is_shown_in_a_tab() {
     commit(&d.vault());
     upstream_of(&d.vault(), &[("Theirs.md", Some("one\ntwo, theirs\n")), ("New.md", Some("new\n"))]);
     let (mut app, woken) = with_git(&d, 140, 30);
-    let read = |app: &mut App| {
-        app.tick(Instant::now());
-        woken.wait();
-        app.tick(Instant::now());
-    };
+    let read = |app: &mut App| settle(app, &woken);
     typ(&mut app, ":git: show<Enter>G<Enter>");
     let rev = app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(notes_core::git::Repo::incoming_rev).expect("commits wait");
     assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "Theirs.md".into(), rev: Some(rev.clone()) });
@@ -1035,9 +1027,7 @@ fn a_long_comparison_is_laid_out_for_what_is_in_sight() {
     fs::write(d.vault().join("Long.md"), lines(&changed.iter().map(|(n, text)| (*n, text.as_str())).collect::<Vec<_>>())).unwrap();
     let (mut app, woken) = with_git(&d, 140, 30);
     app.run(Command::Show { tab: Tab::Diff { rel: "Long.md".into(), rev: None }, new_tab: false });
-    app.tick(Instant::now());
-    woken.wait();
-    app.tick(Instant::now());
+    settle(&mut app, &woken);
 
     let page = app.page().unwrap();
     assert!(page.lines.len() > 12_000 && page.diff.is_some());
@@ -1058,8 +1048,7 @@ fn a_long_comparison_is_laid_out_for_what_is_in_sight() {
     // git reads something else: the page is the one that was made
     let made = app.page().unwrap();
     app.run(Command::GitLog("Welcome.md".into()));
-    woken.wait();
-    app.tick(Instant::now());
+    settle(&mut app, &woken);
     assert!(app.core.git_log().is_some_and(|log| !log.reading) && std::rc::Rc::ptr_eq(&made, &app.page().unwrap()));
     // the terminal is another width: made again, once
     app.size = (120, 30);
@@ -1081,11 +1070,7 @@ fn a_diff_tab_says_what_there_is_to_say() {
     fs::write(d.vault().join("End.md"), "a\nb").unwrap();
     fs::write(d.vault().join("Empty.md"), "").unwrap();
     let (mut app, woken) = with_git(&d, 140, 30);
-    let read = |app: &mut App| {
-        app.tick(Instant::now());
-        woken.wait();
-        app.tick(Instant::now());
-    };
+    let read = |app: &mut App| settle(app, &woken);
     let shows = |app: &mut App, rel: &str, rev: Option<&str>| app.run(Command::Show { tab: Tab::Diff { rel: rel.into(), rev: rev.map(str::to_string) }, new_tab: false });
     let listed = |app: &App| notes_core::command::git(&app.core).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
 
@@ -1124,11 +1109,7 @@ fn a_diff_tab_says_what_there_is_to_say() {
     read(&mut app);
     assert!(screen(&app).contains("+ b"));
     fs::remove_dir_all(d.vault().join(".git")).unwrap();
-    let mut git = app.core.git.take().unwrap();
-    git.refresh(&app.core);
-    app.core.git = Some(git);
-    woken.wait();
-    app.tick(Instant::now());
+    reread(&mut app, &woken);
     let s = screen(&app);
     assert!(s.contains("This vault is not a git repository.") && !s.contains("+ b"), "{s}");
 }
@@ -1146,9 +1127,7 @@ fn a_very_long_line_costs_the_rows_in_sight() {
     let (mut app, woken) = with_git(&d, 40, 20);
     app.left = false;
     app.run(Command::Show { tab: Tab::Diff { rel: "Long.md".into(), rev: None }, new_tab: false });
-    app.tick(Instant::now());
-    woken.wait();
-    app.tick(Instant::now());
+    settle(&mut app, &woken);
     // (more rows than a number of sixteen bits counts)
     let page = app.page().unwrap();
     assert!(page.lines.len() > usize::from(u16::MAX), "{}", page.lines.len());
@@ -1179,10 +1158,7 @@ fn a_commit_is_made_from_the_git_panel() {
     let (d, _) = app("gitcommit", &[("Welcome.md", "w\n")], 140, 30);
     notes_git::test_hooks::init(&d.vault());
     let (mut app, woken) = with_git(&d, 140, 30);
-    let done = |app: &mut App| {
-        woken.wait();
-        app.tick(Instant::now());
-    };
+    let done = |app: &mut App| settle(app, &woken);
     let asked = |app: &App| if let Some(Overlay::Prompt(Prompt { ask, field, .. })) = &app.overlay { Some((ask.clone(), field.text.clone())) } else { None };
 
     typ(&mut app, ":git: show<Enter>");
@@ -1205,11 +1181,22 @@ fn a_commit_is_made_from_the_git_panel() {
     assert!(matches!(&app.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitName, error: Some(_), .. }))), "a name is needed");
     typ(&mut app, "Ann<Enter>");
     assert_eq!(asked(&app), Some((Ask::GitEmail("Ann".into()), String::new())));
+    // (the repository is read again after the commit: held, so that what the commit came
+    // to is seen before that reading is through)
+    let (reading, read) = notes_git::test_hooks::held_at(&d.vault(), "status");
     typ(&mut app, "ann@example.invalid<Enter>");
     assert!(app.overlay.is_none());
-    done(&mut app); // (written down)
-    done(&mut app); // (committed)
+    // written down, and committed
+    let committed = |app: &App| app.core.git_doing().is_none() && matches!(app.core.git_outcome(), Some((_, notes_core::git::Outcome::Committed { .. })));
+    app.tick(Instant::now());
+    while !committed(&app) {
+        woken.wait();
+        app.tick(Instant::now());
+    }
+    reading.recv().unwrap();
     assert!(app.msg.as_ref().is_some_and(|m| !m.error && m.text.starts_with("Committed ")) && app.git_message.is_empty(), "{:?}", app.msg);
+    assert!(screen(&app).contains("c: commit"), "the reading after the commit is not through: {}", screen(&app));
+    read.send(()).unwrap();
     done(&mut app); // (and the repository read again)
     let s = screen(&app);
     assert!(s.contains("No changes since the last") && !s.contains("c: commit"), "{s}");
@@ -1244,10 +1231,7 @@ fn a_commit_is_made_from_the_git_panel() {
     typ(&mut app, ":git: show<Enter>");
     assert!(screen(&app).contains("Enter: make this folder a git"), "{}", screen(&app));
     typ(&mut app, "<Enter>");
-    for _ in 0..2 {
-        woken.wait();
-        app.tick(Instant::now());
-    }
+    settle(&mut app, &woken);
     let s = screen(&app);
     assert!(s.contains("main") && s.contains("A Welcome.md") && plain.vault().join(".git").is_dir(), "{s}");
 }
@@ -1272,12 +1256,7 @@ fn a_merge_is_settled_from_the_git_panel() {
     commit(&d.vault());
     let (mut app, woken) = with_git(&d, 140, 30);
     // the worker did what was asked, and the repository is read again
-    let done = |app: &mut App| {
-        for _ in 0..2 {
-            woken.wait();
-            app.tick(Instant::now());
-        }
-    };
+    let done = |app: &mut App| settle(app, &woken);
     let said = |app: &App, text: &str, error: bool| app.msg.as_ref().is_some_and(|m| m.error == error && m.text.contains(text));
 
     typ(&mut app, ":git: merge upstream<Enter>");
@@ -1315,8 +1294,7 @@ fn a_merge_is_settled_from_the_git_panel() {
     done(&mut app);
     assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitConflicts { .. }))), "{:?}", app.overlay);
     typ(&mut app, "n:git: show<Enter>r");
-    woken.wait();
-    app.tick(Instant::now());
+    settle(&mut app, &woken);
     assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitProblem { detail, .. })) if detail.contains("conflict markers")), "{:?}", app.overlay);
     typ(&mut app, "n");
     fs::write(&at, "ours and theirs\n").unwrap();
@@ -1351,10 +1329,7 @@ fn a_note_keeps_its_place_through_a_merge() {
     assert!(row > 10 && tab == Tab::Note("Welcome.md".into()), "{row}");
 
     typ(&mut app, ":git: merge upstream<Enter>");
-    for _ in 0..2 {
-        woken.wait();
-        app.tick(Instant::now());
-    }
+    settle(&mut app, &woken);
     assert!(app.msg.as_ref().is_some_and(|m| !m.error && m.text.starts_with("Updated to ")), "{:?}", app.msg);
     assert_eq!((app.core.ws.tab(), app.view().scroll), (tab, row));
     assert!(app.core.vault.note(Path::new("Welcome.md")).is_some_and(|note| note.text.ends_with("the end, theirs\n")));
@@ -1381,6 +1356,10 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
     let (mut app, woken) = with_git(&d, 140, 30);
     // frames, each when the app was woken, until `there`
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a turn first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            app.tick(Instant::now());
+        }
         while !there(app) {
             woken.wait();
             app.tick(Instant::now());
@@ -1481,6 +1460,10 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
     let host = format!("127.0.0.1:{}", remote.port);
     let (mut app, woken) = with_git(&d, 140, 30);
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a turn first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            app.tick(Instant::now());
+        }
         while !there(app) {
             woken.wait();
             app.tick(Instant::now());
@@ -1592,6 +1575,10 @@ fn a_repository_is_cloned_from_the_palette() {
     let url = local_address(&source);
     let (mut app, woken) = with_git(&d, 140, 30);
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a turn first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            app.tick(Instant::now());
+        }
         while !there(app) {
             woken.wait();
             app.tick(Instant::now());
@@ -1691,6 +1678,10 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
     let endpoint = notes_agent::Endpoint { kind: notes_agent::Kind::OpenAi, base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Default::default() };
     notes_agent::agent_mut(&mut app.core).unwrap().configure(endpoint, "sk-test".into());
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a turn first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            app.tick(Instant::now());
+        }
         while !there(app) {
             woken.wait();
             app.tick(Instant::now());
@@ -1769,6 +1760,10 @@ fn a_problem_of_git_is_told_in_a_question_that_starts_a_chat() {
     remote_at(&d.vault(), &bare);
     let (mut app, woken) = with_git(&d, 140, 30);
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a turn first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            app.tick(Instant::now());
+        }
         while !there(app) {
             woken.wait();
             app.tick(Instant::now());
@@ -1791,6 +1786,12 @@ fn a_problem_of_git_is_told_in_a_question_that_starts_a_chat() {
 
     // a commit git cannot make: asked, with what git said; no agent is set up, which is said
     fs::write(d.vault().join("Welcome.md"), "changed\n").unwrap();
+    // (git has read the change before anything is asked of it: the agent is told of it below)
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    let modified = |app: &App| app.core.git.as_ref().unwrap().state().repo().is_some_and(|repo| repo.changes.files().iter().any(|change| change.rel == std::path::Path::new("Welcome.md") && change.kind == notes_core::git::Kind::Modified));
+    until(&mut app, &modified);
     fs::write(d.vault().join(".git/index.lock"), "").unwrap();
     app.run(Command::GitCommit { message: "Kept".into() });
     until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(..))));
@@ -1881,6 +1882,10 @@ fn a_merge_that_stops_at_conflicts_offers_the_agent() {
     commit(&d.vault());
     let (mut app, woken) = with_git(&d, 140, 34);
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a turn first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            app.tick(Instant::now());
+        }
         while !there(app) {
             woken.wait();
             app.tick(Instant::now());
@@ -2000,11 +2005,18 @@ fn a_merge_that_stops_at_conflicts_offers_the_agent() {
 
 /// The repository of `app` read again, and taken in once the worker has read it.
 fn reread(app: &mut App, woken: &notes_git::test_hooks::Woken) {
+    let before = notes_git::test_hooks::readings(&app.core).0;
     let mut git = app.core.git.take().unwrap();
     git.refresh(&app.core);
     app.core.git = Some(git);
-    woken.wait();
-    app.tick(Instant::now());
+    // (that very reading: a frame may have taken in one asked for before, or this one with
+    // another thing the app was woken for)
+    let asked = notes_git::test_hooks::readings(&app.core).0;
+    assert!(asked > before, "the repository was not asked to be read again");
+    while notes_git::test_hooks::readings(&app.core).1 < asked {
+        woken.wait();
+        app.tick(Instant::now());
+    }
 }
 
 /// A file a pull would change is cyan in the file tree and the bookmarks, one that is
@@ -2097,6 +2109,10 @@ fn what_waits_on_the_remote_is_asked_about_once_nothing_else_is_open() {
     let (mut app, woken) = with_git(&d, 100, 30);
     let behind = |app: &App| app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(|repo| repo.upstream.as_ref().map(|up| up.behind)).filter(|_| app.core.git_doing().is_none());
     let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        // (a turn first: what was changed since the last may be asked of git only by one)
+        if !there(app) {
+            app.tick(Instant::now());
+        }
         while !there(app) {
             woken.wait();
             app.tick(Instant::now());

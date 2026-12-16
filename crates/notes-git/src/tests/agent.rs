@@ -29,10 +29,10 @@ impl App {
             if self.agent().session.asking.is_some() {
                 let Some(answer) = answers.next() else { break };
                 told.extend(self.core.run(Command::AgentDecide(*answer), &mut ()));
+                told.extend(self.frame_at(Instant::now()));
             } else {
-                self.woken();
+                told.extend(self.woken_frame(Instant::now(), &mut ()));
             }
-            told.extend(self.core.tick(Instant::now(), &mut ()));
         }
         told
     }
@@ -56,23 +56,31 @@ impl App {
     fn does(&mut self, command: Command) -> (notes_core::git::Outcome, Vec<Effect>) {
         let began = |app: &App| app.core.git.as_ref().expect("git").op();
         let before = began(self);
+        let read = self.git().statuses;
         let mut told = self.core.run(command.clone(), &mut ());
         let op = began(self);
         assert!(op != before, "{command:?} began nothing: told {told:?}, doing {:?}, state {:?}", self.core.git_doing(), self.state());
-        while !(self.core.git_doing().is_none() && self.core.git.as_ref().unwrap().outcome_op() == Some(op)) {
-            self.woken();
-            told.extend(self.core.tick(Instant::now(), &mut ()));
+        let ended = |app: &App| app.core.git_doing().is_none() && app.core.git.as_ref().unwrap().outcome_op() == Some(op);
+        // (what is begun with the next frame, as what was deferred, is asked for by it)
+        if !ended(self) {
+            told.extend(self.frame_at(Instant::now()));
+        }
+        while !ended(self) {
+            told.extend(self.woken_frame(Instant::now(), &mut ()));
         }
         let outcome = self.outcome();
         // (the repository is read again after a change, once its outcome is in: that
-        // reading is taken in here, so that none is on its way when the test goes on)
+        // reading is taken in here, so that none is on its way when the test goes on. It
+        // is asked for with the frame that took the outcome in, which may have taken in
+        // that reading as well: every reading asked for by then is waited for, not one more)
         if !matches!(outcome, notes_core::git::Outcome::Failed(..) | notes_core::git::Outcome::NeedsIdentity { .. }) {
-            let read = self.git().readings;
-            while self.git().readings <= read {
-                self.woken();
-                told.extend(self.core.tick(Instant::now(), &mut ()));
+            let asked = self.git().statuses;
+            assert!(asked > read, "the repository was not asked to be read again after {command:?}");
+            while self.git().read_serial < asked {
+                told.extend(self.woken_frame(Instant::now(), &mut ()));
             }
         }
+        self.unclaimed = 0;
         (outcome, told)
     }
 
@@ -569,8 +577,7 @@ fn the_agent_fetches_pulls_and_pushes_when_allowed() {
     assert_eq!(app.run(Command::GitPush), [""; 0]);
     let mut told = vec![];
     while app.core.git_doing().is_some() {
-        app.woken();
-        told.extend(app.core.tick(Instant::now(), &mut ()));
+        told.extend(app.woken_frame(Instant::now(), &mut ()));
     }
     assert!(matches!(problems(&told)[..], [Effect::GitProblem { title, detail }] if title == "Nothing was pushed." && detail.contains("Pull them first")), "{told:?}");
     assert!(app.core.git_problem().is_some_and(|(title, detail)| title == "Nothing was pushed." && detail.contains("Pull them first")));
@@ -625,8 +632,11 @@ fn a_problem_of_git_is_asked_of_the_agent_in_a_new_session() {
     // a commit that git cannot make: a problem, in a dialog's words
     std::fs::write(dir.join(".git/index.lock"), "").unwrap();
     assert_eq!(app.commit("Kept"), [""; 0]);
-    app.woken();
-    let told = app.core.tick(Instant::now(), &mut ());
+    // (the agent's session may wake the app as well)
+    let mut told = vec![];
+    while app.core.git_doing().is_some() {
+        told.extend(app.woken_frame(Instant::now(), &mut ()));
+    }
     let Some(Effect::GitProblem { title, detail }) = told.iter().find(|effect| matches!(effect, Effect::GitProblem { .. })) else { panic!("{told:?}") };
     assert!(title == "The commit was not made." && detail.contains("index is locked") && !told.iter().any(|effect| matches!(effect, Effect::Error { .. })), "{told:?}");
     assert_eq!(app.core.git_problem(), Some((title.clone(), detail.clone())));
@@ -748,8 +758,7 @@ fn a_lost_worker_ends_what_a_tool_asked_and_nothing_else() {
     assert_eq!(app.commit("The user's"), [""; 0]);
     let mut told = vec![];
     while app.core.git_doing().is_some() {
-        app.woken();
-        told.extend(app.core.tick(Instant::now(), &mut ()));
+        told.extend(app.woken_frame(Instant::now(), &mut ()));
     }
     assert!(matches!(problems(&told)[..], [Effect::GitProblem { detail, .. }] if detail.contains("index is locked")), "{told:?}");
     assert!(app.core.git.as_ref().unwrap().op() > op && app.gave(begun).len() == 1);
@@ -838,8 +847,7 @@ fn what_a_remote_says_is_told_without_a_token_in_an_address() {
     app.sign_in("ann", "s3ntinel-t0ken");
     let mut told = vec![];
     while !(app.core.git_doing().is_none() && matches!(app.core.git_outcome(), Some((_, Outcome::Failed(Doing::Push, Problem::Other(_)))))) {
-        app.woken();
-        told.extend(app.core.tick(Instant::now(), &mut ()));
+        told.extend(app.woken_frame(Instant::now(), &mut ()));
     }
     let Some((_, Outcome::Failed(_, Problem::Other(why)))) = app.core.git_outcome().cloned() else { panic!() };
     assert!(why.contains("pre-receive hook declined: see https://ci.example.invalid/builds/7, or 'https://ci.example.invalid/help'; <https://a.example.invalid/repo>,<HTTPS://b.example.invalid/r>; redirect //mirror.invalid/r or //mirror.invalid/q or mirror.invalid:r.git (signed as …, own …)"), "{why}");
@@ -920,10 +928,10 @@ impl App {
                     let Some(answer) = answers.next() else { break };
                     asked.push(asking.kinds);
                     self.core.run(Command::AgentDecide(*answer), &mut ());
+                    self.frame_at(Instant::now());
                 }
-                None => self.woken(),
+                None => drop(self.woken_frame(Instant::now(), &mut ())),
             }
-            self.core.tick(Instant::now(), &mut ());
         }
         asked
     }
@@ -1274,8 +1282,7 @@ fn a_sign_in_keeps_a_pull_the_agents() {
     // signed in: pulled again, by the app — and what comes of it is told as the tool's
     let mut told = app.core.run(Command::GitSignIn { host: None, user: "ann".into(), secret: notes_core::secrets::Secret::new("s3cret-t0ken") }, &mut ());
     while !(app.core.git_doing().is_none() && matches!(app.core.git_outcome(), Some((_, Outcome::Conflicts { .. } | Outcome::Failed(Doing::Pull, Problem::Other(_)))))) {
-        app.woken();
-        told.extend(app.core.tick(Instant::now(), &mut ()));
+        told.extend(app.woken_frame(Instant::now(), &mut ()));
     }
     assert!(matches!(app.core.git_outcome(), Some((_, Outcome::Conflicts { files: 1 }))), "{:?}", app.core.git_outcome());
     assert!(!told.contains(&Effect::GitConflicts) && problems(&told).is_empty(), "{told:?}");
@@ -1361,8 +1368,7 @@ fn a_reading_that_fails_in_passing_keeps_what_was_known() {
         crate::repo::PASSING.lock().unwrap().push(notes_core::vaults::real(&dir).unwrap());
         go.send(()).unwrap();
         while app.git().readings <= read {
-            app.woken();
-            app.frame_at(start);
+            app.woken_frame(start, &mut ());
         }
         readable(0o644);
     };
@@ -1378,8 +1384,7 @@ fn a_reading_that_fails_in_passing_keeps_what_was_known() {
     let read = app.git().readings;
     app.frame_at(now + SETTLE);
     while app.git().readings <= read {
-        app.woken();
-        app.frame_at(start);
+        app.woken_frame(start, &mut ());
     }
     assert!(app.state().repo().is_some_and(|repo| !repo.stale && repo.merging), "{:?}", app.state());
     write(&dir, "Note.md", "# Note\n\nsettled\n");

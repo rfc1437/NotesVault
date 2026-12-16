@@ -74,6 +74,8 @@ pub fn install_url_handler() {
 #[cfg(not(target_os = "macos"))]
 pub fn install_url_handler() {}
 
+// (for the tests, which write `notesvault://` links with it)
+#[cfg(test)]
 pub use notes_core::paths::pct_encode;
 // (the tests that use it are Unix ones)
 #[cfg(all(test, unix))]

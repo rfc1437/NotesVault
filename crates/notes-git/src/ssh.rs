@@ -222,14 +222,21 @@ impl SmartSubtransport for Ssh {
 }
 
 /// SSH addresses are spoken to by `Ssh` from now on, for the whole program. Err: what
-/// libgit2 said to that.
+/// libgit2 said to that. Registered once for the whole program, whoever asks first
+/// (`crate::init`, or the settings of a test): asked again, it tells how that went (libgit2
+/// would refuse a second transport for `ssh`).
 ///
 /// # Safety
 ///
 /// No other thread uses libgit2 while this runs (`crate::init`).
 pub(crate) unsafe fn register() -> Result<(), String> {
-    // SAFETY: the caller's.
-    unsafe { git2::transport::register("ssh", |remote| Transport::smart(remote, false, Ssh)) }.map_err(|e| e.message().to_string())
+    static REGISTERED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    REGISTERED
+        .get_or_init(|| {
+            // SAFETY: the caller's.
+            unsafe { git2::transport::register("ssh", |remote| Transport::smart(remote, false, Ssh)) }.map_err(|e| e.message().to_string())
+        })
+        .clone()
 }
 
 #[cfg(test)]

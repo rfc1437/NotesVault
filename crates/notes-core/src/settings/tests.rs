@@ -68,6 +68,25 @@ fn round_trip() {
     assert_eq!(Store::at(&d.0).load().0, odd);
 }
 
+/// The web of the agent and the search engines are kept as they are set, and a file that
+/// names none of them has the web off and the engines the app knows.
+#[test]
+fn the_web_settings_are_kept() {
+    let d = Dir::new("web");
+    let mut s = sample();
+    assert!(!s.agent_web && s.web_engine.is_empty() && s.web_engines.is_empty());
+    assert_eq!(s.engine().name, "DuckDuckGo");
+    s.agent_web = true;
+    s.web_engine = "Mine".into();
+    s.web_engines = vec![crate::web::Engine { name: "Mine".into(), url: "https://searx.example/search?q={}".into() }, crate::web::Engine { name: "Bing".into(), url: "https://www.bing.com/search?q={}".into() }];
+    assert!(Store::at(&d.0).save(&s).unwrap());
+    let m = object(&fs::read(d.0.join(FILE)).unwrap()).unwrap();
+    assert_eq!((&m["agent_web"], &m["web_engine"], &m["web_engines"][0]["url"]), (&Value::Bool(true), &Value::from("Mine"), &Value::from("https://searx.example/search?q={}")));
+    let (back, origin) = Store::at(&d.0).load();
+    assert_eq!((origin, &back), (Origin::File, &s));
+    assert_eq!((back.engine().name.as_str(), back.engines().len()), ("Mine", 2));
+}
+
 #[test]
 fn the_same_settings_are_not_written_again() {
     let d = Dir::new("same");
@@ -868,8 +887,11 @@ fn without_a_base_the_file_is_what_it_was() {
     let s = sample_with_paths(Path::new("/home/me"), Path::new("/srv"));
     // (a checkout may have given the lines of the file other ends: the settings write `\n`)
     let was = WITHOUT_BASE.replace("\r\n", "\n");
-    // (but for what was added to the settings since: the scroll speed of a trackpad)
+    // (but for what was added to the settings since: the scroll speed of a trackpad, and
+    // the web of the agent with its search engines)
     let now = was.replace("  \"sessions\"", "  \"scroll_speed\": 1.5,\n  \"sessions\"");
+    let now = now.replace("  \"attachment_folder\"", "  \"agent_web\": false,\n  \"attachment_folder\"");
+    let now = now.replace("  \"web_links\"", "  \"web_engine\": \"\",\n  \"web_engines\": [],\n  \"web_links\"");
     assert_ne!(now, was);
     assert_eq!(s.to_json(), now);
     assert!(Store::at(&d.0).save(&s).unwrap());

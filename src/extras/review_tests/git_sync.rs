@@ -48,8 +48,7 @@ fn read(dir: &Path) -> (App, notes_git::test_hooks::Woken) {
     app.open_vault(dir.to_path_buf());
     DENY_WATCH.set(false);
     frame(&mut app);
-    woken.wait();
-    frame(&mut app);
+    settle(&mut app, &woken);
     (app, woken)
 }
 
@@ -58,12 +57,27 @@ fn frame(app: &mut App) {
     app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
 }
 
+/// A frame, and one each time the worker woke the app after that, until nothing git asked
+/// for is on its way (`notes_git::test_hooks::settled`): all of it is taken in, whichever
+/// frame took what in (one can take in more than it was woken for).
+fn settle(app: &mut App, woken: &notes_git::test_hooks::Woken) {
+    frame(app);
+    while !notes_git::test_hooks::settled(&app.core) {
+        woken.wait();
+        frame(app);
+    }
+}
+
 /// The repository is read again, and frames are made until `there`.
 fn reread(app: &mut App, woken: &notes_git::test_hooks::Woken, there: impl Fn(&App) -> bool) {
+    let before = notes_git::test_hooks::readings(&app.core).0;
     let mut git = app.core.git.take().unwrap();
     git.refresh(&app.core);
     app.core.git = Some(git);
-    while !there(app) {
+    // (that very reading first: what was known before may be `there` already)
+    let asked = notes_git::test_hooks::readings(&app.core).0;
+    assert!(asked > before, "the repository was not asked to be read again");
+    while notes_git::test_hooks::readings(&app.core).1 < asked || !there(app) {
         woken.wait();
         frame(app);
     }
@@ -144,6 +158,10 @@ fn what_a_pull_would_bring_to_a_file_is_shown_in_a_diff_tab() {
         // (asked in each of the two frames `painted` makes)
         assert!(!acts.is_empty() && acts.iter().all(|act| matches!(act, Act::Cmd(Command::GitDiff { .. }))), "{}", acts.len());
         app.apply(acts.remove(0), &ctx);
+        // (a frame first: the tab may ask for what it shows only with one)
+        if app.core.git_diff(Path::new(rel), Some(&rev)).is_none_or(|held| held.reading) {
+            frame(app);
+        }
         while app.core.git_diff(Path::new(rel), Some(&rev)).is_none_or(|held| held.reading) {
             woken.wait();
             frame(app);

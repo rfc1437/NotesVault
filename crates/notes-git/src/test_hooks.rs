@@ -195,6 +195,20 @@ pub fn remote_at(dir: &Path, at: &Path) {
     Repository::open(dir).unwrap().remote("origin", &local_address(at)).unwrap();
 }
 
+/// The readings of the repository the git of `core` asked for, and which of them was taken
+/// in last, by their numbers (`Git::statuses`, `Git::read_serial`): all that were asked for
+/// are in where the two are the same. (0, 0) where `core` has no git of this crate.
+pub fn readings(core: &notes_core::app::Core) -> (u64, u64) {
+    core.git.as_deref().and_then(|host| (host as &dyn std::any::Any).downcast_ref::<crate::Git>()).map_or((0, 0), |git| (git.statuses, git.read_serial))
+}
+
+/// Whether nothing the git of `core` asked for is on its way (`Git::settled`): a test that
+/// takes frames, each when the app was woken, until this is so has all of it taken in —
+/// whichever frame took what in. True where `core` has no git of this crate.
+pub fn settled(core: &notes_core::app::Core) -> bool {
+    core.git.as_deref().and_then(|host| (host as &dyn std::any::Any).downcast_ref::<crate::Git>()).is_none_or(crate::Git::settled)
+}
+
 /// From now on, for the whole run, a program of the test's stands in the place of `ssh`:
 /// never the real one, which would read the keys of whoever runs the tests. The host
 /// `denied.invalid` takes no key and `unknown.invalid` has a key nobody knows, each in the
@@ -250,7 +264,7 @@ pub fn pushed_by_another(at: &Path, rel: &str, text: &str) {
 /// (`crate::repo::between`: `fetch` and `push` are the steps before a remote is spoken to,
 /// `status` is the reading of the repository, `describe` the changes said for a suggestion):
 /// (the step is reached, the test lets it go on).
-pub fn held_at(folder: &Path, step: &'static str) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+pub fn held_at(folder: &Path, step: &'static str) -> (Reached, std::sync::mpsc::Sender<()>) {
     let (reached, at) = std::sync::mpsc::channel();
     let (go, on) = std::sync::mpsc::channel::<()>();
     let mut waits = true;
@@ -260,12 +274,30 @@ pub fn held_at(folder: &Path, step: &'static str) -> (std::sync::mpsc::Receiver<
         notes_core::vaults::real(folder).unwrap(),
         Box::new(move |at| {
             if at == step && std::mem::take(&mut waits) {
-                reached.send(()).unwrap();
-                let _ = on.recv();
+                // (a test that is over waits for nothing: the step goes on)
+                if reached.send(()).is_ok() {
+                    let _ = on.recv();
+                }
             }
         }),
     );
-    (at, go)
+    (Reached(at), go)
+}
+
+/// That a step held for a test (`held_at`) is reached.
+pub struct Reached(std::sync::mpsc::Receiver<()>);
+
+impl Reached {
+    /// Waits until the step is reached; Err where it is not, as long as a test waits for
+    /// a wake (`PATIENCE`): no test hangs on a step that never comes.
+    pub fn recv(&self) -> Result<(), String> {
+        self.0.recv_timeout(PATIENCE).map_err(|e| format!("the step held for the test was not reached: {e}"))
+    }
+
+    /// Whether the step was reached by now, without waiting.
+    pub fn try_recv(&self) -> Result<(), std::sync::mpsc::TryRecvError> {
+        self.0.try_recv()
+    }
 }
 
 /// The remote `origin` of the repository in `dir` is at `url` from now on, whatever that is.

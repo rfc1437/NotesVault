@@ -238,6 +238,9 @@ impl Worker {
         let (over, ended) = std::sync::mpsc::channel::<()>();
         std::thread::Builder::new().name("notes-git-remote".into()).spawn(move || {
             let _over = over;
+            // (let go of before `over`, as all else the thread holds: whoever sees it over
+            // sees nothing of it held any more — the closure's own would be let go after)
+            let cancel = cancel;
             let mut end = End { tx: tx.clone(), wake, visit, doing: Doing::Clone, told: false };
             let mut report = |progress| {
                 if tx.send(Done::Progress { visit, progress }).is_ok() {

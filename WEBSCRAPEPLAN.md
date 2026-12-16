@@ -106,8 +106,9 @@ pub trait Host: std::any::Any {
   Google `https://www.google.com/search?q={}`, Wikipedia
   `https://en.wikipedia.org/w/index.php?search={}`. `fn search_url(engine, query)`.
 - **Settings** (`settings.rs`, `Stored`): `agent_web: bool` (default **false**),
-  `web_engines: Vec<Engine>` (default: the list above; the user can add, e.g. a SearXNG),
-  `web_engine: String` (the default one, by name). `panes::web_address` uses the default
+  `web_engines: Vec<Engine>` (the user's own, e.g. a SearXNG; **empty: the list above**,
+  so that the list of the app can change with a later version for everyone who made none),
+  `web_engine: String` (the default one, by name; empty or unknown: the first). `panes::web_address` uses the default
   engine too instead of its hard-coded DuckDuckGo (one list for the user and the agent).
 - **`fn allowed_url(&str) -> Result<String, String>`**: `http`/`https` only; at most 2000
   characters; no user:password; refuses `localhost`, `*.localhost`, `*.local`, literal
@@ -308,3 +309,10 @@ macOS; step 4 is not needed for either.
 ## 9. Left open
 
 (Filled in by the steps: what the spike decided, and macOS screenshots if no Mac was at hand.)
+
+- **Step 1 is done** (`crates/notes-core/src/web.rs`). The web viewer searches with the
+  default engine now, which for DuckDuckGo is its page without scripts, plainer than the
+  one it showed before.
+- An engine of the user's own on this machine or its network (a SearXNG at
+  `http://192.168.…`) is refused by `allowed_url` like any such address. To decide in step
+  2: whether the address of an engine the user set up is let through for its searches.

@@ -84,9 +84,22 @@ fn the_changes_follow_a_save_without_anything_poking() {
 
     run.open("Sub/Beta.md");
     run.set_text("Sub/Beta.md", "beta, changed\n");
-    let heard = run.gather("the repository read again", |all| all.contains(&Effect::GitChanged));
-    assert!(heard.contains(&Effect::NoteSaved { rel: "Sub/Beta.md".into() }), "{heard:?}");
-    assert_eq!(run.changes(), [("Changes".to_string(), "Sub/Beta.md".to_string(), GitKind::Modified)]);
+    // the listener is told the repository was read again after the save: nothing else asks
+    // the core for that. (A reading asked for before the save can be told after it: the
+    // one waited for is the one that has the change, told as every other.)
+    let saved = Effect::NoteSaved { rel: "Sub/Beta.md".into() };
+    let heard = run.gather("the save", |all| all.contains(&saved));
+    let mut told = heard.iter().skip_while(|e| **e != saved).any(|e| *e == Effect::GitChanged);
+    let modified = [("Changes".to_string(), "Sub/Beta.md".to_string(), GitKind::Modified)];
+    loop {
+        if !told {
+            run.gather("the repository read again", |all| all.contains(&Effect::GitChanged));
+        }
+        if run.changes() == modified {
+            break;
+        }
+        told = false;
+    }
     assert_eq!(run.app.git().groups[0].changes[0].letter, "M");
     let tree = run.app.tree();
     let row = |rel: &str| tree.iter().find(|row| row.rel == rel).unwrap();

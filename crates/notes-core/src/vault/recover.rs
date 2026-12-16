@@ -296,12 +296,15 @@ impl Vault {
     }
 
     /// Every path of this vault that an earlier version wrote as `text` (see `legacy_name`):
-    /// the files that are there now, first, then what the text can be read as, each `/` as
+    /// the files that are there now, first (by their paths), then what the text can be read as, each `/` as
     /// the end of a folder's name or as a `\` inside a name.
     // ponytail: beyond four `/` only the reading as folders is offered besides the files that
     // exist; a deleted file with a `\` in a name that deep is restored from the clipboard
     pub fn legacy_readings(&self, text: &str) -> Vec<PathBuf> {
         let mut dests: Vec<PathBuf> = self.notes.iter().map(|n| &n.rel).chain(&self.files).filter(|p| rel_str(p) == text).cloned().collect();
+        // (by their paths, not in the order the vault lists them, which a save changes: the
+        // line is the same line from one listing to the next)
+        dests.sort();
         let parts: Vec<&str> = text.split('/').collect();
         let readings = if cfg!(unix) && parts.len() <= 5 { 1u32 << (parts.len() - 1) } else { 1 };
         for reading in 0..readings {

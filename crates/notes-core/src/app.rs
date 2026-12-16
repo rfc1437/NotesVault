@@ -57,6 +57,9 @@ pub struct Core {
     /// what does git for the vault (`crate::git::Host`), installed by the frontend; none:
     /// there is no git
     pub git: Option<Box<dyn crate::git::Host>>,
+    /// what loads web pages for the agent (`crate::web::Host`), installed by a frontend
+    /// that has a browser for it; none: the agent has no web tools
+    pub web: Option<Box<dyn crate::web::Host>>,
     /// what the start made of the settings by itself (`restore_into`), which is no change
     /// to save while nothing else is changed (`keep`); none once something was
     shown: Option<Shown>,
@@ -122,7 +125,7 @@ pub struct Ended {
 
 impl Default for Core {
     fn default() -> Self {
-        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, watch: true, fresh: false, settings_error: None, scripts: None, agent: None, git: None, shown: None }
+        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, watch: true, fresh: false, settings_error: None, scripts: None, agent: None, git: None, web: None, shown: None }
     }
 }
 

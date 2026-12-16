@@ -674,6 +674,7 @@ impl App {
     /// tabs around it close, when it is moved along the strip or into a window of its own.
     fn web_view(&mut self, ui: &mut egui::Ui, url: &str, p: &Pal) {
         let Some(key) = self.core.ws.tabs.get(self.core.ws.active).map(|t| t.id) else { return };
+        let engine = self.core.stored.engine();
         let buf = self.web_buf(key, url);
         let mut go = None;
         ui.horizontal(|ui| {
@@ -686,7 +687,7 @@ impl App {
                 go = Some(buf.clone());
             }
             if ui.button(crate::i18n::tr("Open in browser")).clicked() {
-                let u = browser_address(buf, url);
+                let u = browser_address(buf, url, &engine);
                 if !u.is_empty() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(u));
                 }
@@ -787,9 +788,15 @@ impl App {
         &mut b.1
     }
 
+    /// What typed text is as an address: an address, or a search with the engine of the
+    /// settings (`notes_core::web::address`).
+    pub(crate) fn web_address(&self, typed: &str) -> String {
+        notes_core::web::address(typed, &self.core.stored.engine())
+    }
+
     /// Enter in the address field of the tab at `i`: that tab goes to what was typed.
     fn web_go(&mut self, i: usize, typed: &str) {
-        let u = web_address(typed);
+        let u = self.web_address(typed);
         if let Some(t) = self.core.ws.tabs.get_mut(i) {
             self.web_bufs.insert(t.id, (u.clone(), u.clone()));
             t.tab = Tab::Web(u);
@@ -961,23 +968,11 @@ fn page_response(vault: &Path, path: &str) -> wry::http::Response<std::borrow::C
     .unwrap_or_default()
 }
 
-/// What "Open in browser" opens: the address in the field as Enter would take it, or the
-/// page of the tab when the field is empty.
-fn browser_address(typed: &str, url: &str) -> String {
-    let t = web_address(typed);
+/// What "Open in browser" opens: the address in the field as Enter would take it (a search
+/// with `engine` where it is no address), or the page of the tab when the field is empty.
+fn browser_address(typed: &str, url: &str, engine: &notes_core::web::Engine) -> String {
+    let t = notes_core::web::address(typed, engine);
     if t.is_empty() { url.to_string() } else { t }
-}
-
-/// "example.org" -> "https://example.org"; other text becomes a web search.
-pub fn web_address(s: &str) -> String {
-    let s = s.trim();
-    if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("file://") || s.is_empty() {
-        s.to_string()
-    } else if s.contains('.') && !s.contains(' ') {
-        format!("https://{s}")
-    } else {
-        format!("https://duckduckgo.com/?q={}", sys::pct_encode(s))
-    }
 }
 
 #[cfg(test)]
@@ -1069,8 +1064,11 @@ mod tests {
         app.close_tab(usize::MAX);
         assert_eq!((app.panes.len(), app.focus), (1, 0));
         assert_eq!(app.tab(), Tab::Note(PathBuf::from("a.md")));
-        assert_eq!(web_address("example.org"), "https://example.org");
-        assert!(web_address("rust egui").starts_with("https://duckduckgo.com/?q=rust"));
+        assert_eq!(app.web_address("example.org"), "https://example.org");
+        assert_eq!(app.web_address("rust egui"), "https://html.duckduckgo.com/html/?q=rust%20egui");
+        // (the engine of the settings is the one searched with)
+        app.core.stored.web_engine = "Wikipedia".into();
+        assert_eq!(app.web_address("rust egui"), "https://en.wikipedia.org/w/index.php?search=rust%20egui");
     }
 
     #[test]
@@ -1664,8 +1662,9 @@ mod tests {
             assert_eq!((want.len(), want[0].0, want[0].1.as_str()), (1, right, "https://example.org"));
             assert_eq!(app.web_tabs().1, HashSet::from([right]));
         }
-        assert_eq!(browser_address("  ", "https://example.org"), "https://example.org");
-        assert_eq!(browser_address("rust egui", "https://example.org"), web_address("rust egui"));
+        let engine = app.core.stored.engine();
+        assert_eq!(browser_address("  ", "https://example.org", &engine), "https://example.org");
+        assert_eq!(browser_address("rust egui", "https://example.org", &engine), app.web_address("rust egui"));
         let _ = fs::remove_dir_all(dir);
     }
 }

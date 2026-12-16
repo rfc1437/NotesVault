@@ -301,6 +301,12 @@ pub struct Settings {
     pub smart_dashes: bool,
     pub text_replace: bool,
     pub web_links: bool,
+    /// the search engine searched with where none is named, by its name
+    /// (`Settings::engine`); empty or unknown: the first of the list
+    pub web_engine: String,
+    /// the search engines of the user's own; empty: the ones the app knows
+    /// (`crate::web::ENGINES`, `Settings::engines`)
+    pub web_engines: Vec<crate::web::Engine>,
     pub doc_backlinks: bool,
     /// an entry of `i18n::LANGUAGES`
     pub language: usize,
@@ -313,6 +319,9 @@ pub struct Settings {
     /// Secret Service): everywhere else it is empty, and the key is in that store
     #[serde(with = "kept")]
     pub agent_key: crate::secrets::Secret,
+    /// the agent may search the web and open web pages (`crate::web`), where the frontend
+    /// has a browser for it; off until the user switches it on
+    pub agent_web: bool,
     /// the git remotes there is a sign-in kept for, by their hosts (with the port, where
     /// their address names one), each with whether the remote refused it when it was last
     /// offered. Never what signs in: that is the password store's, which cannot be asked
@@ -364,11 +373,14 @@ impl Default for Settings {
             smart_dashes: false,
             text_replace: false,
             web_links: false,
+            web_engine: String::new(),
+            web_engines: vec![],
             doc_backlinks: false,
             language: 0,
             hotkeys: String::new(),
             agent: Value::Null,
             agent_key: Default::default(),
+            agent_web: false,
             git_signins: BTreeMap::new(),
             git_secrets: BTreeMap::new(),
             vault_prefs: BTreeMap::new(),

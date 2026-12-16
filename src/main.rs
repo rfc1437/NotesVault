@@ -1386,7 +1386,7 @@ impl App {
             }
             Act::PopOut => self.pop_out(),
             Act::ToggleStacked => self.stacked = !self.stacked,
-            Act::OpenWeb(u) => self.command(Command::Show { tab: Tab::Web(panes::web_address(&u)), new_tab: true }, ctx),
+            Act::OpenWeb(u) => self.command(Command::Show { tab: Tab::Web(self.web_address(&u)), new_tab: true }, ctx),
             Act::Recovery => {
                 self.settings = true;
                 self.settings_page = 6;

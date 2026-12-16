@@ -101,6 +101,14 @@ pub struct Git {
     keeping_elsewhere: bool,
     /// how often the repository was read
     readings: u64,
+    /// how many of the things the worker told, each with a wake of the app, were taken in
+    /// (`Done::Went` comes without one): a test counts the wakes of those it has
+    #[cfg(test)]
+    told: u64,
+    /// which reading of it was taken in last (`Job::Status::serial`, of this visit): all
+    /// that were asked for are in where it is `statuses` (for a test: `test_hooks::readings`)
+    #[cfg(any(test, feature = "test-hooks"))]
+    read_serial: u64,
     /// how many readings of it were asked for (`Job::Status::serial`)
     statuses: u64,
     /// what the tools of the agent asked to be read (`Host::read`): the tickets that are
@@ -262,7 +270,8 @@ struct Checks {
     fetched: bool,
     /// how many checks in a row failed: the wait doubles with each
     failures: u32,
-    /// the remote is checked by itself (`Settings::git_auto_fetch`), as of the last frame
+    /// the remote is checked by itself (`Settings::git_auto_fetch`), as of this frame (kept
+    /// from one visit to the next: `Git::turn_to`)
     auto: bool,
 }
 
@@ -390,7 +399,9 @@ impl Git {
         self.visit += 1;
         // (a visit has checks of its own: the startup check, and its announcement, come
         // again — also to a vault that was open before)
-        self.checks = Checks { fresh: true, ..Checks::default() };
+        // (whether the remote is checked by itself is the settings', not the visit's: a
+        // first reading taken in with the frame that turned to the vault wants the check)
+        self.checks = Checks { fresh: true, auto: self.checks.auto, ..Checks::default() };
         if std::mem::take(&mut self.sync) != notes_core::git::Sync::default() {
             self.rev += 1;
         }
@@ -476,6 +487,10 @@ impl Git {
             // (not what was read for a vault that was left meanwhile)
             Done::Status { visit, serial, read: repo::Read { state, watch: dirs, head, passing } } if visit == self.visit => {
                 self.readings += 1;
+                #[cfg(any(test, feature = "test-hooks"))]
+                {
+                    self.read_serial = self.read_serial.max(serial);
+                }
                 // The repository is there, and reading it failed in passing (a file was
                 // being written while it was read): what is known of it stays known —
                 // marked as what it was a moment ago — and it is read once more. Not for
@@ -1104,6 +1119,8 @@ impl Host for Git {
     fn pump(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let folder = core.vault.folder().map(Path::to_path_buf);
         self.unwatched = !core.watch;
+        // (before anything is taken in: a reading the worker told already wants the check)
+        self.checks.auto = core.stored.git_auto_fetch && checks_made();
         let stirred = std::mem::replace(&mut self.stirred, core.vault.stirred()) != core.vault.stirred();
         let stirred = self.stirred_outside() || stirred;
         if folder != self.folder {
@@ -1127,7 +1144,13 @@ impl Host for Git {
         }
         while let Some(worker) = &self.worker {
             match worker.next() {
-                Ok(Some(done)) => self.take(done, core.wake),
+                Ok(Some(done)) => {
+                    #[cfg(test)]
+                    if !matches!(done, Done::Went { .. }) {
+                        self.told += 1;
+                    }
+                    self.take(done, core.wake);
+                }
                 Ok(None) => break,
                 // (the next job starts another)
                 Err(work::Gone) => {
@@ -1343,7 +1366,6 @@ impl Host for Git {
         // What was asked for while a check ran, once its thread has reported; then the
         // checks that are due.
         self.undefer(core, docs, out);
-        self.checks.auto = core.stored.git_auto_fetch && checks_made();
         self.schedule(core, now, out);
         // (what came of something that changed the repository is told with the frame that takes it in)
         out.append(&mut self.change.tell);
@@ -1727,6 +1749,31 @@ pub unsafe fn init() -> Result<(), String> {
         // SAFETY: the caller's (see above).
         let ssh = unsafe { ssh::register() };
         limits.and(ssh)
+    }
+}
+
+impl Git {
+    /// Nothing that was asked of the worker, or of a thread of a remote, is on its way: no
+    /// change of the repository, no reading of it, of a history, a comparison, the changes
+    /// for a suggestion or what a tool of the agent asked; no check of the remote (for a
+    /// test: `test_hooks::settled`). What is due at a time of its own (`due`) is not counted:
+    /// nothing wakes the app for it.
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn settled(&self) -> bool {
+        let change = &self.change;
+        change.doing.is_none()
+            && !change.resume
+            && change.pulled.is_none()
+            && change.again.is_none()
+            && change.opens.is_none()
+            && change.deferred.is_none()
+            && self.read_serial >= self.statuses
+            && !self.log.as_ref().is_some_and(|log| log.reading)
+            && !self.diffs.iter().any(|held| held.of.reading)
+            && self.checks.running.is_none()
+            && !self.sync.checking
+            && !self.suggest.describing
+            && self.reads.is_empty()
     }
 }
 

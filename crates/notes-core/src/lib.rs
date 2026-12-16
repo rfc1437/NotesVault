@@ -36,4 +36,5 @@ pub mod test_hooks;
 pub mod vault;
 pub mod vaults;
 pub mod watch;
+pub mod web;
 pub mod workspace;

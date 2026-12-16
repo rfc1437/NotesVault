@@ -19,6 +19,18 @@ struct App {
     root: PathBuf,
     core: Core,
     woken: Woken,
+    /// The wakes, counted against what the worker told (`Git::told`): every thing it tells
+    /// comes with a wake, and a frame takes in all it told by then — more than the one
+    /// thing it was woken for, where the worker was quick (also what the frame asked for
+    /// itself). How many wakes are on their way, or there, for what a frame took in
+    /// without having been woken for it: let pass by `woken`.
+    owed: u64,
+    /// how many things frames took in without having been woken for them, which nobody
+    /// waited for yet: `woken` waits for none, while there are (`settle` takes the next
+    /// thing the worker tells, also one a frame took in before)
+    unclaimed: u64,
+    /// `woken` took a wake for what is not taken in yet: the next frame takes it in
+    prepaid: bool,
 }
 
 impl App {
@@ -34,7 +46,7 @@ impl App {
         let woken;
         (core.wake, woken) = waker();
         install(&mut core);
-        App { root, core, woken }
+        App { root, core, woken, owed: 0, unclaimed: 0, prepaid: false }
     }
 
     /// A vault in the folder `rel` of the test's own, with one note.
@@ -71,7 +83,39 @@ impl App {
 
     /// One frame at `now`: what it asks of the frontend.
     fn frame_at(&mut self, now: Instant) -> Vec<Effect> {
-        self.core.tick(now, &mut ())
+        self.frame_with(now, &mut ())
+    }
+
+    /// One frame at `now` with `docs`: what it asks of the frontend. What it takes in of
+    /// what the worker told is counted (`owed`, `unclaimed`).
+    fn frame_with(&mut self, now: Instant, docs: &mut dyn notes_core::vault::Docs) -> Vec<Effect> {
+        let before = self.taken();
+        let fx = self.core.tick(now, docs);
+        let mut taken = self.taken().saturating_sub(before);
+        // (the one it was woken for; none was: what is not the worker's woke the app — the
+        // agent, say)
+        if std::mem::take(&mut self.prepaid) && taken > 0 {
+            taken -= 1;
+        }
+        self.owed += taken;
+        self.unclaimed += taken;
+        fx
+    }
+
+    /// The worker wakes the app, which takes a frame for it, as one of the frames a test
+    /// takes until something is so (`until`): what that asks of the frontend. All the
+    /// frame took in is what the test waited for (the condition looks at it): nothing of
+    /// it is left for the next `settle`.
+    fn woken_frame(&mut self, now: Instant, docs: &mut dyn notes_core::vault::Docs) -> Vec<Effect> {
+        self.woken();
+        let fx = self.frame_with(now, docs);
+        self.unclaimed = 0;
+        fx
+    }
+
+    /// How many things the worker told have been taken in (`Git::told`).
+    fn taken(&self) -> u64 {
+        self.core.git.as_deref().and_then(|host| (host as &dyn std::any::Any).downcast_ref::<Git>()).map_or(0, |git| git.told)
     }
 
     /// The worker wakes the app, which takes one frame for it: what is known then. A job
@@ -82,9 +126,22 @@ impl App {
         self.state().clone()
     }
 
-    /// The worker wakes the app: it told the end of a job, which no frame has taken in yet.
-    fn woken(&self) {
-        self.woken.wait();
+    /// The worker wakes the app: it told the end of a job, which no frame has taken in yet
+    /// — or a frame took it in already, unwoken, and nobody waited for it yet (`unclaimed`).
+    /// The wakes for what frames took in already are let pass (`owed`).
+    fn woken(&mut self) {
+        if self.unclaimed > 0 {
+            self.unclaimed -= 1;
+            return;
+        }
+        loop {
+            self.woken.wait();
+            if self.owed == 0 {
+                self.prepaid = true;
+                return;
+            }
+            self.owed -= 1;
+        }
     }
 
     /// The vault in `dir` is opened, and its folder looked at.
@@ -92,10 +149,11 @@ impl App {
         self.open(dir);
         assert_eq!(*self.state(), State::Unknown, "nothing of the last vault is told");
         self.frame();
-        let read = self.settle();
         // (a repository with folders outside the vault's is read once more, when the
-        // watch on those is in place)
-        if self.git().outside.is_empty() { read } else { self.settle() }
+        // watch on those is in place: asked for with the frame that takes the first in)
+        self.until(|app| *app.state() != State::Unknown);
+        self.read_in();
+        self.state().clone()
     }
 
     /// The history of the file at `rel` is asked for.
@@ -125,7 +183,8 @@ impl App {
     fn history(&mut self, rel: &str) -> Vec<String> {
         self.follow(rel);
         assert!(self.log().reading && self.log().rel == Path::new(rel));
-        self.settle();
+        // (the app can be woken for something else first: a reading of the repository)
+        self.until(|app| !app.log().reading);
         assert!(!self.log().reading && self.log().problem.is_none(), "{:?}", self.log());
         self.told().into_iter().map(str::to_string).collect()
     }
@@ -146,7 +205,7 @@ impl App {
     fn diff(&mut self, rel: &str, rev: Option<&str>) -> notes_core::git::FileDiff {
         self.compare(rel, rev);
         assert!(self.held(rel, rev).reading);
-        self.settle();
+        self.until(|app| !app.held(rel, rev).reading);
         let held = self.held(rel, rev);
         assert!(!held.reading && !held.stale && held.problem.is_none(), "{held:?}");
         held.diff.clone().expect("what was read")
@@ -166,7 +225,7 @@ impl App {
     /// The worker wakes the app, which takes one frame for it: what that frame tells the user.
     fn said(&mut self) -> Vec<String> {
         self.woken();
-        let fx = self.core.tick(Instant::now(), &mut ());
+        let fx = self.frame_at(Instant::now());
         fx.into_iter()
             .filter_map(|e| match e {
                 notes_core::vault::Effect::Error { msg, .. } => Some(msg),
@@ -184,12 +243,13 @@ impl App {
 
     /// The commit is made and the repository read again: the commit's name.
     fn committed(&mut self, message: &str) -> String {
+        let before = self.git().statuses;
         assert_eq!(self.commit(message), [""; 0]);
         assert_eq!(self.core.git_doing(), Some(notes_core::git::Doing::Commit));
-        self.settle();
+        self.until(|app| app.core.git_doing().is_none());
         let notes_core::git::Outcome::Committed { id, short, note: None } = self.outcome() else { panic!("{:?}", self.outcome()) };
-        assert!(id.starts_with(&short) && self.core.git_doing().is_none());
-        self.settle();
+        assert!(id.starts_with(&short));
+        self.read_after(before);
         id
     }
 
@@ -737,13 +797,22 @@ fn the_repository_is_read_again_once_its_folder_is_watched() {
     let dir = app.vault("Work/Notes/V");
     let repo = app.init("Work");
     commit(&repo);
+    // (the first reading waits until the second has a hold of its own: the frame that takes
+    // the first in asks for the second, which waits for that frame to be over — the worker
+    // could be done with it before the frame is, which would take it in too)
+    let (first, go) = held_at(&dir, "status");
     app.open(&dir);
     app.frame();
+    first.recv().unwrap();
+    let (second, again) = held_at(&dir, "status");
+    go.send(()).unwrap();
     // the worker has read it, and no frame has taken that in: now the branch is another
     app.woken();
     repo.set_head("refs/heads/other").unwrap();
     app.frame();
     assert_eq!(app.state().repo().unwrap().branch.as_deref(), Some("trunk"), "as it was read");
+    second.recv().unwrap();
+    again.send(()).unwrap();
     assert_eq!(app.settle().repo().unwrap().branch.as_deref(), Some("other"));
 }
 
@@ -2183,8 +2252,7 @@ fn a_vault_folder_takes_the_place_of_a_file() {
     std::fs::write(&dir, "a file again\n").unwrap();
     assert_eq!(app.commit("no folder"), [""; 0]);
     if app.core.git_doing().is_some() {
-        app.settle();
-        let Outcome::Failed(Doing::Commit, problem) = app.outcome() else { panic!("{:?}", app.outcome()) };
+        let Outcome::Failed(Doing::Commit, problem) = app.ended() else { panic!("{:?}", app.outcome()) };
         assert!(problem.text().contains("no folder any more"), "{problem:?}");
     }
     assert_eq!(repo.head().unwrap().target().map(|tip| tip.to_string()), Some(id));
@@ -2238,13 +2306,13 @@ impl App {
     /// again where it was: what became of it.
     fn done(&mut self, command: notes_core::command::Command, doing: notes_core::git::Doing) -> notes_core::git::Outcome {
         use notes_core::git::Outcome;
+        let before = self.git().statuses;
         assert_eq!(self.run(command), [""; 0]);
         assert_eq!(self.core.git_doing(), Some(doing));
-        self.settle();
-        assert!(self.core.git_doing().is_none());
+        self.until(|app| app.core.git_doing().is_none());
         let outcome = self.outcome();
         if !matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. }) {
-            self.settle();
+            self.read_after(before);
         }
         outcome
     }
@@ -2462,9 +2530,7 @@ fn a_merge_that_conflicts_is_settled_and_concluded() {
 
     // concluded, with git's message for it
     assert_eq!(app.commit(""), [""; 0]);
-    app.settle();
-    let Outcome::Committed { id, note: None, .. } = app.outcome() else { panic!("{:?}", app.outcome()) };
-    app.settle();
+    let Outcome::Committed { id, note: None, .. } = app.ended() else { panic!("{:?}", app.outcome()) };
     let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap();
     assert_eq!(made.parent_ids().collect::<Vec<_>>(), [ours, their]);
     assert_eq!(made.message(), Ok("Merge remote-tracking branch 'origin/trunk'\n"));
@@ -3009,19 +3075,42 @@ fn pushed_by_another(bare: &Repository, files: &[(&str, Option<&str>)]) -> git2:
 
 impl App {
     /// Frames, each when the app was woken, until `there`.
+    ///
+    /// What the test changed since the last frame (a vault opened, a setting) may be asked
+    /// of the worker only by a frame, and nothing wakes the app for it: a frame is taken
+    /// first, unwoken, where `there` is not so yet.
     fn until(&mut self, there: impl Fn(&mut App) -> bool) {
-        while !there(self) {
-            self.woken();
+        if !there(self) {
             self.frame();
         }
+        while !there(self) {
+            self.woken_frame(Instant::now(), &mut ());
+        }
+        // (what the frames before took in is what the test waited for, too)
+        self.unclaimed = 0;
     }
 
     /// The repository is read again, and that reading taken in.
     fn reread(&mut self) -> State {
-        let before = self.git().readings;
+        let before = self.git().statuses;
         self.refresh();
-        self.until(|app| app.git().readings > before);
+        self.read_after(before);
         self.state().clone()
+    }
+
+    /// Every reading of the repository that was asked for is taken in: also one a frame
+    /// took in together with what it was asked after, and none that is asked later.
+    fn read_in(&mut self) {
+        let asked = self.git().statuses;
+        self.until(|app| app.git().read_serial >= asked);
+    }
+
+    /// The repository was asked to be read again since `before` readings were asked for
+    /// (`Git::statuses`), and that reading is taken in (`read_in`): a reading taken in
+    /// before does not stand for it.
+    fn read_after(&mut self, before: u64) {
+        assert!(self.git().statuses > before, "the repository was not asked to be read again");
+        self.read_in();
     }
 
     /// `command`, which asks something of the remote as `doing`, is done (however often
@@ -3036,13 +3125,15 @@ impl App {
     /// What is being done ends, and the repository is read again where that went well.
     fn ended(&mut self) -> notes_core::git::Outcome {
         use notes_core::git::Outcome;
-        let before = self.git().readings;
+        // (asked for once it is over: not yet)
+        assert!(self.core.git_doing().is_some(), "something is being done");
+        let before = self.git().statuses;
         self.until(|app| app.core.git_doing().is_none());
         assert!(self.core.git_progress().is_none());
         let outcome = self.outcome();
         // (a sign-in that is kept or forgotten changes nothing of the repository: not read)
         if !matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. } | Outcome::SignedIn { .. } | Outcome::SignedOut { .. }) {
-            self.until(|app| app.git().readings > before);
+            self.read_after(before);
         }
         outcome
     }
@@ -3334,8 +3425,7 @@ fn an_unwatched_vault_follows_a_pull_and_its_own_saves() {
     assert_eq!(app.run(Command::GitPull), [""; 0]);
     let (before, mut fx) = (app.git().readings, vec![]);
     while app.core.git_doing().is_some() || app.git().readings == before {
-        app.woken();
-        fx.extend(app.frame_at(Instant::now()));
+        fx.extend(app.woken_frame(Instant::now(), &mut ()));
     }
     assert!(matches!(app.outcome(), Outcome::FastForwarded { .. }), "{:?}", app.outcome());
     assert!(fx.contains(&Effect::Rescanned), "{fx:?}");
@@ -5056,17 +5146,25 @@ impl App {
     /// Frames, each when the app was woken, until `there`: what they asked of the frontend.
     fn gather(&mut self, there: impl Fn(&mut App) -> bool) -> Vec<Effect> {
         let mut fx = vec![];
-        while !there(self) {
-            self.woken();
+        // (a frame first, unwoken, as `until` takes one)
+        if !there(self) {
             fx.extend(self.frame_at(Instant::now()));
         }
+        while !there(self) {
+            fx.extend(self.woken_frame(Instant::now(), &mut ()));
+        }
+        self.unclaimed = 0;
         fx
     }
 
     /// The check of the remote that runs ends, and the repository is read again after it
     /// (what announces it is taken in): what the frames asked of the frontend meanwhile.
+    /// (A frame the app was woken for can have taken in its end already: what announces it
+    /// is not.)
     fn checked(&mut self) -> Vec<Effect> {
-        assert!(self.core.git_sync().checking, "a check runs");
+        let checking = self.core.git_sync().checking;
+        let git = self.git();
+        assert!(checking || git.checks.running.is_some() || git.checks.announce.is_some(), "a check runs");
         self.gather(|app| !app.core.git_sync().checking && app.git().checks.announce.is_none())
     }
 
@@ -5369,8 +5467,7 @@ fn what_waited_for_a_check_saves_what_was_typed_meanwhile_first() {
     go.send(()).unwrap();
     let mut fx = vec![];
     while app.core.git_doing() == Some(Doing::Commit) {
-        app.woken();
-        fx.extend(app.core.tick(Instant::now(), &mut Typing));
+        fx.extend(app.woken_frame(Instant::now(), &mut Typing));
     }
     assert_eq!(app.outcome(), Outcome::Failed(Doing::Commit, Problem::Other(String::new())));
     assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("Plan.canvas"))), "{fx:?}");
