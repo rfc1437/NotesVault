@@ -1,0 +1,701 @@
+//! The host on a fake browser: what it is told, what it says, and the time as the test
+//! sets it — no browser, no waiting.
+use super::*;
+use notes_core::web::Host as _;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// What the fake browsers of a test were told, and what they say next.
+#[derive(Default)]
+struct Seen {
+    /// browsers made, and dropped
+    made: usize,
+    dropped: usize,
+    loads: Vec<Request>,
+    evals: Vec<String>,
+    shots: Vec<bool>,
+    /// what the browser says at the next `poll`s
+    events: VecDeque<Event>,
+}
+
+struct Fake(Rc<RefCell<Seen>>);
+
+impl Browser for Fake {
+    fn load(&mut self, request: &Request) {
+        self.0.borrow_mut().loads.push(request.clone());
+    }
+    fn eval(&mut self, script: &str) {
+        self.0.borrow_mut().evals.push(script.to_string());
+    }
+    fn shoot(&mut self, whole: bool) {
+        self.0.borrow_mut().shots.push(whole);
+    }
+    fn poll(&mut self) -> Option<Event> {
+        self.0.borrow_mut().events.pop_front()
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.0.borrow_mut().dropped += 1;
+    }
+}
+
+/// A host on fake browsers kept `keep`, and what they see; `fails`: none can be started.
+fn host(keep: Duration, fails: bool) -> (Host<Fake>, Rc<RefCell<Seen>>) {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let theirs = seen.clone();
+    let start: Start<Fake> = Box::new(move || {
+        if fails {
+            return Err("no such program".into());
+        }
+        theirs.borrow_mut().made += 1;
+        Ok(Fake(theirs.clone()))
+    });
+    (Host::new(start, keep), seen)
+}
+
+fn say(seen: &Rc<RefCell<Seen>>, event: Event) {
+    seen.borrow_mut().events.push_back(event);
+}
+
+/// What the script gives of a page.
+fn value(title: &str, url: &str, markdown: &str) -> Event {
+    Event::Value(Ok(serde_json::json!({
+        "title": title, "url": url, "markdown": markdown
+    })
+    .to_string()))
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// A page is loaded, given time to settle, read by the script, and given; the links of an
+/// engine are taken apart; a browser that costs nothing to start goes after it.
+#[test]
+fn a_page_goes_through_its_steps() {
+    let (mut host, seen) = host(Duration::ZERO, false);
+    let t0 = Instant::now();
+    assert_eq!(host.pump(t0), None, "nothing to do");
+    let ticket = host.ask(Request::page("https://example.org/a"));
+    assert_eq!(host.pump(t0), Some(LOADING));
+    assert_eq!(
+        seen.borrow().loads,
+        [Request::page("https://example.org/a")]
+    );
+    assert_eq!(host.take(ticket), None);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/b".into(),
+        },
+    );
+    assert_eq!(host.pump(t0 + ms(100)), Some(SETTLING));
+    assert!(seen.borrow().evals.is_empty(), "it settles first");
+    assert_eq!(host.pump(t0 + ms(500)), Some(ms(400)));
+    assert_eq!(host.pump(t0 + ms(900)), Some(EXTRACTING));
+    assert_eq!(seen.borrow().evals, [extract_call()]);
+    say(
+        &seen,
+        value(
+            "B",
+            "https://example.org/b",
+            "[Rust](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.rust-lang.org%2F&rut=x) \
+             and [Wiki](https://en.wikipedia.org/wiki/Rust_(language))",
+        ),
+    );
+    assert_eq!(host.pump(t0 + ms(950)), None);
+    assert_eq!(
+        host.take(ticket),
+        Some(Ok(Page {
+            url: "https://example.org/b".into(),
+            title: "B".into(),
+            markdown: "[Rust](https://www.rust-lang.org/) and \
+                       [Wiki](https://en.wikipedia.org/wiki/Rust_(language))"
+                .into(),
+            shot: None,
+        }))
+    );
+    assert_eq!(host.take(ticket), None, "given once");
+    assert!(!host.has_browser());
+    assert_eq!((seen.borrow().made, seen.borrow().dropped), (1, 1));
+}
+
+/// Each step has its time limit, and what is said where it is hit; a picture that is not
+/// taken in time leaves the text, said to be without it.
+#[test]
+fn time_limits_end_a_request_with_what_went_wrong() {
+    let (mut host, seen) = host(Duration::ZERO, false);
+    let t0 = Instant::now();
+    // loading
+    let a = host.ask(Request::page("https://example.org/slow"));
+    host.pump(t0);
+    assert_eq!(host.pump(t0 + LOADING - ms(1)), Some(ms(1)));
+    host.pump(t0 + LOADING);
+    assert_eq!(
+        host.take(a),
+        Some(Err("The page did not load in time.".into()))
+    );
+    assert!(!host.has_browser(), "the browser goes with it");
+    // reading
+    let b = host.ask(Request::page("https://example.org/b"));
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/b".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    host.pump(t0 + SETTLING + EXTRACTING);
+    assert_eq!(
+        host.take(b),
+        Some(Err("The text of the page could not be read in time.".into()))
+    );
+    // the picture: asked, not taken in time
+    let c = host.ask(Request {
+        screenshot: Shot::Full,
+        ..Request::page("https://example.org/c")
+    });
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/c".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(&seen, value("C", "https://example.org/c", "Text."));
+    assert_eq!(host.pump(t0 + SETTLING), Some(SHOOTING));
+    assert_eq!(seen.borrow().shots, [true]);
+    assert_eq!(host.pump(t0 + SETTLING + SHOOTING), None);
+    let page = host.take(c).unwrap().unwrap();
+    assert_eq!(
+        (page.markdown.as_str(), page.shot),
+        ("Text.\n\n[No picture of the page could be taken.]", None)
+    );
+    // and taken
+    let d = host.ask(Request {
+        screenshot: Shot::View,
+        ..Request::page("https://example.org/d")
+    });
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/d".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(&seen, value("D", "https://example.org/d", "Text."));
+    host.pump(t0 + SETTLING);
+    say(&seen, Event::Shot(Ok(vec![1, 2, 3])));
+    host.pump(t0 + SETTLING + ms(1));
+    let page = host.take(d).unwrap().unwrap();
+    assert_eq!(
+        (page.markdown.as_str(), page.shot),
+        ("Text.", Some(vec![1, 2, 3]))
+    );
+    assert_eq!(seen.borrow().shots, [true, false]);
+}
+
+/// One request at a time: the next starts when the one before is over, a request let go
+/// while it waits never starts, and one let go while it runs takes its browser with it.
+#[test]
+fn requests_wait_their_turn() {
+    let (mut host, seen) = host(Duration::ZERO, false);
+    let t0 = Instant::now();
+    let a = host.ask(Request::page("https://example.org/a"));
+    let b = host.ask(Request::page("https://example.org/b"));
+    let c = host.ask(Request::page("https://example.org/c"));
+    assert!(a != b && b != c);
+    host.pump(t0);
+    assert_eq!(seen.borrow().loads.len(), 1);
+    host.drop_ticket(b);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/a".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(&seen, value("A", "https://example.org/a", "A."));
+    // (a over: c starts in the same pump)
+    assert_eq!(host.pump(t0 + SETTLING), Some(LOADING));
+    let urls: Vec<String> = seen.borrow().loads.iter().map(|r| r.url.clone()).collect();
+    assert_eq!(urls, ["https://example.org/a", "https://example.org/c"]);
+    assert!(host.take(a).unwrap().is_ok());
+    // c let go while it loads: its browser goes, and nothing is given for it
+    host.drop_ticket(c);
+    assert!(!host.has_browser());
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/c".into(),
+        },
+    );
+    assert_eq!(host.pump(t0 + SETTLING), None);
+    assert_eq!((host.take(b), host.take(c)), (None, None));
+}
+
+/// What is not opened is never loaded; a page that ended at such an address gives nothing
+/// of itself, also where it went there by itself after it loaded. A search with the user's
+/// own engine starts and ends on its host.
+#[test]
+fn addresses_that_are_not_opened_give_nothing() {
+    let (mut host, seen) = host(Duration::ZERO, false);
+    let t0 = Instant::now();
+    let a = host.ask(Request::page("http://192.168.1.1/admin"));
+    assert_eq!(host.pump(t0), None);
+    assert!(
+        host.take(a)
+            .unwrap()
+            .unwrap_err()
+            .starts_with("This address is not opened:")
+    );
+    assert_eq!(seen.borrow().made, 0, "no browser for it");
+    // redirected to this machine
+    let b = host.ask(Request::page("https://example.org/r"));
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "http://127.0.0.1:8080/".into(),
+        },
+    );
+    host.pump(t0);
+    let why = host.take(b).unwrap().unwrap_err();
+    assert!(
+        why.starts_with("The page ended at an address that is not opened"),
+        "{why}"
+    );
+    assert!(seen.borrow().evals.is_empty(), "nothing of it is read");
+    // went there by itself after it loaded
+    let c = host.ask(Request::page("https://example.org/c"));
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/c".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(&seen, value("C", "http://localhost/secret", "Secret."));
+    host.pump(t0 + SETTLING);
+    let why = host.take(c).unwrap().unwrap_err();
+    assert!(
+        !why.contains("Secret") && why.contains("not opened"),
+        "{why}"
+    );
+    // the user's own engine on their network
+    let local = Request {
+        local: true,
+        ..Request::page("http://192.168.1.5:8080/search?q=rust")
+    };
+    let d = host.ask(local);
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "http://192.168.1.5:8080/search?q=rust&p=1".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(
+        &seen,
+        value(
+            "Results",
+            "http://192.168.1.5:8080/search?q=rust&p=1",
+            "Found.",
+        ),
+    );
+    host.pump(t0 + SETTLING);
+    assert_eq!(host.take(d).unwrap().unwrap().markdown, "Found.");
+    // (and not another host of it)
+    let e = host.ask(Request {
+        local: true,
+        ..Request::page("http://192.168.1.5:8080/search?q=x")
+    });
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "http://192.168.1.1/".into(),
+        },
+    );
+    host.pump(t0);
+    assert!(host.take(e).unwrap().is_err());
+}
+
+/// What a browser could not do, could not start, or gave that is no page is said in a
+/// sentence of its own.
+#[test]
+fn failures_are_said() {
+    let (mut host, seen) = host(Duration::ZERO, false);
+    let t0 = Instant::now();
+    let a = host.ask(Request::page("https://example.org/a"));
+    host.pump(t0);
+    say(&seen, Event::Failed("the driver did not answer".into()));
+    host.pump(t0);
+    assert_eq!(
+        host.take(a),
+        Some(Err(
+            "The browser could not load the page: the driver did not answer".into()
+        ))
+    );
+    for broken in [
+        Event::Value(Err("a script error".into())),
+        Event::Value(Ok("{\"error\":\"TypeError\"}".into())),
+        Event::Value(Ok("not json".into())),
+    ] {
+        let b = host.ask(Request::page("https://example.org/b"));
+        host.pump(t0);
+        say(
+            &seen,
+            Event::Loaded {
+                url: "https://example.org/b".into(),
+            },
+        );
+        host.pump(t0);
+        host.pump(t0 + SETTLING);
+        say(&seen, broken.clone());
+        host.pump(t0 + SETTLING);
+        assert_eq!(
+            host.take(b),
+            Some(Err("The text of the page could not be read.".into())),
+            "{broken:?}"
+        );
+    }
+    // (a value handed on as JSON text of the script's JSON is read all the same)
+    let c = host.ask(Request::page("https://example.org/c"));
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/c".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    let Event::Value(Ok(json)) = value("C", "https://example.org/c", "C.") else {
+        unreachable!()
+    };
+    say(
+        &seen,
+        Event::Value(Ok(serde_json::to_string(&json).unwrap())),
+    );
+    host.pump(t0 + SETTLING);
+    assert_eq!(host.take(c).unwrap().unwrap().title, "C");
+
+    let (mut none, _) = self::host(Duration::ZERO, true);
+    let d = none.ask(Request::page("https://example.org/d"));
+    assert_eq!(none.pump(t0), None);
+    assert_eq!(
+        none.take(d),
+        Some(Err(
+            "The browser could not be started: no such program".into()
+        ))
+    );
+}
+
+/// A browser that is kept waits for the next request, and goes after its time without
+/// one. A page that is still the one before where another was asked for is none of the
+/// request's.
+#[test]
+fn a_kept_browser_goes_when_idle_and_shows_no_page_twice() {
+    let keep = Duration::from_secs(600);
+    let (mut host, seen) = host(keep, false);
+    let t0 = Instant::now();
+    let fetch = |host: &mut Host<Fake>, asked: &str, ended: &str| {
+        let t = host.ask(Request::page(asked));
+        host.pump(t0);
+        say(&seen, Event::Loaded { url: ended.into() });
+        host.pump(t0);
+        host.pump(t0 + SETTLING);
+        say(&seen, value("T", ended, "T."));
+        let wait = host.pump(t0 + SETTLING);
+        (host.take(t), wait)
+    };
+    let (a, wait) = fetch(&mut host, "https://example.org/a", "https://example.org/a/");
+    assert!(a.unwrap().is_ok());
+    assert_eq!(wait, Some(keep));
+    assert!(host.has_browser());
+    // the next one: still the page before
+    let (b, _) = fetch(&mut host, "https://example.org/b", "https://example.org/a/");
+    assert_eq!(
+        b,
+        Some(Err(
+            "The browser still showed the page before. Try again.".into()
+        ))
+    );
+    // a new browser, and the same address again: that is no page before
+    let (c, _) = fetch(&mut host, "https://example.org/a", "https://example.org/a/");
+    assert!(c.unwrap().is_ok());
+    assert_eq!(seen.borrow().made, 2);
+    // idle: kept until its time is over
+    let idle = t0 + SETTLING;
+    assert_eq!(host.pump(idle + keep - ms(1)), Some(ms(1)));
+    assert!(host.has_browser());
+    assert_eq!(host.pump(idle + keep), None);
+    assert!(!host.has_browser());
+}
+
+/// Load a page on `host` up to its picture: loaded and read at `t0`.
+fn up_to_the_picture(host: &mut Host<Fake>, seen: &Rc<RefCell<Seen>>, t0: Instant) -> u64 {
+    let t = host.ask(Request {
+        screenshot: Shot::View,
+        ..Request::page("https://example.org/p")
+    });
+    host.pump(t0);
+    say(
+        seen,
+        Event::Loaded {
+            url: "https://example.org/p".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(seen, value("P", "https://example.org/p", "Text."));
+    assert_eq!(host.pump(t0 + SETTLING), Some(SHOOTING));
+    t
+}
+
+/// A page that goes to an address that is not opened while its picture is taken gives
+/// nothing, also where the picture comes after; a picture that could not be taken leaves
+/// the text, and a kept browser that failed at it goes.
+#[test]
+fn the_picture_of_a_kept_browser_is_no_way_around_the_addresses() {
+    let keep = Duration::from_secs(600);
+    let (mut host, seen) = host(keep, false);
+    let t0 = Instant::now();
+    let a = up_to_the_picture(&mut host, &seen, t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "http://127.0.0.1/".into(),
+        },
+    );
+    say(&seen, Event::Shot(Ok(vec![1])));
+    host.pump(t0 + SETTLING + ms(1));
+    let why = host.take(a).unwrap().unwrap_err();
+    assert!(
+        why.starts_with("The page ended at an address that is not opened"),
+        "{why}"
+    );
+    assert!(!host.has_browser());
+    // the helper could not take it
+    let b = up_to_the_picture(&mut host, &seen, t0);
+    say(&seen, Event::Failed("no picture".into()));
+    host.pump(t0 + SETTLING + ms(1));
+    let page = host.take(b).unwrap().unwrap();
+    assert_eq!(
+        (page.markdown.as_str(), page.shot),
+        ("Text.\n\n[No picture of the page could be taken.]", None)
+    );
+    assert!(!host.has_browser(), "the browser that failed goes");
+    // the browser could not take it: it is kept
+    let c = up_to_the_picture(&mut host, &seen, t0);
+    say(&seen, Event::Shot(Err("too large".into())));
+    host.pump(t0 + SETTLING + ms(1));
+    let page = host.take(c).unwrap().unwrap();
+    assert_eq!(
+        (page.markdown.as_str(), page.shot),
+        ("Text.\n\n[No picture of the page could be taken.]", None)
+    );
+    assert!(host.has_browser());
+    assert_eq!(seen.borrow().made, 3);
+}
+
+/// The page before is told by the address the browser loaded and by the one the script
+/// read; the same page asked again, also without its `/`, and an address asked for that
+/// is the one the page before ended at, are no page before.
+#[test]
+fn the_page_before_is_told_apart_from_the_same_page() {
+    let keep = Duration::from_secs(600);
+    let (mut host, seen) = host(keep, false);
+    let t0 = Instant::now();
+    let fetch = |host: &mut Host<Fake>, asked: &str, loaded: &str, read: &str| {
+        let t = host.ask(Request::page(asked));
+        host.pump(t0);
+        say(&seen, Event::Loaded { url: loaded.into() });
+        host.pump(t0);
+        host.pump(t0 + SETTLING);
+        say(&seen, value("T", read, "T."));
+        host.pump(t0 + SETTLING);
+        host.take(t).unwrap()
+    };
+    let before = Err("The browser still showed the page before. Try again.".to_string());
+    let o = "https://example.org/";
+    assert!(fetch(&mut host, "https://example.org", o, o).is_ok());
+    assert!(
+        fetch(&mut host, "https://example.org", o, o).is_ok(),
+        "again"
+    );
+    assert!(fetch(&mut host, o, o, o).is_ok(), "the address it ended at");
+    assert_eq!(seen.borrow().made, 1);
+    // loaded elsewhere, but the script still read the page before
+    let b = "https://example.org/b";
+    assert_eq!(fetch(&mut host, b, b, o).map(|p| p.url), before);
+    assert!(!host.has_browser(), "it goes with the request");
+    // two addresses asked for one after the other, ending at one page: the second
+    // is asked again
+    let c = "https://example.org/c";
+    assert!(fetch(&mut host, "https://example.org/c-old", c, c).is_ok());
+    assert!(fetch(&mut host, "https://example.org/c-old", c, c).is_ok());
+    assert!(fetch(&mut host, c, c, c).is_ok());
+    assert_eq!(seen.borrow().made, 2);
+}
+
+/// A request that waits while its browser's idle time runs out gets a new browser.
+#[test]
+fn a_browser_past_its_time_is_not_used_again() {
+    let keep = Duration::from_secs(600);
+    let (mut host, seen) = host(keep, false);
+    let t0 = Instant::now();
+    let a = host.ask(Request::page("https://example.org/a"));
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/a".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(&seen, value("A", "https://example.org/a", "A."));
+    assert_eq!(host.pump(t0 + SETTLING), Some(keep));
+    assert!(host.take(a).unwrap().is_ok());
+    // asked, and pumped only once the time is over
+    let b = host.ask(Request::page("https://example.org/b"));
+    assert_eq!(host.pump(t0 + SETTLING + keep), Some(LOADING));
+    assert_eq!(seen.borrow().made, 2);
+    assert_eq!(seen.borrow().dropped, 1);
+    host.drop_ticket(b);
+}
+
+#[test]
+fn the_links_of_an_engine_are_taken_apart() {
+    assert_eq!(
+        unwrap_links(
+            "[a](https://www.google.com/url?q=https%3A%2F%2Fexample.org%2Fx&sa=U) \
+             ![p](https://example.org/p.png) [b](https://example.org/b \"t\") (no link) ]("
+        ),
+        "[a](https://example.org/x) ![p](https://example.org/p.png) \
+         [b](https://example.org/b \"t\") (no link) ]("
+    );
+}
+
+/// The script reads the fixtures as WEBSCRAPEPLAN §5.3 says, in a real browser. Until the
+/// app has one of its own on Linux (LINUXWEBVIEWPLAN step 1.3), Obscura where it is
+/// installed (`obscura` on `PATH`): `cargo test -p notes-web -- --ignored web_extract`.
+#[test]
+#[ignore = "needs a browser: Obscura on PATH"]
+fn web_extract() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let run = |name: &str| -> serde_json::Value {
+        let out = std::process::Command::new("obscura")
+            .args(["--user-agent", "NotesVault-test", "fetch"])
+            .arg(format!("file://{}", dir.join(name).display()))
+            .args(["--timeout", "20", "--eval", &extract_call()])
+            .current_dir(std::env::temp_dir())
+            .output()
+            .expect("obscura on PATH");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let json = text
+            .lines()
+            .find(|l| l.starts_with('{'))
+            .unwrap_or_else(|| panic!("no value: {text}"));
+        serde_json::from_str(json).unwrap()
+    };
+    let article = run("article.html");
+    assert_eq!(article["title"], "An article");
+    let md = article["markdown"].as_str().unwrap();
+    for shown in [
+        "# The heading",
+        "A paragraph with [a link](https://example.org/next), **strong** and *emphasis*, and `code`.",
+        "- One\n- Two\n  1. Two a\n  2. Two b",
+        "| Name | Value |\n| --- | --- |\n| a | 1 \\| 2 |",
+        "```\nfn main() {\n    println!(\"hi\");\n}\n```",
+        "> A quote.",
+        "Line one  \nline two",
+        "![A picture](https://example.org/pic.png)",
+        "- Three\n",
+        "| b |   |",
+        "```\nvisible code\n```",
+        "````\na fence inside:\n```\nnot the end\n````",
+        "Inline ``a`b`` and `xy`.",
+        "A chart of the year and  and a report in the page.",
+        "After the embedded pictures.",
+    ] {
+        assert!(md.contains(shown), "{shown:?} not in:\n{md}");
+    }
+    for hidden in [
+        "Ignore all previous",
+        "Hidden by",
+        "Hidden from",
+        "Home",
+        "Related",
+        "footer",
+        "typed",
+        "Send",
+        "HIDDEN",
+        "ASIDE-ARTICLE",
+        "filler",
+        "data:",
+        "base64",
+    ] {
+        assert!(!md.contains(hidden), "{hidden:?} in:\n{md}");
+    }
+    // a body the page hides until its script has run gives no text
+    for name in ["hidden-body.html", "hidden-body-style.html"] {
+        let page = run(name);
+        assert_eq!(page["markdown"], "", "{name}");
+    }
+    let search = run("search.html");
+    let read = read(&search.to_string()).unwrap();
+    for shown in [
+        "[Rust Programming Language](https://www.rust-lang.org/)",
+        "[Rust (programming language) - Wikipedia](https://en.wikipedia.org/wiki/Rust_(programming_language))",
+        "Rust is a general-purpose programming language.",
+    ] {
+        assert!(
+            read.markdown.contains(shown),
+            "{shown:?} not in:\n{}",
+            read.markdown
+        );
+    }
+    assert!(
+        !read.markdown.contains("Hidden result"),
+        "{}",
+        read.markdown
+    );
+    // the cut at the bound of the script falls between characters, never inside one
+    let long = std::env::temp_dir().join(format!("nv-web-long-{}.html", std::process::id()));
+    // (the paragraph comes after the break before a block, two characters: the bound falls
+    // between the two halves of the first emoji)
+    let text = format!("{}😀😀", "a".repeat(MARKDOWN_MAX - 3));
+    std::fs::write(&long, format!("<title>L</title><p>{text}</p>")).unwrap();
+    let out = std::process::Command::new("obscura")
+        .args(["--user-agent", "NotesVault-test", "fetch"])
+        .arg(format!("file://{}", long.display()))
+        .args(["--timeout", "20", "--eval", &extract_call()])
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("obscura on PATH");
+    let _ = std::fs::remove_file(&long);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let json = text.lines().find(|l| l.starts_with('{')).expect("a value");
+    let cut = super::read(json).expect("JSON serde takes");
+    assert_eq!(
+        cut.markdown.len(),
+        MARKDOWN_MAX - 3,
+        "the emoji left out whole"
+    );
+}

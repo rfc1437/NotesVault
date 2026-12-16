@@ -337,6 +337,8 @@ fn refused_addresses_are_not_asked_for() {
             .starts_with("This address is not opened:")
     );
     assert_eq!(web.asked(), ["http://192.168.1.5:8080/search?q=notes"]);
+    // (the host is told it is such a search: it may load it there, and nothing else)
+    assert!(web.requests()[0].local);
 }
 
 /// A long page is given in parts, and read on in with an `offset` without loading it
@@ -348,7 +350,7 @@ fn a_long_page_is_given_in_parts() {
         "web-long",
         vec![
             Web::page("https://example.org/long", "Long", &long),
-            Err("the site did not answer".into()),
+            Err("The page did not load in time.".into()),
         ],
     );
     app.agent_mut()
@@ -390,10 +392,7 @@ fn a_long_page_is_given_in_parts() {
         "web_fetch",
         json!({"url": "https://example.org/long"}),
     );
-    assert_eq!(
-        last(&app).unwrap_err(),
-        "The page could not be loaded: the site did not answer"
-    );
+    assert_eq!(last(&app).unwrap_err(), "The page did not load in time.");
     // a line longer than a tool may give is cut
     let wide = "word ".repeat(tools::max_bytes());
     let page = notes_core::web::Page {

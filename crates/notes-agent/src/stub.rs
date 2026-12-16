@@ -443,6 +443,11 @@ impl Web {
             .collect()
     }
 
+    /// What was asked, in its order.
+    pub fn requests(&self) -> Vec<notes_core::web::Request> {
+        self.state().asked.iter().map(|(_, r)| r.clone()).collect()
+    }
+
     /// The tickets of what was asked, in their order.
     pub fn tickets(&self) -> Vec<u64> {
         self.state().asked.iter().map(|(t, _)| *t).collect()

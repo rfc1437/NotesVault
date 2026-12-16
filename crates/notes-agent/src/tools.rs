@@ -242,6 +242,9 @@ pub struct WebCall {
     pub count: usize,
     /// an `offset` was asked: it may read on in the page held, without loading it again
     pub reads_on: bool,
+    /// a search with an engine of the user's own that may be on this machine or its
+    /// network (`notes_core::web::Request::local`)
+    pub local: bool,
 }
 
 impl WebCall {
@@ -287,12 +290,14 @@ pub fn plan_web(
             };
             let own = settings.own_engine(&engine);
             let url = notes_core::web::allowed_search(&engine, query, own).map_err(refused)?;
+            let local = own && engine.fixed_host();
             Ok(WebCall {
                 url,
                 search: Some((engine.name, query.to_string())),
                 first: 1,
                 count: READ_LINES.min(max_read_lines()),
                 reads_on: false,
+                local,
             })
         }
         "web_fetch" => {
@@ -306,6 +311,7 @@ pub fn plan_web(
                     .unwrap_or(READ_LINES)
                     .clamp(1, max_read_lines()),
                 reads_on: offset.is_some(),
+                local: false,
             })
         }
         _ => Err(format!("There is no tool “{name}”.")),

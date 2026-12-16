@@ -203,6 +203,21 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
    1. `notes-web`: the trait, the state machine, `extract.js`, `proto`. Tests: the state
       machine on a fake `Browser` (time limits, queue, failure texts, an address it ended
       at that is refused).
+      **Done.** Decided there: `Start` names the driver and its program, and carries the
+      script and the picture a request will ask for (`script`, `shot`), for a driver that
+      does all in one go (Obscura, step 2a); `web::Request::local` marks a search with the
+      user's own engine, which may start and end on its host (`allowed_start`,
+      `allowed_end`); a browser is dropped after a request that went wrong, after `keep`
+      idle (zero: after every request, Linux; checked before a waiting request is
+      started), and after a picture the helper failed at. A page that is still the one
+      before — by the address loaded and the one the script read, against the address
+      asked and ended at before — is refused (a kept browser only). An address the page
+      goes to at any step is checked, and one not opened ends the request with nothing
+      of it. A picture not taken leaves the text, said to be without it. The host's failures
+      are whole sentences, given to the model as they are. Pictures are passed on as the
+      browser took them: scaling with `image` comes with WEBSCRAPEPLAN step 4. The
+      ignored test `web_extract` runs `extract.js` on the fixtures in Obscura until the
+      Ladybird browser of 1.3 is there.
    2. `notes-web-runner`: the helper. Tests in the default run, against a **fake driver**
       (a test program that answers WebDriver from a script and starts children of its own
       in other process groups): each message and its answer; the driver dies mid-answer;

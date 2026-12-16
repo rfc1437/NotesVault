@@ -323,10 +323,10 @@ macOS; step 4 is not needed for either.
   an engine whose `{}` is in the host, the port or a user part is no engine
   (`Engine::fixed_host`, refused when it is added or edited and never let through by
   `allowed_search`, whatever a settings file holds). The model chooses no such address: it
-  names an engine of the list, and its query goes into the engine's address encoded. For
-  the browsers (LINUXWEBVIEWPLAN steps 1–2): the address a request starts at was checked
-  by the core already; their check of redirects and navigations must not turn the first
-  load of such a search away.
+  names an engine of the list, and its query goes into the engine's address encoded. The
+  host of the browsers knows it by `web::Request::local` (LINUXWEBVIEWPLAN step 1.1): such
+  a search starts on its host, and may end there, on the same host and port, and nowhere
+  else that `allowed_url` refuses.
 - **Step 2 is done** (text only). `Command::AgentWeb` takes `Option<bool>` (none: toggle),
   so that one entry of the palette both turns it on and off. Where `Core::web` is none,
   the command changes nothing and says why (`Core::web_why`, the frontend's text:

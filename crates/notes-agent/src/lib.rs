@@ -1812,8 +1812,8 @@ impl Agent {
     /// Ask the web's host for the page `call` names: the tool waits for it (`watch`).
     fn load(&mut self, call: tools::WebCall, core: &mut Core) {
         let request = notes_core::web::Request {
-            url: call.url.clone(),
-            screenshot: notes_core::web::Shot::None,
+            local: call.local,
+            ..notes_core::web::Request::page(&call.url)
         };
         match core.web.as_mut().filter(|_| core.stored.agent_web) {
             Some(web) => {
@@ -1890,7 +1890,9 @@ impl Agent {
                 let taken = match core.web.as_mut() {
                     Some(web) => web.take(*ticket),
                     // (the frontend let its browser go)
-                    None => Some(Err("the browser is gone".to_string())),
+                    None => Some(Err(
+                        "The page could not be loaded: the browser is gone.".to_string()
+                    )),
                 };
                 match taken {
                     None => {}
@@ -1899,10 +1901,8 @@ impl Agent {
                         self.web_page = Some((call.url.clone(), page));
                         self.answer_tool(given);
                     }
-                    Some(Err(why)) => {
-                        let said = format!("The page could not be loaded: {why}");
-                        self.answer_tool(Err(said));
-                    }
+                    // (the host says why, in a sentence of its own: `notes_web::Host`)
+                    Some(Err(why)) => self.answer_tool(Err(why)),
                 }
                 return;
             }

@@ -1,0 +1,20 @@
+[package]
+name = "notes-web"
+version = "0.4.2"
+edition = "2024"
+description = "The web for the agent of Notes Vault: a page loaded in a browser and read as Markdown, one request at a time"
+license = "MIT"
+publish = false
+
+[lib]
+name = "notes_web"
+
+[lints]
+workspace = true
+
+[dependencies]
+notes-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# a picture in a line of `proto` (the version the build has already)
+base64 = "0.22.1"

@@ -19,11 +19,26 @@ pub enum Shot {
     Full,
 }
 
-/// A page to load: an address `allowed_url` took.
+/// A page to load: an address `allowed_url` took (or `allowed_search`, for `local`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub url: String,
     pub screenshot: Shot,
+    /// a search with an engine of the user's own on this machine or its network
+    /// (`allowed_search`): its host may be one of those, and so may the host the page ends
+    /// at, where it is the same (`allowed_end`)
+    pub local: bool,
+}
+
+impl Request {
+    /// A page of the web at `url`, without a picture.
+    pub fn page(url: &str) -> Request {
+        Request {
+            url: url.to_string(),
+            screenshot: Shot::None,
+            local: false,
+        }
+    }
 }
 
 /// A page that was loaded.
@@ -274,6 +289,47 @@ pub fn allowed_search(engine: &Engine, query: &str, own: bool) -> Result<String,
     // (a settings file may hold what the settings page refuses: a host the query chooses
     // is never let through)
     checked(&engine.search_url(query), own && engine.fixed_host())
+}
+
+/// The address `request` is loaded at, as a browser is given it, or why it is not: as
+/// `allowed_url` takes it, or — a search with the user's own engine (`Request::local`) —
+/// with a host of this machine or its network let through.
+pub fn allowed_start(request: &Request) -> Result<String, String> {
+    checked(&request.url, request.local)
+}
+
+/// The address the page of `request` ended at (`ended`), where it may be read there, or
+/// why not: as `allowed_url` takes it — or, for a search with the user's own engine
+/// (`Request::local`), an address on the same host and port as the one asked for.
+pub fn allowed_end(request: &Request, ended: &str) -> Result<String, String> {
+    let why = match allowed_url(ended) {
+        Ok(url) => return Ok(url),
+        Err(why) => why,
+    };
+    match (checked(ended, true), checked(&request.url, true)) {
+        (Ok(url), Ok(asked)) if request.local && origin(&url) == origin(&asked) => Ok(url),
+        _ => Err(why),
+    }
+}
+
+/// Where an address `checked` took goes: its scheme, its host (an IPv6 address as one,
+/// however it is written; a name without a dot at its end) and its port (the scheme's own
+/// where none is written).
+fn origin(url: &str) -> (String, String, u16) {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, port) = split_port(&rest[..end]).unwrap_or((&rest[..end], ""));
+    let host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6
+            .parse::<Ipv6Addr>()
+            .map_or(host.to_string(), |ip| ip.to_string()),
+        None => host.trim_end_matches('.').to_ascii_lowercase(),
+    };
+    let port = port
+        .strip_prefix(':')
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    (scheme.to_ascii_lowercase(), host, port)
 }
 
 /// `allowed_url`; `local`: a host of this machine or its network is let through.
@@ -822,5 +878,70 @@ mod tests {
         assert_eq!(without_engine(&fewer[..1], 0), []);
         // (what comes back to the app's list is kept as none of the user's own)
         assert_eq!(without_engine(&added, ENGINES.len()), []);
+    }
+
+    #[test]
+    fn a_search_of_the_users_own_engine_may_start_and_end_on_its_host() {
+        let local = Request {
+            local: true,
+            ..Request::page("http://192.168.1.5:8080/search?q=rust")
+        };
+        let other = Request::page("http://192.168.1.5:8080/search?q=rust");
+        assert_eq!(
+            allowed_start(&local).as_deref(),
+            Ok("http://192.168.1.5:8080/search?q=rust")
+        );
+        assert!(allowed_start(&other).is_err());
+        // where it ends: on the same host and port, or anywhere `allowed_url` takes
+        for (ended, fine) in [
+            ("http://192.168.1.5:8080/search?q=rust&page=1", true),
+            ("https://example.org/", true),
+            ("http://192.168.1.5:8081/search", false),
+            ("https://192.168.1.5:8080/search", false),
+            ("http://192.168.1.6:8080/search", false),
+            ("http://localhost:8080/search", false),
+            ("http://me:pw@192.168.1.5:8080/", false),
+        ] {
+            assert_eq!(allowed_end(&local, ended).is_ok(), fine, "{ended}");
+        }
+        assert!(allowed_end(&other, "http://192.168.1.5:8080/search?q=rust").is_err());
+        // the same place however it is written: the port of the scheme, IPv6, a dot at the end
+        for (asked, ended, fine) in [
+            (
+                "http://localhost:80/search?q=a",
+                "http://localhost/search?q=a",
+                true,
+            ),
+            (
+                "http://localhost/search?q=a",
+                "http://LOCALHOST.:80/?q=a",
+                true,
+            ),
+            (
+                "https://192.168.1.5/s?q=a",
+                "https://192.168.1.5:443/s",
+                true,
+            ),
+            (
+                "http://[fe80:0:0:0:0:0:0:1]:8080/?q=a",
+                "http://[fe80::1]:8080/r",
+                true,
+            ),
+            ("http://[::1]/?q=a", "http://[0:0:0:0:0:0:0:1]:80/", true),
+            ("https://localhost/?q=a", "http://localhost:443/", false),
+            ("http://localhost/?q=a", "http://localhost:8080/", false),
+            ("http://[fe80::1]/?q=a", "http://[fe80::2]/", false),
+        ] {
+            let request = Request {
+                local: true,
+                ..Request::page(asked)
+            };
+            assert_eq!(
+                allowed_end(&request, ended).is_ok(),
+                fine,
+                "{asked} -> {ended}"
+            );
+        }
+        assert!(allowed_end(&other, "https://example.org/").is_ok());
     }
 }
