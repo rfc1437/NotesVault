@@ -173,6 +173,16 @@ impl eframe::App for App {
         let tab = self.tab();
         let mode = self.mode();
 
+        // a window under 800 points or of half the screen's width or less starts with the left sidebar closed,
+        // a wider one with it open: at the start, and whenever a resize crosses that width
+        // (not in a screenshot run, whose pictures are not to depend on the screen)
+        if self.shot.is_none()
+            && let Some(narrow) = ctx.input(|i| narrow_window(i.viewport()))
+            && self.narrow.replace(narrow) != Some(narrow)
+        {
+            self.left = !narrow;
+        }
+
         // ---- title bar with sidebar buttons and tabs ----
         let lead = if mac { 78.0 } else { 8.0 };
         let split = if self.left { 37.0 + self.left_w } else { lead + 100.0 };
@@ -219,8 +229,9 @@ impl eframe::App for App {
         });
 
         // ---- ribbon ----
+        let mut on_ribbon = None;
         if self.ribbon {
-        egui::Panel::left("ribbon").exact_size(37.0).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin { left: 4, right: 4, top: 10, bottom: 10 })).show(ui, |ui| {
+        let ribbon = egui::Panel::left("ribbon").exact_size(37.0).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin { left: 4, right: 4, top: 10, bottom: 10 })).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             for (icon, tip, a) in [
                 ("switcher", "Open quick switcher", Act::Palette(PKind::Switcher)),
@@ -235,133 +246,15 @@ impl eframe::App for App {
                     acts.push(a);
                 }
             }
-        });
-
+        }).response.rect;
+        on_ribbon = Some(ribbon).filter(|r| ui.rect_contains_pointer(*r));
         }
+        self.peek_ui(&ctx, on_ribbon, &p, &mut acts);
 
         // ---- left sidebar ----
         if self.left {
             let r = egui::Panel::left("left").default_size(290.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side)).show(ui, |ui| {
-                egui::Panel::bottom("vaultbar").exact_size(44.0).show_separator_line(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        // the running version, so a user can tell at a glance what they have
-                        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
-                        let version_w = ui.painter().layout_no_wrap(version.clone(), FontId::proportional(12.0), p.faint).size().x;
-                        // the switcher leaves room for the gear, the version, the sync chip and the gaps between
-                        let chip_w = self.chip_width(ui);
-                        self.vault_switcher(ui, &p, &mut acts, 28.0 + version_w + 24.0 + if chip_w > 0.0 { chip_w + 6.0 } else { 0.0 });
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if icon_btn(ui, "gear", crate::i18n::tr("Settings"), false, &p) {
-                                acts.push(Act::Settings);
-                            }
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(version).size(12.0).color(p.faint)).on_hover_text(format!("{APP_TITLE} {}", env!("CARGO_PKG_VERSION")));
-                            // what waits on the remote, left of the version (`App::sync_chip`)
-                            ui.add_space(2.0);
-                            self.sync_chip(ui, &p, &mut acts);
-                        });
-                    });
-                });
-                egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 0 })).show(ui, |ui| match self.left_view {
-                    LeftView::Files => {
-                        ui.horizontal(|ui| {
-                            ui.add_space(((ui.available_width() - 4.0 * 32.0) / 2.0).max(0.0));
-                            if icon_btn(ui, "new-note", crate::i18n::tr("New note"), false, &p) {
-                                acts.push(Act::NewNote(PathBuf::new()));
-                            }
-                            if icon_btn(ui, "folder-plus", crate::i18n::tr("New folder"), false, &p) {
-                                acts.push(Act::NewFolder(PathBuf::new()));
-                            }
-                            if icon_btn(ui, "canvas", crate::i18n::tr("New canvas"), false, &p) {
-                                acts.push(Act::NewCanvas);
-                            }
-                            if icon_btn(ui, "collapse", crate::i18n::tr("Collapse/expand all"), false, &p) {
-                                acts.push(Act::CollapseAll);
-                            }
-                        });
-                        ui.add_space(10.0);
-                        egui::ScrollArea::vertical().id_salt("tree").auto_shrink(false).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            self.file_tree(ui, Path::new(""), 0, &mut acts, &p);
-                            self.reveal = None;
-                            let rest = ui.allocate_response(Vec2::new(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
-                            if let Some(src) = rest.dnd_release_payload::<PathBuf>() {
-                                acts.push(Act::Move((*src).clone(), PathBuf::new()));
-                            }
-                            rest.context_menu(|ui| {
-                                if ui.button(crate::i18n::tr("New note")).clicked() {
-                                    acts.push(Act::NewNote(PathBuf::new()));
-                                    ui.close();
-                                }
-                                if ui.button(crate::i18n::tr("New folder")).clicked() {
-                                    acts.push(Act::NewFolder(PathBuf::new()));
-                                    ui.close();
-                                }
-                            });
-                        });
-                    }
-                    LeftView::Bookmarks => {
-                        let cur = self.current();
-                        let marks: Vec<PathBuf> = self.core.marks();
-                        if marks.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));
-                        }
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for rel in marks {
-                            let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                            let git = self.core.git_mark(&rel).map(|mark| p.mark(mark));
-                            let r = tree_row(ui, &TreeRow { depth: 0, label: &name, badge: "", folder: None, selected: cur.as_ref() == Some(&rel), git }, &p);
-                            if r.clicked() {
-                                acts.push(Act::Open(rel.clone(), ui.input(|i| i.modifiers.command)));
-                            }
-                            r.context_menu(|ui| {
-                                if ui.button(crate::i18n::tr("Open in new tab")).clicked() {
-                                    acts.push(Act::Open(rel.clone(), true));
-                                    ui.close();
-                                }
-                                if ui.button(crate::i18n::tr("Remove bookmark")).clicked() {
-                                    acts.push(Act::ToggleBookmark(rel.clone()));
-                                    ui.close();
-                                }
-                            });
-                        }
-                    }
-                    LeftView::Search => {
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(crate::i18n::tr("Search…")).desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
-                        if self.focus_search {
-                            r.request_focus();
-                            self.focus_search = false;
-                        }
-                        ui.add_space(8.0);
-                        let q = self.search.to_lowercase();
-                        if q.is_empty() {
-                            ui.label(RichText::new(crate::i18n::tr("Tip: #tag finds notes with that tag.")).color(p.faint));
-                            return;
-                        }
-                        egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
-                            let found = self.core.vault.search_hits(&q);
-                            for (i, hits) in found.iter() {
-                                let n = &self.core.vault.notes()[*i];
-                                if link_label(ui, bold(RichText::new(&n.name).size(14.0))).clicked() {
-                                    acts.push(Act::Open(n.rel.clone(), false));
-                                }
-                                for h in hits {
-                                    egui::Frame::new().fill(p.bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        if link_label(ui, RichText::new(h).size(12.5).color(p.muted)).clicked() {
-                                            acts.push(Act::Open(n.rel.clone(), false));
-                                        }
-                                    });
-                                }
-                                ui.add_space(8.0);
-                            }
-                            if found.is_empty() {
-                                ui.label(RichText::new(crate::i18n::tr("No matches.")).color(p.muted));
-                            }
-                        });
-                    }
-                });
+                self.left_ui(ui, &p, &mut acts);
             });
             self.left_w = r.response.rect.width();
         }
@@ -1096,6 +989,171 @@ impl App {
             self.apply(action, ctx);
         }
     }
+}
+
+impl App {
+    /// What the left sidebar holds: the view chosen (files, search, bookmarks) over the bar
+    /// with the vault button. Drawn in the sidebar, and in the one shown over the notes
+    /// while the pointer is on the ribbon (`peek`).
+    fn left_ui(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
+        egui::Panel::bottom("vaultbar").exact_size(44.0).show_separator_line(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                // the running version, so a user can tell at a glance what they have
+                let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+                let version_w = ui.painter().layout_no_wrap(version.clone(), FontId::proportional(12.0), p.faint).size().x;
+                // the switcher leaves room for the gear, the version, the sync chip and the gaps between
+                let chip_w = self.chip_width(ui);
+                self.vault_switcher(ui, p, acts, 28.0 + version_w + 24.0 + if chip_w > 0.0 { chip_w + 6.0 } else { 0.0 });
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if icon_btn(ui, "gear", crate::i18n::tr("Settings"), false, p) {
+                        acts.push(Act::Settings);
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(version).size(12.0).color(p.faint)).on_hover_text(format!("{APP_TITLE} {}", env!("CARGO_PKG_VERSION")));
+                    // what waits on the remote, left of the version (`App::sync_chip`)
+                    ui.add_space(2.0);
+                    self.sync_chip(ui, p, acts);
+                });
+            });
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 0 })).show(ui, |ui| match self.left_view {
+            LeftView::Files => {
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - 4.0 * 32.0) / 2.0).max(0.0));
+                    if icon_btn(ui, "new-note", crate::i18n::tr("New note"), false, p) {
+                        acts.push(Act::NewNote(PathBuf::new()));
+                    }
+                    if icon_btn(ui, "folder-plus", crate::i18n::tr("New folder"), false, p) {
+                        acts.push(Act::NewFolder(PathBuf::new()));
+                    }
+                    if icon_btn(ui, "canvas", crate::i18n::tr("New canvas"), false, p) {
+                        acts.push(Act::NewCanvas);
+                    }
+                    if icon_btn(ui, "collapse", crate::i18n::tr("Collapse/expand all"), false, p) {
+                        acts.push(Act::CollapseAll);
+                    }
+                });
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical().id_salt("tree").auto_shrink(false).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    self.file_tree(ui, Path::new(""), 0, acts, p);
+                    self.reveal = None;
+                    let rest = ui.allocate_response(Vec2::new(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
+                    if let Some(src) = rest.dnd_release_payload::<PathBuf>() {
+                        acts.push(Act::Move((*src).clone(), PathBuf::new()));
+                    }
+                    rest.context_menu(|ui| {
+                        if ui.button(crate::i18n::tr("New note")).clicked() {
+                            acts.push(Act::NewNote(PathBuf::new()));
+                            ui.close();
+                        }
+                        if ui.button(crate::i18n::tr("New folder")).clicked() {
+                            acts.push(Act::NewFolder(PathBuf::new()));
+                            ui.close();
+                        }
+                    });
+                });
+            }
+            LeftView::Bookmarks => {
+                let cur = self.current();
+                let marks: Vec<PathBuf> = self.core.marks();
+                if marks.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));
+                }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for rel in marks {
+                    let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let git = self.core.git_mark(&rel).map(|mark| p.mark(mark));
+                    let r = tree_row(ui, &TreeRow { depth: 0, label: &name, badge: "", folder: None, selected: cur.as_ref() == Some(&rel), git }, p);
+                    if r.clicked() {
+                        acts.push(Act::Open(rel.clone(), ui.input(|i| i.modifiers.command)));
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button(crate::i18n::tr("Open in new tab")).clicked() {
+                            acts.push(Act::Open(rel.clone(), true));
+                            ui.close();
+                        }
+                        if ui.button(crate::i18n::tr("Remove bookmark")).clicked() {
+                            acts.push(Act::ToggleBookmark(rel.clone()));
+                            ui.close();
+                        }
+                    });
+                }
+            }
+            LeftView::Search => {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(crate::i18n::tr("Search…")).desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
+                if self.focus_search {
+                    r.request_focus();
+                    self.focus_search = false;
+                }
+                ui.add_space(8.0);
+                let q = self.search.to_lowercase();
+                if q.is_empty() {
+                    ui.label(RichText::new(crate::i18n::tr("Tip: #tag finds notes with that tag.")).color(p.faint));
+                    return;
+                }
+                egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
+                    let found = self.core.vault.search_hits(&q);
+                    for (i, hits) in found.iter() {
+                        let n = &self.core.vault.notes()[*i];
+                        if link_label(ui, bold(RichText::new(&n.name).size(14.0))).clicked() {
+                            acts.push(Act::Open(n.rel.clone(), false));
+                        }
+                        for h in hits {
+                            egui::Frame::new().fill(p.bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if link_label(ui, RichText::new(h).size(12.5).color(p.muted)).clicked() {
+                                    acts.push(Act::Open(n.rel.clone(), false));
+                                }
+                            });
+                        }
+                        ui.add_space(8.0);
+                    }
+                    if found.is_empty() {
+                        ui.label(RichText::new(crate::i18n::tr("No matches.")).color(p.muted));
+                    }
+                });
+            }
+        });
+    }
+
+    /// The left sidebar over the notes, for as long as the pointer is on the ribbon
+    /// (`on_ribbon`: its place, where the pointer is on it) or on the sidebar so shown:
+    /// what a closed sidebar holds is a move of the pointer away, and takes no room of a
+    /// small window. It stays while a button is held (a file is dragged) and while a menu
+    /// of it is open, and is not shown over a dialog.
+    fn peek_ui(&mut self, ctx: &egui::Context, on_ribbon: Option<Rect>, p: &Pal, acts: &mut Vec<Act>) {
+        if self.left || self.modal_open() {
+            self.peek = None;
+            return;
+        }
+        let held = ctx.input(|i| i.pointer.any_down()) || egui::Popup::is_any_open(ctx);
+        if self.peek.is_none() && !held {
+            self.peek = on_ribbon;
+        }
+        let Some(ribbon) = self.peek else { return };
+        let width = self.left_w.min(ctx.content_rect().right() - ribbon.right() - 40.0).max(120.0);
+        let rect = Rect::from_min_size(ribbon.right_top(), Vec2::new(width, ribbon.height()));
+        let on_side = egui::Area::new(Id::unique("left-peek")).order(egui::Order::Middle).fixed_pos(rect.min).show(ctx, |ui| {
+            ui.allocate_rect(rect, Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, p.side);
+            self.left_ui(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), p, acts);
+            ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, p.border));
+            ui.rect_contains_pointer(rect)
+        });
+        if !(held || on_ribbon.is_some() || on_side.inner) {
+            self.peek = None;
+        }
+    }
+}
+
+/// Whether the window `v` is a small one: under 800 points wide, or at most half as wide as
+/// its screen (to a point: a window snapped to half of a screen of an odd width). `None`
+/// where the system does not tell the width of the window.
+pub(crate) fn narrow_window(v: &egui::ViewportInfo) -> Option<bool> {
+    let width = v.inner_rect?.width();
+    Some(width < 800.0 || v.monitor_size.is_some_and(|m| width <= m.x / 2.0 + 1.0))
 }
 
 #[cfg(test)]

@@ -512,7 +512,9 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
   link or into the editor's text, and no mouse selection (hold `Shift` for the terminal's own).
 - **Partial — size.** From 100 columns both sidebars fit beside the note; below that one
   sidebar does (the one with the focus); below 60 only the panel with the focus is shown;
-  below 30×6 the screen says `"Terminal too small"`.
+  below 30×6 the screen says `"Terminal too small"`. The window closes its left sidebar at
+  half the screen's width instead, and shows it over the notes while the pointer is on the
+  ribbon; the terminal has no ribbon and no hover, and gives a sidebar the screen by focus.
 - **Not supported — `notesvault://` links** (not built): there is no URL handler; a link given
   on the command line is taken as a folder and refused.
 - **Partial — the online documentation.** `"Open online documentation"` in the palette shows

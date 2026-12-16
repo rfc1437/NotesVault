@@ -337,6 +337,8 @@ mod git_tree;
 // what waits on the remote: the colours of the file tree, the sync chip, the notice (not
 // Unix alone, unlike `git_tree`)
 mod git_sync;
+// the left sidebar in a window of half the screen: closed, and shown from the ribbon
+mod narrow_window;
 #[test]
 fn audit_desktop_restore_press_release() {
     let (v,mut app)=Vault::open("audit-swap-on-click",&[("A.md",b"original")]);

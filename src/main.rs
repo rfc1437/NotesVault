@@ -304,6 +304,10 @@ struct App {
     /// Links that name a vault several known vaults are called: each waits for a choice.
     pub(crate) link_choices: Vec<(String, Vec<PathBuf>)>,
     left: bool,
+    /// whether the window was last seen at most half as wide as its screen (`view::narrow_window`)
+    narrow: Option<bool>,
+    /// the left sidebar is shown over the notes, beside the ribbon at this place (`peek_ui`)
+    pub(crate) peek: Option<Rect>,
     right: bool,
     left_w: f32,
     left_view: LeftView,
@@ -469,6 +473,8 @@ impl App {
             links: vec![],
             link_choices: vec![],
             left: true,
+            narrow: None,
+            peek: None,
             right: false,
             left_w: 290.0,
             left_view: LeftView::Files,
@@ -2254,7 +2260,9 @@ fn main() -> eframe::Result {
     }
 
     let size = if shot.is_some() { [1500.0, 943.0] } else { [1280.0, 820.0] };
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([700.0, 420.0]).with_title(APP_TITLE).with_drag_and_drop(true);
+    // (as narrow as half of a small screen and less: 640 points on a laptop panel of 1280,
+    // where the left sidebar closes; `view::narrow_window`)
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([480.0, 420.0]).with_title(APP_TITLE).with_drag_and_drop(true);
     // Inside the macOS app bundle the Dock shows the bundle's icon, which the system styles like
     // every other app (Liquid Glass). An empty icon keeps eframe from replacing it with a picture.
     // Elsewhere (cargo run, Windows, Linux) the window gets our icon instead of eframe's logo.

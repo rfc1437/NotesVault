@@ -818,7 +818,7 @@ impl App {
     // ponytail: hidden whole, wherever the thing on top stands; compare the rectangles if a
     // page should stay visible beside a small menu
     fn web_covered(&self, ctx: &egui::Context) -> bool {
-        self.modal_open() || self.devtools || self.error.is_some() || self.core.vault.watch_error().is_some() || egui::Popup::is_any_open(ctx)
+        self.modal_open() || self.devtools || self.peek.is_some() || self.error.is_some() || self.core.vault.watch_error().is_some() || egui::Popup::is_any_open(ctx)
     }
 
     /// Whether something is open that takes the keys and stands before the window until
