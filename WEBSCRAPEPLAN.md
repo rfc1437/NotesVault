@@ -252,6 +252,8 @@ Steps 1–3 are a usable feature without step 4.
 - No clicking, typing or scrolling in a page: one address in, one page out.
 - A plain HTTP fetch as a fallback for Linux and the terminal (no scripts, no pictures) is
   possible later on the same `web::Host`; not part of this plan.
+- A real web view for the Linux window, which gives it these tools too, is planned in
+  [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md).
 
 ## 9. Left open
 
