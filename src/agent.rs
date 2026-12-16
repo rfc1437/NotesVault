@@ -846,6 +846,7 @@ impl App {
             })
         };
         egui::ScrollArea::vertical().id_salt("agent settings").auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - crate::SETTINGS_GUTTER);
             ui.add(egui::Label::new(RichText::new(tr("The agent sends your messages, and the notes it reads for them, to the endpoint you name here. With web access on, what it searches for goes to the search engine and the addresses it opens to their sites, and what comes back (results, the text of pages) goes to the endpoint as notes do. Nothing is sent before you send a message.")).size(12.5).color(p.muted)).wrap());
             ui.add_space(8.0);
             let imported = form.imported.clone().unwrap_or_else(|| tr("Take over a model opencode is set up with on this machine: its address, key, model and context size.").to_string());

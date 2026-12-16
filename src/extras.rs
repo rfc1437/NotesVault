@@ -669,7 +669,9 @@ impl App {
         egui::ScrollArea::vertical()
             .id_salt("hotkeys")
             .max_height(ui.available_height())
+            .auto_shrink([false, true])
             .show(ui, |ui| {
+                ui.set_max_width(ui.available_width() - crate::SETTINGS_GUTTER);
                 for (name, default, _) in commands() {
                     if md::fuzzy(&q, name).is_none() {
                         continue;

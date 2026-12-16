@@ -197,6 +197,8 @@ enum Act {
 
 /// How large the settings are, where the window has the room.
 const SETTINGS_SIZE: Vec2 = Vec2::new(900.0, 620.0);
+/// What the settings leave free at their right edge, for a scroll bar to lie in.
+pub(crate) const SETTINGS_GUTTER: f32 = 16.0;
 
 /// The page of the settings that is the agent's (`App::agent_settings_ui`).
 const AGENT_PAGE: usize = 7;
@@ -2595,7 +2597,10 @@ impl App {
                                     ui.label(RichText::new(desc).size(12.5).color(p.muted));
                                 }
                             });
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| add(ui));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(SETTINGS_GUTTER);
+                                add(ui)
+                            });
                         });
                         ui.add_space(6.0);
                         ui.separator();
