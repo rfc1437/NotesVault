@@ -214,7 +214,11 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
       killed with `SIGKILL` mid-request leaves nothing.
 2. **Terminal**: `notes-vault-tui` installs the same host, pumped from its loop; its
    settings row. The gap in TUIGAP.md shrinks to "no pictures shown".
-3. **Docs**: `agent.md` (Linux needs Ladybird; the limit of §4.4), `web-viewer.md` (Linux
+2a. **Obscura as a second browser** (§9): the second driver in the helper, found and chosen
+   by `notes-web`, the settings line. Tests against a fake `obscura` program; the real one
+   in ignored tests.
+3. **Docs**: `agent.md` (Linux needs Ladybird or Obscura; the limit of §4.4, and that
+   Obscura keeps private addresses out by itself), `web-viewer.md` (Linux
    unchanged, one line why), README, TUIGAP.md, PRIVACY.md (Ladybird is started unseen on
    an empty profile for each request and ended after it; pages the agent opens are loaded
    by it; what it cannot be held to).
@@ -286,3 +290,36 @@ That plan holds the shared parts and says where this one comes in: the core and 
 (its steps 1–2) first, then steps 1–2 of this plan, which make `crates/notes-web` (its
 §5.2) and the first real browser, then its `wry` browsers for Windows and macOS (its step
 3) and the screenshots (its step 4).
+
+## 9. Obscura, the second browser (decided 2026-12-16, built after steps 1–2)
+
+[Obscura](https://github.com/h4ckf0r0day/obscura) is a headless engine in Rust (V8, its own
+DOM, layout and paint; Apache-2.0). Tried as v0.2.9 on the machine of the spikes: up in
+7 ms, 26 MiB idle and 135–214 MiB with a page, no call home, needs libc only; react.dev and
+Wikipedia render, screenshots are real but approximate. It refuses private, loopback and
+link-local addresses by itself, also a public name that resolves to one and what a page
+fetches — what Ladybird cannot (§4.4).
+
+- **A program the user installs** (AUR `obscura-browser-bin`; 70 MB), never linked in and
+  never shipped by us. Found like Ladybird: a path in the settings, else `obscura` on `PATH`.
+- **A second driver in `notes-vault-web`**, behind the same lines of `proto`: one
+  `obscura --user-agent <ours> fetch <url> --timeout <n> --eval <script> [-s <png>]` per
+  request, in an empty temp folder, without `--storage-dir`. The script is `extract.js`;
+  the address the page ended at is its `location.href`. The process ends by itself; the
+  helper still ends it with its session when stdin closes. No new crate.
+- **An honest name.** The standard build only, never `--stealth` or a `-stealth` build, and
+  always our own user agent (`Mozilla/5.0 (X11; Linux <arch>) Obscura/<version>
+  NotesVault`): by default it says it is Chrome on Windows, which the app must not do. (Its
+  `Sec-Ch-Ua` headers still name Chrome; no switch found. Stated in the docs.) With an
+  honest name DuckDuckGo, Brave, Startpage and Wikipedia gave results, Bing and Google none.
+- **Which one**: Ladybird where both are found (a real browser, true pictures); a setting
+  picks the other. The settings line names the one in use.
+- **Whole-page picture**: `OBSCURA_SHOT_H` set from the height the script reports (a second
+  call), capped as in WEBSCRAPEPLAN §5.2.
+- **Its version** is asked at the start (`obscura --version`; a build from the sources of
+  v0.2.9 answers `obscura 0.1.0-dev+96b4956`, so the number is shown, never compared); flags that are gone cost the
+  feature, never the app (§6).
+- **Risk, stated in the docs**: page scripts run in the engine's own process without a
+  sandbox; one process per request, an empty folder and no storage are the guard.
+- **Later, not in this step**: the same driver would give a terminal on Windows and macOS
+  its web tools (the helper is Linux only today).
