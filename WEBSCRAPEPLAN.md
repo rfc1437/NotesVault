@@ -29,7 +29,7 @@ Ladybird.** Nothing else is begun: no step is half done in the tree.
 | 11 | This plan, step 4: screenshots, `vision`, pictures in a result | open |
 | 12 | This plan, step 6: the docs (§7), with the scene for the screenshot | open |
 
-(Beside the row: `36e1394` formatted the whole workspace, and a commit after `4d29d52`
+(Beside the row: `36e1394` formatted the whole workspace, and `69e9f3c`
 makes the tests leave nothing in `/tmp`.)
 
 **To know before going on**
