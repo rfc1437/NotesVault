@@ -93,14 +93,6 @@ impl Run {
         File::from(self.master.try_clone().unwrap()).write_all(keys).unwrap();
     }
 
-    /// The terminal has this size from now on; the program is told (SIGWINCH).
-    fn resize(&self, cols: u16, rows: u16) {
-        use std::os::fd::AsRawFd;
-        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
-        // SAFETY: a valid size for a descriptor of ours
-        assert_eq!(unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) }, 0, "{}", std::io::Error::last_os_error());
-    }
-
     /// The note is edited (" world" typed at its end) and the edit not saved yet: the
     /// program is told to end before the autosave is due. (Esc alone is taken for a key
     /// only after a moment; the text is on the screen before.)
@@ -132,20 +124,6 @@ impl Run {
 
     fn note(&self) -> String {
         fs::read_to_string(self.vault.join("Welcome.md")).unwrap()
-    }
-
-    /// The program is stopped (as after Ctrl-z: the state `T` of the process).
-    fn is_stopped(&self) -> bool {
-        let stat = fs::read_to_string(format!("/proc/{}/stat", self.child.id())).unwrap();
-        stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('T'))
-    }
-
-    /// Continue the stopped program (`fg`), and wait until it runs and has taken the
-    /// terminal again: a key sent before that would be the terminal's own (canonical mode
-    /// takes a Ctrl-z for itself), and never reach the program.
-    fn go_on(&self) {
-        self.signal(libc::SIGCONT);
-        wait("the program runs again", || !self.is_stopped() && modes(&self.slave) == (false, false));
     }
 }
 
