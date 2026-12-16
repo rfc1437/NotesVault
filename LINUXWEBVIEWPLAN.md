@@ -223,6 +223,65 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
       in other process groups): each message and its answer; the driver dies mid-answer;
       it never answers; **stdin closed → no process of the session is left**; a folder of
       a dead helper is cleared with its processes, one of a living helper is not.
+      **Done.** The crate builds on every system; on any but Linux the program says so
+      and does nothing (its code and dependencies are `cfg(target_os = "linux")`). `Start`
+      is not answered where it went well; any `Failed` ends the helper. The fake driver is
+      the test program itself (`harness = false`, its own `main`), started by the helper
+      as its `ladybird-driver`; the real Ladybird in the ignored test of the same program.
+      Met with the real one (Ladybird 2026.50.0, 2026-12-16):
+      - **Its driver closes each connection after its answer without saying so**: a
+        client that keeps connections gets "peer disconnected" at the second call. One
+        connection per call (`max_idle_connections(0)`).
+      - **The path of its socket must fit `sun_path` (107 bytes)**: the browser listens on
+        `<XDG_RUNTIME_DIR>/webdriver/session_<pid of the driver>_<UUID>`. Where that is
+        longer, the driver does not fail with an error but ends on an assertion of its own
+        (SIGTRAP: a core dump, and a crash notice on the desktop) — three times in the
+        trials, all with long runtime folders of tests (108–185 bytes), none on any other
+        path (`End`, stdin closed, a page that could not be reached, a time limit hit while
+        a page loads: no core dump over a run of the ignored test). So the helper does not
+        start it where the runtime folder is longer than 44 bytes, and says why
+        (`/run/user/<uid>` is 14); and its runtime folder is the user's, not one in the
+        helper's folder as planned (that one was too long). A driver that is killed leaves
+        its socket there, also one that hangs or dies before it answered `POST
+        /session` (the socket is made before that answer). The helper notes the driver's
+        pid in its folder at its start and, where that driver lives no more, deletes the
+        sockets of that pid that are no older than the folder's token; also for a helper
+        killed before.
+      - **A page that cannot be reached loads without an error**: `POST /url` answers
+        `null`, the address is `about:error`, and the title of that page says why ("Can’t
+        reach 127.0.0.1:1"). The helper answers `Failed` with that title.
+      - **Ladybird's renderer names no folder on its command line, and Ladybird starts its
+        programs (`ladybird-net`, `-render`, `-gpu`, `-image`) with an environment of its
+        own**: a few variables of the driver's are handed on (`XDG_*`, `PATH`, `HOME`,
+        `LANG`, …), any other is dropped. What changes in §4.2 — **ownership is proven
+        before any signal**: a helper's own processes are those of its session (no other
+        process can be in it while it lives). Those of a helper that was killed are those
+        that carry its **token**: 128 random bits, written into its folder (`token`, 0600)
+        before the driver is started, and given to the driver as one more entry of
+        `XDG_DATA_DIRS` (`<folder>/token-<token>`, a folder that is not there), which all
+        of Ladybird's programs carry (seen with the real one; pages are drawn as before).
+        A process whose environment does not hold that exact entry — that names the
+        folder, that is in a session whose id was the dead helper's pid, that is another
+        user's — is never signalled: a Ladybird left behind is the lesser evil. The same
+        for its socket (above).
+      - **Starting and ending are under one lock**: the end takes it for good; making the
+        folder, starting the driver and noting it are done holding it. What the start
+        made is ended, or is not made at all (stdin closed during the start).
+      - **The folder is made anew, and only in a base that is the user's alone**:
+        `<runtime dir>/notes-vault` (or `<temp>/notes-vault-<uid>` without a runtime
+        dir), made 0700, and refused where it is a link, someone else's, or open to
+        others. One there with this helper's pid (a killed helper's, the pid used again)
+        is cleared with the others first; the folder is then made exclusively.
+      - `pageLoad` and `script` limits and `unhandledPromptBehavior: dismiss` are taken as
+        given. Start to loaded (`file://` fixture) 215–390 ms, the script 7–15 ms, the
+        view's picture 60–100 ms (1280×800, 530 KB), the whole page 30–40 ms; ended 20 ms
+        after `End` or stdin closed. **The end has one deadline, 700 ms**, within the
+        second the app gives the helper before it kills it: `DELETE /session` until 200 ms
+        (a driver busy loading does not answer it), the browser's programs given until
+        330 ms to end by themselves after a closed session, `SIGTERM` to what is left,
+        `SIGKILL` at 480 ms, the processes waited for until 700 ms, then the folder. The
+        default tests hold the helper to the app's second (a child that ignores
+        `SIGTERM` included).
    3. The `ladybird` module, the host installed in the window, the setting, the line when
       Ladybird or the helper is missing, packaging. To settle here: a download address; a
       page that never finishes loading. The real Ladybird in ignored tests, also: the app

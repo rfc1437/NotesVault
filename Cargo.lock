@@ -4605,6 +4605,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "notes-web-runner"
+version = "0.4.2"
+dependencies = [
+ "libc",
+ "notes-web",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "notify"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

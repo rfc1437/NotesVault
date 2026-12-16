@@ -1,0 +1,34 @@
+[package]
+name = "notes-web-runner"
+version = "0.4.2"
+edition = "2024"
+description = "The program that drives Ladybird for the web tools of Notes Vault's agent on Linux"
+license = "MIT"
+publish = false
+
+# Started by the app for one request of the agent's web tools (LINUXWEBVIEWPLAN §4.2); it
+# keeps Ladybird's programs and ends all of them, so that the app links no HTTP client for
+# it and a browser that hangs ends this program and nothing else. Linux only: on the other
+# systems it builds to a program that says so and does nothing.
+[[bin]]
+name = "notes-vault-web"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# what the app and this program tell each other (`notes_web::proto`), and the time limits
+notes-web.workspace = true
+serde_json.workspace = true
+# WebDriver on 127.0.0.1: plain HTTP, no TLS and no JSON feature (the build has ureq already)
+ureq = { version = "3.5", default-features = false }
+# `setsid` and `kill` (the version the build has already)
+libc = "0.2"
+
+# The tests start this program against a fake driver, which is the test program itself
+# (`tests/helper.rs`): its own `main`, so that it can be started as that driver.
+[[test]]
+name = "helper"
+path = "tests/helper.rs"
+harness = false

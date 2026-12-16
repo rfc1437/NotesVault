@@ -10,9 +10,12 @@ publish = false
 default-run = "notes-vault"
 
 [features]
-# The tests that depend on real time (they wait, measure how long something took, or run
-# against another process that holds a lock) are run only with this: `cargo test` alone runs
-# none of them, so that it never fails for a machine that is busy.
+# The tests of the app that depend on real time (they wait, measure how long something took,
+# or run against another process that holds a lock) are run only with this, so that
+# `cargo test` never fails for a machine that is busy. One bound is held in the default run
+# all the same, as it is a promise and not a measure: the helper of the web tools
+# (`crates/notes-web-runner`) ends within the second the app gives it, with its own end
+# planned for 700 ms.
 timing-tests = []
 
 [dependencies]
@@ -73,16 +76,17 @@ opt-level = 3
 winresource = "0.1.34"
 
 [workspace]
-members = ["crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git", "crates/notes-web", "crates/notes-ios"]
+members = ["crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git", "crates/notes-web", "crates/notes-web-runner", "crates/notes-ios"]
 # the patched editor (`[patch.crates-io]` below) is third-party code kept in the repo, not ours
 exclude = ["vendor/edtui", "vendor/libgit2-sys"]
-# `cargo build` makes all three programs (the window's, `notes-vault-tui`, and
-# `notes-vault-script`, which runs the scripts of a vault for both), `cargo test` tests all
-# nine crates; `cargo run` starts the window (`default-run`), which finds the script runner
+# `cargo build` makes all four programs (the window's, `notes-vault-tui`,
+# `notes-vault-script`, which runs the scripts of a vault for both, and `notes-vault-web`,
+# which drives Ladybird for the agent's web tools on Linux and does nothing elsewhere),
+# `cargo test` tests all ten crates; `cargo run` starts the window (`default-run`), which finds the script runner
 # next to itself once `cargo build` made it. `crates/notes-ios` (what the iPhone and iPad
 # app links, `apple/`) is a member that is not among them: a desktop `cargo build` does not
 # make it, `--workspace` (clippy, the tests) covers it on the host.
-default-members = [".", "crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git", "crates/notes-web"]
+default-members = [".", "crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git", "crates/notes-web", "crates/notes-web-runner"]
 
 # Clippy's findings are errors, not warnings, in all of them (`[lints] workspace = true`);
 # the commit gate (AGENTS.md) runs clippy with `-D warnings` on top, for the compiler's own
@@ -101,6 +105,9 @@ notes-script = { path = "crates/notes-script" }
 notes-agent = { path = "crates/notes-agent" }
 # git for a vault: the repository it is in, read and changed in-process
 notes-git = { path = "crates/notes-git" }
+# the web for the agent: the browser, the requests and the script that reads a page (the
+# program that drives Ladybird on Linux, `crates/notes-web-runner`, is no dependency of anything)
+notes-web = { path = "crates/notes-web" }
 # the terminal frontend: ratatui draws, crossterm talks to the terminal (the backend of this
 # ratatui release for crossterm 0.29, which edtui 0.11 uses as well)
 crossterm = "0.29.0"
