@@ -11,8 +11,14 @@ core/UI split through an interface of the core, a palette entry per command, TUI
 ## 1. Verdict
 
 **Feasible on Windows and macOS** (where the window has a web view), with moderate work and
-two points to prove first (§3). **Not available** in the terminal, on Linux and on iPhone:
-no web view there (Linux, terminal), no agent at all (iPhone). Those are documented gaps.
+two points to prove first (§3). **Feasible on Linux, in the window and in the terminal,**
+where a Chromium-family browser is installed: it is started unseen and driven over its
+DevTools protocol, which is [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md). That is the
+simplest of the three and is built **first** (§6). **Not available** on iPhone (no agent
+there) and in a terminal on Windows or macOS.
+
+The findings below are those of the `wry` view of Windows and macOS; what the Linux browser
+does instead is in LINUXWEBVIEWPLAN §4.
 
 | Question | Finding |
 | --- | --- |
@@ -62,8 +68,12 @@ model ──web_search / web_fetch──▶ notes-agent (Agent::call)
                           notes_core::web::Host   ← trait in the core
                                     │ ticket
                                     ▼
-                    src/webscrape.rs (window only): one unseen wry view
+                    crates/notes-web: the Host on a `Browser`, one request at a time
                     load → settle → extract.js → screenshot → Page
+                                    │ trait Browser
+                 ┌──────────────────┴───────────────────┐
+     src/webscrape.rs (window, Windows          notes-web `cdp` (Linux, window and
+     and macOS): one unseen wry view            terminal): an installed browser, unseen
                                     │
         Agent::watch takes the ticket ──▶ tool result: Markdown (+ image)
 ```
@@ -84,8 +94,9 @@ pub trait Host: std::any::Any {
 }
 ```
 
-- `Core::web: Option<Box<dyn Host>>`, installed by a frontend that has a web view
-  (`None` in the terminal and on Linux).
+- `Core::web: Option<Box<dyn Host>>`, installed by a frontend that has a browser to give:
+  the window on Windows and macOS (its web view), the window and the terminal on Linux
+  where a browser was found (LINUXWEBVIEWPLAN). `None` elsewhere.
 - **Engines.** `pub struct Engine { name, url }`, `url` with `{}` for the query
   (percent-encoded). Defaults, in this order: DuckDuckGo `https://html.duckduckgo.com/html/?q={}`
   (the script-free page: stable to scrape), Brave `https://search.brave.com/search?q={}`,
@@ -105,10 +116,32 @@ pub trait Host: std::any::Any {
 - `fn unwrap_redirect(&str) -> String`: engine redirect links to their target
   (`duckduckgo.com/l/?uddg=…`, `google.com/url?q=…`, `bing.com/ck/a…` left as is).
 
-### 5.2 Window: `src/webscrape.rs` (new, `cfg(any(macos, windows))`)
+### 5.2 The shared part: `crates/notes-web` (new)
 
-Implements `web::Host`; installed in `App::new` beside the agent. Pumped once a frame from
-where `sync_webviews` is called (it needs `&eframe::Frame` to build the view).
+The terminal uses it too, so none of it lives in `src/`. Depends on `notes-core` and
+`serde_json` (and on Linux `libc`, for LINUXWEBVIEWPLAN's `cdp`).
+
+- **`trait Browser { load, eval, shoot, poll }`**: calls that never wait, and a `poll` that
+  hands out what happened since. It fits a `wry` view (callbacks on the main thread) and
+  the Linux browser (a reader thread and a channel) alike, and the state machine is tested
+  with a fake, without any browser (GUI tests run headless).
+- **The `Host`** on a `Browser`: implements `web::Host`, pumped by the frontend (the window
+  once a frame, the terminal from its loop). `pump` says when it wants to be called again.
+- **One request at a time**, the rest queued. State machine per request:
+  `Loading` (until the page says it has loaded; 20 s limit) → `Settling` (800 ms for client
+  rendering) → `Extracting` (script of §5.3; 5 s) → `Shooting` (only if asked; 10 s) →
+  done. Any limit hit: `Err("The page did not load in time.")` etc. — but text already
+  extracted is given even where the screenshot fails (say so in the Markdown's last line).
+- **Pictures**: what a browser shot is scaled down to at most 1280 px wide with the `image`
+  crate and encoded as PNG; where it is still over 1 MB, JPEG at 80. (`image` becomes a
+  dependency of this crate; it is in the build.)
+- The browser is dropped after 10 minutes idle and with the vault.
+
+### 5.2a Window, Windows and macOS: `src/webscrape.rs` (new, `cfg(any(macos, windows))`)
+
+The `Browser` on a `wry` view; the host of §5.2 on it is installed in `App::new` beside the
+agent and pumped from where `sync_webviews` is called (it needs `&eframe::Frame` to build
+the view). While a request runs: `ctx.request_repaint_after(100 ms)`.
 
 - **One view**, built at the first request, dropped after 10 minutes idle and with the
   vault. Builder: `with_incognito(true)` (none of the cookies or sign-ins of the user's web
@@ -116,15 +149,7 @@ where `sync_webviews` is called (it needs `&eframe::Frame` to build the view).
   `with_navigation_handler` (only what `allowed_url` takes), `with_new_window_req_handler`
   → `Deny`, `with_download_started_handler` → `false`, `with_on_page_load_handler` → sends
   `Finished` over an `mpsc` channel and `ctx.request_repaint()`. JavaScript stays on.
-- **One request at a time**, the rest queued. State machine per request:
-  `Loading` (until `Finished`; 20 s limit) → `Settling` (800 ms for client rendering) →
-  `Extracting` (script of §5.3; 5 s) → `Shooting` (only if asked; 10 s) → done. Any limit
-  hit: `Err("The page did not load in time.")` etc. — but text already extracted is given
-  even where the screenshot fails (say so in the Markdown's last line). While a request
-  runs: `ctx.request_repaint_after(100 ms)`.
-- Put the view behind a small trait (`trait Browser { load, eval, shoot, poll }`) so the
-  state machine is tested with a fake, without a web view (GUI tests run headless).
-- **Screenshots**, a module per system:
+- **Screenshots** (`shoot`), a module per system:
   - Windows: `CallDevToolsProtocolMethod("Page.captureScreenshot", {"format":"png"})`;
     `Full` adds `"captureBeyondViewport": true` with a clip from
     `Page.getLayoutMetrics`, height capped at 8000 px. New direct dependencies
@@ -134,10 +159,14 @@ where `sync_webviews` is called (it needs `&eframe::Frame` to build the view).
     `WKSnapshotConfiguration`, `block2`; `objc2-app-kit` `NSImage`,
     `NSBitmapImageRep`) → PNG bytes. `Full`: `rect` of the configuration over the
     document height, same cap.
-  - Both: scale down to at most 1280 px wide with the `image` crate, re-encode PNG; where
-    it is still over 1 MB, JPEG at 80.
 
-### 5.3 The extractor: `src/webscrape/extract.js` (new, `include_str!`)
+### 5.2b Linux, window and terminal
+
+The `Browser` over the DevTools protocol of an installed browser, in `notes-web` itself:
+LINUXWEBVIEWPLAN §4.1–4.3. The same host on it; the window installs it in `App::new`, the
+terminal at its start.
+
+### 5.3 The extractor: `crates/notes-web/src/extract.js` (new, `include_str!`)
 
 One synchronous function (WebView2 does not await promises), wrapped in `try/catch`
 (exceptions are swallowed by `wry`), returning `JSON.stringify({title, url, markdown})`.
@@ -151,8 +180,9 @@ One synchronous function (WebView2 does not await promises), wrapped in `try/cat
   done on the Rust side), images as `![alt](src)`, tables as pipe tables, `pre`/`code`
   fenced, blockquotes, `<br>`. Whitespace collapsed, at most one empty line.
 - Hard cap inside the script: 400 000 characters (the Rust side cuts further).
-- Own code, a few hundred lines, tested from Rust against HTML fixtures through the real
-  view in an ignored test (`cargo test -- --ignored web_extract`), not in the default run.
+- Own code, a few hundred lines, tested from Rust against HTML fixtures through a real
+  browser in an ignored test (`cargo test -- --ignored web_extract`), not in the default
+  run. One script for all three browsers.
 
 ### 5.4 Agent: tools (`crates/notes-agent/src/tools.rs`, `lib.rs`, `allow.rs`)
 
@@ -199,7 +229,8 @@ One synchronous function (WebView2 does not await promises), wrapped in `try/cat
 ### 5.6 Commands and settings UI
 
 - `Command::AgentWeb(bool)` + palette **Agent: Toggle web access** (window and terminal;
-  in the terminal it says that web access needs the window — see §7).
+  where there is no host it says why: no browser found on Linux, or that web access needs
+  the window in a terminal on Windows or macOS — see §7).
 - Settings → AI agent: **Web access** switch, **Search engine** (pick the default),
   the engine list (add, edit, remove, reset), **The model reads pictures**.
 - `Change::ALL`, `label()`, i18n strings (`i18n.rs`) for all of the above.
@@ -208,7 +239,8 @@ One synchronous function (WebView2 does not await promises), wrapped in `try/cat
 
 Each: implement, tests of what changed, clippy gate, one commit on `main`.
 
-0. Spike (§3). Write its four answers into §9.
+0. Spike (§3). Write its four answers into §9. Points 1–3 are of Windows and macOS and
+   are needed before step 3 only; Linux has its own (LINUXWEBVIEWPLAN step 0).
 1. Core: `web.rs` (types, `Host`, engines, `allowed_url`, `unwrap_redirect`), settings,
    `web_address` on the engine list. Tests: URL rules (each refused form), templates,
    settings round trip. `notes-ios`/`notes-tui` compile with `Core::web = None`.
@@ -216,17 +248,22 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
    asking rules, preamble, `offset`. Tests with a stub `Host` (feature `test-hooks`): asked
    before the first call, session-at-most, unknown address asked again, refused URLs,
    cut and continued results, ticket dropped on stop, tools absent without a host.
-3. Window: `webscrape.rs` with `Browser` trait, state machine, `extract.js`, the real
-   `wry` browser; settings UI and the palette command. Tests: state machine on the fake
-   (time limits, queue, failure texts); ignored tests on the real view.
-4. Screenshots: the two capture modules, scaling, `Given`, `vision`, the two wire forms,
+   With it: the settings UI of the window and the palette command (§5.6).
+- **Then LINUXWEBVIEWPLAN steps 1–2**: `notes-web` (the `Browser` trait, the host with its
+  state machine, `extract.js`) and the Linux browser, in the window and the terminal. This
+  is the first real browser: the feature works on Linux from here on, text only.
+3. Windows and macOS: `webscrape.rs`, the `wry` browser on the trait that is there. Tests:
+   ignored tests on the real view (the state machine has its own since `notes-web`).
+4. Screenshots: `shoot` of all three browsers (the two capture modules; Linux:
+   `Page.captureScreenshot`), scaling, `Given`, `vision`, the two wire forms,
    history trimming, `shot` in `ToolUse` and its thumbnail. Tests: trimming, estimate,
    store round trip; live tests per §3.4.
 5. Terminal: the settings rows (engine list and switch are shared settings) and the
-   palette entry; the gap in TUIGAP.md.
+   palette entry; the gap in TUIGAP.md. (Its host is LINUXWEBVIEWPLAN step 2.)
 6. Docs (§7), with a `--screenshot` scene of a session that used `web_search`.
 
-Steps 1–3 are a usable feature without step 4.
+Steps 1–2 with the Linux steps are a usable feature on Linux; step 3 brings Windows and
+macOS; step 4 is not needed for either.
 
 ## 7. Docs to change
 
@@ -236,9 +273,11 @@ Steps 1–3 are a usable feature without step 4.
   §8. `docs/features/web-viewer.md`: the engine setting.
 - `PRIVACY.md`: with web access on, the agent sends search queries to the chosen engine
   and loads the pages it opens, in a private view without your sign-ins; what it reads goes
-  to your model endpoint. Off by default.
-- `README.md` feature list; `TUIGAP.md` (Agent: web tools need the window on Windows or
-  macOS); `IPHONEGAP.md` unchanged (no agent there).
+  to your model endpoint. Off by default. (On Linux the view is a browser of the system,
+  started unseen: the words for it are LINUXWEBVIEWPLAN step 3.)
+- `README.md` feature list; `TUIGAP.md` (Agent: the web tools work in the terminal on Linux
+  with an installed browser; pictures are not shown; no web tools in a terminal on Windows
+  or macOS); `IPHONEGAP.md` unchanged (no agent there).
 
 ## 8. Limits to state, not to solve
 
@@ -250,10 +289,11 @@ Steps 1–3 are a usable feature without step 4.
   address, the address rules, hidden text skipped, the wrapper line, and git push staying
   session-bound. That is mitigation, not proof; the docs say it plainly.
 - No clicking, typing or scrolling in a page: one address in, one page out.
-- A plain HTTP fetch as a fallback for Linux and the terminal (no scripts, no pictures) is
-  possible later on the same `web::Host`; not part of this plan.
-- A real web view for the Linux window, which gives it these tools too, is planned in
-  [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md).
+- On Linux the tools need an installed Chromium-family browser (not one from Flatpak or
+  Snap, not Firefox): LINUXWEBVIEWPLAN §2. A plain HTTP fetch where none is found (no
+  scripts, no pictures) is possible later on the same `web::Host`; not part of this plan.
+- Web pages *in a tab* of the Linux window are another matter and not sure:
+  [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md) §3.
 
 ## 9. Left open
 
