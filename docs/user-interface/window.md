@@ -38,7 +38,7 @@ whenever you resize the window from one to the other. A window is small when it 
 points wide, or at most half as wide as the screen. **Toggle
 left sidebar** shows or hides it at any size.
 
-While it is closed, move the pointer onto the [ribbon](#ribbon): the sidebar is shown over
+While it is closed, rest the pointer on the [ribbon](#ribbon) for a moment: the sidebar is shown over
 the note area for as long as the pointer is on the ribbon or the sidebar, and goes when the
 pointer leaves.
 

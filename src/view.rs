@@ -1125,12 +1125,23 @@ impl App {
     /// of it is open, and is not shown over a dialog.
     fn peek_ui(&mut self, ctx: &egui::Context, on_ribbon: Option<Rect>, p: &Pal, acts: &mut Vec<Act>) {
         if self.left || self.modal_open() {
-            self.peek = None;
+            (self.peek, self.peek_since) = (None, None);
             return;
         }
         let held = ctx.input(|i| i.pointer.any_down()) || egui::Popup::is_any_open(ctx);
-        if self.peek.is_none() && !held {
-            self.peek = on_ribbon;
+        // (shown once the pointer rested on the ribbon for `PEEK_DELAY`: not for a pointer
+        // that crosses the ribbon, or clicks one of its buttons and goes)
+        match on_ribbon.filter(|_| self.peek.is_none() && !held) {
+            Some(ribbon) => {
+                let now = ctx.input(|i| i.time);
+                let rested = now - *self.peek_since.get_or_insert(now);
+                if rested >= PEEK_DELAY {
+                    self.peek = Some(ribbon);
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(PEEK_DELAY - rested));
+                }
+            }
+            None => self.peek_since = None,
         }
         let Some(ribbon) = self.peek else { return };
         let width = self.left_w.min(ctx.content_rect().right() - ribbon.right() - 40.0).max(120.0);
@@ -1147,6 +1158,9 @@ impl App {
         }
     }
 }
+
+/// How long the pointer rests on the ribbon before the closed left sidebar is shown, in seconds.
+const PEEK_DELAY: f64 = 0.2;
 
 /// Whether a window `width` points wide is a small one: under 800 points, or at most half
 /// as wide as its screen of the size `monitor` (to a point: a window snapped to half of a

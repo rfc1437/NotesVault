@@ -308,6 +308,8 @@ struct App {
     narrow: Option<bool>,
     /// the left sidebar is shown over the notes, beside the ribbon at this place (`peek_ui`)
     pub(crate) peek: Option<Rect>,
+    /// since when the pointer rests on the ribbon, by the clock of the frames (`peek_ui`)
+    peek_since: Option<f64>,
     right: bool,
     left_w: f32,
     left_view: LeftView,
@@ -475,6 +477,7 @@ impl App {
             left: true,
             narrow: None,
             peek: None,
+            peek_since: None,
             right: false,
             left_w: 290.0,
             left_view: LeftView::Files,
