@@ -1,12 +1,13 @@
 use super::*;
 
 /// The window of a test: 1000 points wide on a screen of `monitor` points, the pointer
-/// moved to `at`. Tells whether the file "Beta" of the tree is drawn.
+/// moved to `at`. As on Wayland, the system tells no rectangle of the window on the screen. Tells whether the file "Beta" of the tree is drawn.
 fn frame(app: &mut App, ctx: &egui::Context, monitor: f32, at: Option<Pos2>) -> bool {
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
     let mut input = egui::RawInput { focused: true, screen_rect: Some(rect), events: at.map(egui::Event::PointerMoved).into_iter().collect(), ..Default::default() };
     let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
-    (info.inner_rect, info.monitor_size) = (Some(rect), Some(Vec2::new(monitor, 1200.0)));
+    // (no `inner_rect`: Wayland tells none, and the width is not to be read from it)
+    info.monitor_size = Some(Vec2::new(monitor, 1200.0));
     let mut frame = eframe::Frame::_new_kittest();
     let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
     out.textures_delta.clear();
@@ -29,11 +30,8 @@ fn the_left_sidebar_is_closed_in_a_window_of_half_the_screen() {
     assert!(frame(&mut app, &ctx, 1600.0, None) && app.left, "wide again: open");
 
     // under 800 points the window is a small one on any screen, and where none is told
-    let window = |width: f32, monitor: Option<f32>| {
-        let inner_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 700.0)));
-        crate::view::narrow_window(&egui::ViewportInfo { inner_rect, monitor_size: monitor.map(|m| Vec2::new(m, 1200.0)), ..Default::default() })
-    };
-    assert_eq!([window(799.0, Some(1280.0)), window(799.0, None), window(800.0, Some(1280.0)), window(800.0, None)], [Some(true), Some(true), Some(false), Some(false)]);
+    let window = |width: f32, monitor: Option<f32>| crate::view::narrow_window(width, monitor.map(|m| Vec2::new(m, 1200.0)));
+    assert_eq!([window(799.0, Some(1280.0)), window(799.0, None), window(800.0, Some(1280.0)), window(800.0, None)], [true, true, false, false]);
 
     let (_vault, mut app) = Vault::open("narrow-start", &[("Alpha.md", b"a"), ("Beta.md", b"b")]);
     assert!(!frame(&mut app, &egui::Context::default(), 2400.0, None) && !app.left, "started narrow: closed");

@@ -177,7 +177,7 @@ impl eframe::App for App {
         // a wider one with it open: at the start, and whenever a resize crosses that width
         // (not in a screenshot run, whose pictures are not to depend on the screen)
         if self.shot.is_none()
-            && let Some(narrow) = ctx.input(|i| narrow_window(i.viewport()))
+            && let narrow = narrow_window(ctx.content_rect().width(), ctx.input(|i| i.viewport().monitor_size))
             && self.narrow.replace(narrow) != Some(narrow)
         {
             self.left = !narrow;
@@ -1148,12 +1148,13 @@ impl App {
     }
 }
 
-/// Whether the window `v` is a small one: under 800 points wide, or at most half as wide as
-/// its screen (to a point: a window snapped to half of a screen of an odd width). `None`
-/// where the system does not tell the width of the window.
-pub(crate) fn narrow_window(v: &egui::ViewportInfo) -> Option<bool> {
-    let width = v.inner_rect?.width();
-    Some(width < 800.0 || v.monitor_size.is_some_and(|m| width <= m.x / 2.0 + 1.0))
+/// Whether a window `width` points wide is a small one: under 800 points, or at most half
+/// as wide as its screen of the size `monitor` (to a point: a window snapped to half of a
+/// screen of an odd width). The width is the one egui draws in, not that of the window's
+/// rectangle on the screen (`ViewportInfo::inner_rect`): Wayland tells no window where it
+/// stands, so there is no such rectangle there.
+pub(crate) fn narrow_window(width: f32, monitor: Option<Vec2>) -> bool {
+    width < 800.0 || monitor.is_some_and(|m| width <= m.x / 2.0 + 1.0)
 }
 
 #[cfg(test)]
