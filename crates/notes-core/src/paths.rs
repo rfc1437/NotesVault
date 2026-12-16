@@ -362,12 +362,32 @@ pub fn vault_name(v: &Path) -> String {
         .unwrap_or_else(|| v.display().to_string())
 }
 
+/// The user's home folder, as the system names it. In a test build (`test-hooks`) a folder
+/// of the test run's own (`test_hooks::run_folder`) in its place: nothing a test does, or
+/// looks at, there is in the user's home.
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    return Some(crate::test_hooks::run_folder("home"));
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    std::env::home_dir()
+}
+
+/// The home folder as the variable `HOME` names it, and none where it is not set (the
+/// window's places offered for a new vault and a clone: without it, the user chooses one).
+/// In a test build (`test-hooks`) the test run's own, as `home_dir` has it.
+pub fn home_var() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    return home_dir();
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
 /// A folder as the user typed it: blanks around it dropped, `~` (alone or before a `/`, also
 /// a `\\` on Windows) the home folder, a relative path taken from the folder the program runs
 /// in. Whether it is a vault is for opening it to tell (`Core::switch_vault`).
 pub fn typed_dir(typed: &str) -> PathBuf {
     let t = typed.trim();
-    let home = std::env::home_dir();
+    let home = home_dir();
     let rest = t
         .strip_prefix('~')
         .filter(|r| r.is_empty() || r.starts_with('/') || (cfg!(windows) && r.starts_with('\\')));
@@ -382,7 +402,9 @@ pub fn typed_dir(typed: &str) -> PathBuf {
 mod tests {
     #[test]
     fn a_typed_folder_has_the_home_for_its_tilde() {
-        let home = std::env::home_dir().unwrap();
+        // (in a test, the run's own: never the user's)
+        let home = super::home_dir().unwrap();
+        assert_ne!(Some(&home), std::env::home_dir().as_ref());
         assert_eq!(super::typed_dir("  ~/notes/v "), home.join("notes/v"));
         assert_eq!(super::typed_dir("~"), home);
         assert_eq!(

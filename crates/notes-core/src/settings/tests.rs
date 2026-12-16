@@ -2,20 +2,13 @@ use super::*;
 use std::fs;
 
 /// A folder of the test's own, gone again at its end.
-struct Dir(PathBuf);
+struct Dir(crate::test_hooks::TestDir);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("nv-settings-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        Dir(d)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        Dir(crate::test_hooks::TestDir::new(&format!(
+            "nv-settings-{name}"
+        )))
     }
 }
 
@@ -68,8 +61,8 @@ fn sample() -> Settings {
 fn round_trip() {
     let d = Dir::new("round");
     let s = sample();
-    assert!(Store::at(&d.0).save(&s).unwrap());
-    let (back, origin) = Store::at(&d.0).load();
+    assert!(Store::at(&*d.0).save(&s).unwrap());
+    let (back, origin) = Store::at(&*d.0).load();
     assert_eq!(origin, Origin::File);
     assert_eq!(back, s);
     // a path that is no text of its own (a tab in it) comes back exactly as well
@@ -78,8 +71,8 @@ fn round_trip() {
         ..Default::default()
     };
     odd.sessions.insert(PathBuf::from("/a\tb"), "0".into());
-    Store::at(&d.0).save(&odd).unwrap();
-    assert_eq!(Store::at(&d.0).load().0, odd);
+    Store::at(&*d.0).save(&odd).unwrap();
+    assert_eq!(Store::at(&*d.0).load().0, odd);
 }
 
 /// The web of the agent and the search engines are kept as they are set, and a file that
@@ -102,7 +95,7 @@ fn the_web_settings_are_kept() {
             url: "https://www.bing.com/search?q={}".into(),
         },
     ];
-    assert!(Store::at(&d.0).save(&s).unwrap());
+    assert!(Store::at(&*d.0).save(&s).unwrap());
     let m = object(&fs::read(d.0.join(FILE)).unwrap()).unwrap();
     assert_eq!(
         (
@@ -116,7 +109,7 @@ fn the_web_settings_are_kept() {
             &Value::from("https://searx.example/search?q={}")
         )
     );
-    let (back, origin) = Store::at(&d.0).load();
+    let (back, origin) = Store::at(&*d.0).load();
     assert_eq!((origin, &back), (Origin::File, &s));
     assert_eq!(
         (back.engine().name.as_str(), back.engines().len()),
@@ -127,11 +120,11 @@ fn the_web_settings_are_kept() {
 #[test]
 fn the_same_settings_are_not_written_again() {
     let d = Dir::new("same");
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     assert!(store.save(&sample()).unwrap());
     assert!(!store.save(&sample()).unwrap());
     // nor after a load of what is there
-    let mut other = Store::at(&d.0);
+    let mut other = Store::at(&*d.0);
     let (s, _) = other.load();
     assert!(!other.save(&s).unwrap());
     let mut changed = s.clone();
@@ -142,7 +135,7 @@ fn the_same_settings_are_not_written_again() {
 #[test]
 fn no_file_gives_the_defaults_of_before() {
     let d = Dir::new("none");
-    let (s, origin) = Store::at(&d.0).load();
+    let (s, origin) = Store::at(&*d.0).load();
     assert_eq!(origin, Origin::Fresh);
     assert_eq!(s, Settings::default());
     // the defaults are what the app took where its storage had none of the keys
@@ -159,7 +152,7 @@ fn unknown_keys_are_kept_and_missing_ones_are_defaults() {
         r#"{"vaults": ["/v"], "tui_keys": {"quit": "q"}, "later": 3}"#,
     )
     .unwrap();
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (mut s, origin) = store.load();
     assert_eq!(origin, Origin::File);
     assert_eq!(s.vaults, vec![PathBuf::from("/v")]);
@@ -192,13 +185,13 @@ fn a_file_that_cannot_be_read_is_never_written() {
     if fs::read(d.0.join(FILE)).is_ok() {
         return; // (run as root: everything can be read)
     }
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (s, origin) = store.load();
     assert!(matches!(origin, Origin::Unreadable(_)), "{origin:?}");
     assert_eq!(s, Settings::default());
     assert!(!store.save(&s).unwrap());
     fs::set_permissions(d.0.join(FILE), fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(Store::at(&d.0).load().0, sample());
+    assert_eq!(Store::at(&*d.0).load().0, sample());
 }
 
 /// What eframe 0.37 writes as its `app.ron` (`ron::ser::to_writer_pretty` of the map),
@@ -239,17 +232,17 @@ const LEGACY_RON: &str = r##"{
 fn the_settings_of_app_ron_are_taken_over_once() {
     let d = Dir::new("legacy");
     fs::write(d.0.join(LEGACY), LEGACY_RON).unwrap();
-    let (s, origin) = Store::at(&d.0).load();
+    let (s, origin) = Store::at(&*d.0).load();
     assert_eq!(origin, Origin::Legacy);
     assert_eq!(s, sample());
     // settings.json is written at once; app.ron stays as it was, for the window's own state
-    assert_eq!(Store::at(&d.0).load(), (sample(), Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (sample(), Origin::File));
     assert_eq!(fs::read_to_string(d.0.join(LEGACY)).unwrap(), LEGACY_RON);
     // from then on settings.json counts, whatever app.ron says
     let mut changed = sample();
     changed.vaults.push(PathBuf::from("/third"));
-    Store::at(&d.0).save(&changed).unwrap();
-    assert_eq!(Store::at(&d.0).load().0, changed);
+    Store::at(&*d.0).save(&changed).unwrap();
+    assert_eq!(Store::at(&*d.0).load().0, changed);
 }
 
 #[test]
@@ -270,7 +263,7 @@ fn app_ron_as_eframe_writes_it() {
         .to_string_pretty(&map, Default::default())
         .unwrap();
     fs::write(d.0.join(LEGACY), text).unwrap();
-    let (s, _) = Store::at(&d.0).load();
+    let (s, _) = Store::at(&*d.0).load();
     assert_eq!(
         s.vaults,
         vec![
@@ -286,7 +279,10 @@ fn app_ron_as_eframe_writes_it() {
     // an app.ron that does not parse is no settings: the defaults
     let d = Dir::new("ron-bad");
     fs::write(d.0.join(LEGACY), "{ \"vaults\": ").unwrap();
-    assert_eq!(Store::at(&d.0).load(), (Settings::default(), Origin::Fresh));
+    assert_eq!(
+        Store::at(&*d.0).load(),
+        (Settings::default(), Origin::Fresh)
+    );
 }
 
 #[test]
@@ -349,7 +345,7 @@ fn writers_at_the_same_time_leave_one_whole_file() {
         }
         // a reader meanwhile sees one writer's file, whole
         for _ in 0..100 {
-            if let (s, Origin::File) = Store::at(&d.0).load() {
+            if let (s, Origin::File) = Store::at(&*d.0).load() {
                 assert!(
                     writers
                         .iter()
@@ -358,7 +354,7 @@ fn writers_at_the_same_time_leave_one_whole_file() {
             }
         }
     });
-    let (s, origin) = Store::at(&d.0).load();
+    let (s, origin) = Store::at(&*d.0).load();
     assert_eq!(origin, Origin::File);
     assert!(writers.iter().any(|w| Settings {
         snapshot_days: w.snapshot_days,
@@ -366,7 +362,7 @@ fn writers_at_the_same_time_leave_one_whole_file() {
     } == *w));
     assert_eq!(s.snapshot_days, 39);
     // no file of a writer is left behind
-    let names: Vec<_> = fs::read_dir(&d.0)
+    let names: Vec<_> = fs::read_dir(&*d.0)
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -388,7 +384,7 @@ fn the_old_name_is_taken_over_once() {
     fs::write(old.0.join(LEGACY), "{}").unwrap();
     adopt_old_name(&old.0, &new.0);
     assert_eq!(fs::read_to_string(new.0.join(LEGACY)).unwrap(), LEGACY_RON);
-    assert_eq!(Store::at(&new.0).load(), (sample(), Origin::Legacy));
+    assert_eq!(Store::at(&*new.0).load(), (sample(), Origin::Legacy));
 }
 
 #[test]
@@ -398,7 +394,11 @@ fn the_data_folder_of_a_test_is_its_own() {
     assert_eq!(data_dir(), Some(named));
     crate::test_hooks::DATA_DIR.set(None);
     assert_ne!(data_dir(), storage_dir(APP_ID));
-    assert!(data_dir().unwrap().starts_with(std::env::temp_dir()));
+    assert!(
+        data_dir()
+            .unwrap()
+            .starts_with(crate::test_hooks::temp_dir())
+    );
 }
 
 /// On Windows the folder is the shell's roaming application data folder, as eframe has it:
@@ -483,8 +483,8 @@ fn a_save_keeps_what_another_program_saved_meanwhile() {
     first
         .unknown
         .insert("tui_keys".into(), serde_json::json!({"quit": "q"}));
-    Store::at(&d.0).save(&first).unwrap();
-    let (mut a, mut b) = (Store::at(&d.0), Store::at(&d.0));
+    Store::at(&*d.0).save(&first).unwrap();
+    let (mut a, mut b) = (Store::at(&*d.0), Store::at(&*d.0));
     let (mut sa, mut sb) = (a.load().0, b.load().0);
     assert_eq!((&sa, &sb), (&first, &first));
     // A adds a layout, a session, a bookmark and a vault, and drops a session
@@ -525,7 +525,7 @@ fn a_save_keeps_what_another_program_saved_meanwhile() {
         PathBuf::from("/a/vault"),
     ];
     both.smart_quotes = false;
-    assert_eq!(Store::at(&d.0).load(), (both.clone(), Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (both.clone(), Origin::File));
     // both run on, each with its own picture: a later save of A undoes nothing of B's,
     // and one of B's nothing of A's, though neither read the file again
     sa.font_size = 19.0;
@@ -539,7 +539,7 @@ fn a_save_keeps_what_another_program_saved_meanwhile() {
     both.font_size = 19.0;
     both.workspaces.remove("Writing");
     both.dark = true;
-    let (s, origin) = Store::at(&d.0).load();
+    let (s, origin) = Store::at(&*d.0).load();
     assert_eq!((&s, origin), (&both, Origin::File));
     assert_eq!(s.unknown["tui_keys"]["quit"], "q");
     // where both changed one value, the later save stands
@@ -547,7 +547,7 @@ fn a_save_keeps_what_another_program_saved_meanwhile() {
     sb.language = 2;
     a.save(&sa).unwrap();
     b.save(&sb).unwrap();
-    assert_eq!(Store::at(&d.0).load().0.language, 2);
+    assert_eq!(Store::at(&*d.0).load().0.language, 2);
 }
 
 /// Keys a later version wrote after this program's load are kept by its save, and settings
@@ -555,7 +555,7 @@ fn a_save_keeps_what_another_program_saved_meanwhile() {
 #[test]
 fn a_save_keeps_keys_and_files_that_came_after_the_load() {
     let d = Dir::new("merge-late");
-    let mut fresh = Store::at(&d.0);
+    let mut fresh = Store::at(&*d.0);
     let (mut s, origin) = fresh.load();
     assert_eq!(origin, Origin::Fresh);
     fs::write(
@@ -565,7 +565,7 @@ fn a_save_keeps_keys_and_files_that_came_after_the_load() {
     .unwrap();
     s.dark = false;
     assert!(fresh.save(&s).unwrap());
-    let (back, origin) = Store::at(&d.0).load();
+    let (back, origin) = Store::at(&*d.0).load();
     assert_eq!(origin, Origin::File);
     assert_eq!(
         (back.vaults.clone(), back.smart_dashes, back.dark),
@@ -575,13 +575,13 @@ fn a_save_keeps_keys_and_files_that_came_after_the_load() {
     // a settings.json another program made while this one took over app.ron stays
     let d = Dir::new("merge-legacy");
     fs::write(d.0.join(LEGACY), LEGACY_RON).unwrap();
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     store.view = Some(sample().to_json()); // (as `load` leaves it before its save)
     let mut other = sample();
     other.workspaces.insert("Other".into(), "{}".into());
-    Store::at(&d.0).save(&other).unwrap();
+    Store::at(&*d.0).save(&other).unwrap();
     assert!(!store.save(&sample()).unwrap());
-    assert_eq!(Store::at(&d.0).load().0, other);
+    assert_eq!(Store::at(&*d.0).load().0, other);
 }
 
 /// A save waits for the lock another program holds, and is whole once it has it.
@@ -592,7 +592,7 @@ fn a_save_keeps_keys_and_files_that_came_after_the_load() {
 )]
 fn a_save_waits_for_the_lock() {
     let d = Dir::new("lock");
-    Store::at(&d.0).save(&sample()).unwrap();
+    Store::at(&*d.0).save(&sample()).unwrap();
     let before = fs::read(d.0.join(FILE)).unwrap();
     let held = lock(&d.0).unwrap();
     let (dir, done) = (d.0.clone(), std::sync::atomic::AtomicBool::new(false));
@@ -612,7 +612,7 @@ fn a_save_waits_for_the_lock() {
         assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
         drop(held);
     });
-    assert!(!Store::at(&d.0).load().0.smart_quotes);
+    assert!(!Store::at(&*d.0).load().0.smart_quotes);
 }
 
 const CHILD: &str = "NV_SETTINGS_CHILD";
@@ -661,7 +661,7 @@ fn programs_at_the_same_time_lose_no_change() {
     let d = Dir::new("processes");
     let mut first = sample();
     first.unknown.insert("later".into(), 3.into());
-    Store::at(&d.0).save(&first).unwrap();
+    Store::at(&*d.0).save(&first).unwrap();
     let held = lock(&d.0).unwrap();
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args([
@@ -669,7 +669,7 @@ fn programs_at_the_same_time_lose_no_change() {
         "settings::tests::a_second_process_saves",
         "--test-threads=1",
     ])
-    .env(CHILD, &d.0)
+    .env(CHILD, &*d.0)
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::null());
     let mut child = cmd.spawn().unwrap();
@@ -683,7 +683,7 @@ fn programs_at_the_same_time_lose_no_change() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     fs::remove_file(d.0.join("ready")).unwrap();
-    let dir = &d.0;
+    let dir = &*d.0;
     std::thread::scope(|scope| {
         scope.spawn(move || run_program(dir, "gui", |s, k| s.font_size = 10.0 + k as f32));
         scope.spawn(move || run_program(dir, "tui", |s, k| s.snapshot_days = 100 + k as u32));
@@ -692,7 +692,7 @@ fn programs_at_the_same_time_lose_no_change() {
     });
     assert!(child.wait().unwrap().success(), "the other process failed");
     drop(child);
-    let (s, origin) = Store::at(&d.0).load();
+    let (s, origin) = Store::at(&*d.0).load();
     assert_eq!(origin, Origin::File);
     for name in ["child", "gui", "tui"] {
         for k in 0..ROUNDS {
@@ -738,12 +738,12 @@ fn programs_at_the_same_time_lose_no_change() {
 #[test]
 fn a_save_without_the_lock_replaces_nothing() {
     let d = Dir::new("no-lock");
-    Store::at(&d.0).save(&sample()).unwrap();
+    Store::at(&*d.0).save(&sample()).unwrap();
     let before = fs::read(d.0.join(FILE)).unwrap();
     // (a lock file that cannot be opened: a folder has its name)
     fs::remove_file(d.0.join(LOCK)).unwrap();
     fs::create_dir(d.0.join(LOCK)).unwrap();
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (mut s, origin) = store.load();
     assert_eq!(origin, Origin::File);
     s.smart_quotes = false;
@@ -752,16 +752,16 @@ fn a_save_without_the_lock_replaces_nothing() {
         assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
     }
     // nor by a store that never loaded, nor is a damaged file kept or replaced
-    assert!(Store::at(&d.0).save(&Settings::default()).is_err());
+    assert!(Store::at(&*d.0).save(&Settings::default()).is_err());
     assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
-    let names: Vec<_> = fs::read_dir(&d.0)
+    let names: Vec<_> = fs::read_dir(&*d.0)
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     fs::remove_dir(d.0.join(LOCK)).unwrap();
     assert!(store.save(&s).unwrap());
-    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (s, Origin::File));
 }
 
 #[test]
@@ -776,15 +776,15 @@ fn recent_files_of_two_programs_are_the_newest_of_both() {
     };
     let mut first = sample();
     first.recent = files(&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
-    Store::at(&d.0).save(&first).unwrap();
-    let (mut a, mut b) = (Store::at(&d.0), Store::at(&d.0));
+    Store::at(&*d.0).save(&first).unwrap();
+    let (mut a, mut b) = (Store::at(&*d.0), Store::at(&*d.0));
     let (mut sa, mut sb) = (a.load().0, b.load().0);
     open(&mut sa, "X");
     open(&mut sb, "Y");
     a.save(&sa).unwrap();
     b.save(&sb).unwrap();
     assert_eq!(
-        Store::at(&d.0).load().0.recent,
+        Store::at(&*d.0).load().0.recent,
         files(&["Y", "X", "0", "1", "2", "3", "4", "5", "6", "7"])
     );
     // A opens one of its list again and a new one: both go to the front, B's Y stays
@@ -792,7 +792,7 @@ fn recent_files_of_two_programs_are_the_newest_of_both() {
     open(&mut sa, "Z");
     a.save(&sa).unwrap();
     assert_eq!(
-        Store::at(&d.0).load().0.recent,
+        Store::at(&*d.0).load().0.recent,
         files(&["Z", "5", "Y", "X", "0", "1", "2", "3", "4", "6"])
     );
     // B opens the file its full list had dropped: it is back, in front
@@ -801,19 +801,19 @@ fn recent_files_of_two_programs_are_the_newest_of_both() {
     open(&mut sb, "9");
     b.save(&sb).unwrap();
     assert_eq!(
-        Store::at(&d.0).load().0.recent,
+        Store::at(&*d.0).load().0.recent,
         files(&["9", "W", "Z", "5", "Y", "X", "0", "1", "2", "3"])
     );
     // a list one of them cleared has what the other opened since, and nothing of before
     let d = Dir::new("recent-clear");
-    Store::at(&d.0).save(&first).unwrap();
-    let (mut a, mut b) = (Store::at(&d.0), Store::at(&d.0));
+    Store::at(&*d.0).save(&first).unwrap();
+    let (mut a, mut b) = (Store::at(&*d.0), Store::at(&*d.0));
     let (mut sa, mut sb) = (a.load().0, b.load().0);
     open(&mut sa, "X");
     a.save(&sa).unwrap();
     sb.recent.clear();
     b.save(&sb).unwrap();
-    assert_eq!(Store::at(&d.0).load().0.recent, files(&["X"]));
+    assert_eq!(Store::at(&*d.0).load().0.recent, files(&["X"]));
 }
 
 /// The names in the folder `dir`, sorted.
@@ -837,7 +837,7 @@ fn settings_unreadable_at_the_start_are_kept_and_changes_told_as_unsaved() {
     // (no file to read: a folder has its name, with something in it that must stay)
     fs::create_dir(&file).unwrap();
     fs::write(file.join("theirs"), "kept").unwrap();
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (mut s, origin) = store.load();
     assert!(
         matches!(origin, Origin::Unreadable(_)) && origin.warning().is_some(),
@@ -870,7 +870,7 @@ fn settings_unreadable_at_the_start_are_kept_and_changes_told_as_unsaved() {
     fs::remove_dir(&file).unwrap();
     fs::write(&file, sample().to_json()).unwrap();
     assert!(store.save(&s).unwrap());
-    let (now, origin) = Store::at(&d.0).load();
+    let (now, origin) = Store::at(&*d.0).load();
     assert_eq!(origin, Origin::File);
     let mut want = sample();
     want.dark = s.dark;
@@ -889,7 +889,7 @@ fn settings_unreadable_at_the_start_are_kept_and_changes_told_as_unsaved() {
 fn a_file_that_cannot_be_read_at_a_save_is_left_and_said() {
     let d = Dir::new("unreadable-later");
     let file = d.0.join(FILE);
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     store.save(&sample()).unwrap();
     let (mut s, _) = store.load();
     fs::remove_file(&file).unwrap();
@@ -900,7 +900,7 @@ fn a_file_that_cannot_be_read_at_a_save_is_left_and_said() {
     assert!(file.is_dir());
     fs::remove_dir(&file).unwrap();
     assert!(store.save(&s).unwrap());
-    assert_eq!(Store::at(&d.0).load().0.theme, 1);
+    assert_eq!(Store::at(&*d.0).load().0.theme, 1);
 }
 
 /// Settings that hold the agent's key (a system without a password store) are their owner's
@@ -913,7 +913,7 @@ fn settings_that_hold_the_agents_key_are_their_owners_alone() {
     let mode = |dir: &Dir| fs::metadata(dir.0.join(FILE)).unwrap().permissions().mode() & 0o777;
     // a file that is there, readable by others
     let dir = Dir::new("key-there");
-    let mut store = Store::at(&dir.0);
+    let mut store = Store::at(&*dir.0);
     let mut s = Settings::default();
     store.save(&s).unwrap();
     fs::set_permissions(dir.0.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
@@ -933,7 +933,7 @@ fn settings_that_hold_the_agents_key_are_their_owners_alone() {
     );
     // no file yet: made for its owner alone
     let fresh = Dir::new("key-fresh");
-    Store::at(&fresh.0).save(&s).unwrap();
+    Store::at(&*fresh.0).save(&s).unwrap();
     assert_eq!(mode(&fresh), 0o600);
 }
 
@@ -966,7 +966,7 @@ fn secrets_in_the_settings_are_read_by_nobody_else() {
     fs::set_permissions(d.0.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
     let Origin::Damaged {
         kept: Some(kept), ..
-    } = Store::at(&d.0).load().1
+    } = Store::at(&*d.0).load().1
     else {
         panic!()
     };
@@ -979,10 +979,10 @@ fn secrets_in_the_settings_are_read_by_nobody_else() {
     // written and read back: both secrets are as they were, and the store that read them
     // prints neither
     let d = Dir::new("secrets-kept");
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     store.save(&s).unwrap();
     assert!(!format!("{store:?}").contains("s3ntinel"), "{store:?}");
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (read, origin) = store.load();
     assert_eq!(
         (
@@ -1012,7 +1012,7 @@ fn a_value_that_cannot_be_read_makes_the_file_damaged() {
     ] {
         let d = Dir::new("badkey");
         fs::write(d.0.join(FILE), text).unwrap();
-        let (s, origin) = Store::at(&d.0).load();
+        let (s, origin) = Store::at(&*d.0).load();
         assert_eq!(s, Settings::default(), "{text}");
         assert_eq!(
             origin,
@@ -1033,7 +1033,7 @@ fn a_damaged_file_is_kept_and_the_old_settings_are_taken() {
     let torn = &good[..good.len() / 2];
     fs::write(d.0.join(FILE), torn).unwrap();
     // without app.ron: the defaults, and the file is kept aside
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (mut s, origin) = store.load();
     assert_eq!(s, Settings::default());
     assert_eq!(
@@ -1046,12 +1046,12 @@ fn a_damaged_file_is_kept_and_the_old_settings_are_taken() {
     // the next save writes a new file
     s.dark = false;
     assert!(store.save(&s).unwrap());
-    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (s, Origin::File));
     // with the app.ron of an earlier version: its settings, better than none. A file that
     // is no text is kept in the place of the one kept before.
     fs::write(d.0.join(FILE), b"\xff\xfe{}").unwrap();
     fs::write(d.0.join(LEGACY), "{\n    \"vaults\": \"/old\",\n}").unwrap();
-    let (s, origin) = Store::at(&d.0).load();
+    let (s, origin) = Store::at(&*d.0).load();
     assert_eq!(s.vaults, vec![PathBuf::from("/old")]);
     assert_eq!(
         origin,
@@ -1070,7 +1070,7 @@ fn a_damaged_file_that_cannot_be_kept_is_replaced() {
     fs::write(d.0.join(FILE), "{\"vaults\": [\"/a\"").unwrap();
     fs::create_dir(d.0.join(DAMAGED)).unwrap();
     fs::write(d.0.join(DAMAGED).join("theirs"), "kept").unwrap();
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (s, origin) = store.load();
     assert_eq!(origin, Origin::Damaged { kept: None });
     assert!(
@@ -1080,7 +1080,7 @@ fn a_damaged_file_that_cannot_be_kept_is_replaced() {
             .contains("could not be kept aside")
     );
     assert!(store.save(&s).unwrap());
-    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (s, Origin::File));
     assert_eq!(
         fs::read_to_string(d.0.join(DAMAGED).join("theirs")).unwrap(),
         "kept"
@@ -1092,8 +1092,8 @@ fn a_damaged_file_that_cannot_be_kept_is_replaced() {
 #[test]
 fn a_file_damaged_after_the_load_is_kept_and_replaced() {
     let d = Dir::new("late-damage");
-    Store::at(&d.0).save(&sample()).unwrap();
-    let mut store = Store::at(&d.0);
+    Store::at(&*d.0).save(&sample()).unwrap();
+    let mut store = Store::at(&*d.0);
     let (mut s, origin) = store.load();
     assert_eq!(origin, Origin::File);
     let torn = "{\"vaults\": [\"/x\"], \"dark\": tr";
@@ -1101,7 +1101,7 @@ fn a_file_damaged_after_the_load_is_kept_and_replaced() {
     s.font_size = 21.0;
     assert!(store.save(&s).unwrap());
     assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
-    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (s, Origin::File));
 }
 
 /// A save while another program holds the lock (a real lock, held by another process) for
@@ -1115,9 +1115,9 @@ fn a_file_damaged_after_the_load_is_kept_and_replaced() {
 fn a_save_does_nothing_without_the_lock() {
     use crate::test_hooks::Peer;
     let d = Dir::new("lock-no-wait");
-    Store::at(&d.0).save(&sample()).unwrap();
+    Store::at(&*d.0).save(&sample()).unwrap();
     let before = fs::read(d.0.join(FILE)).unwrap();
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (mut s, origin) = store.load();
     assert_eq!(origin, Origin::File);
     let peer = Peer::hold(&d.0, "app::tests::another_program_holds_the_settings");
@@ -1138,7 +1138,7 @@ fn a_save_does_nothing_without_the_lock() {
     );
     peer.release("");
     assert!(store.save_within(&s, std::time::Duration::ZERO).unwrap());
-    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (s, Origin::File));
 }
 
 /// A `settings.json` of a later format that this version can read: its number and the keys
@@ -1152,7 +1152,7 @@ fn a_later_format_keeps_its_number_and_its_keys() {
         r#"{"version": 2, "future": {"kept": true}, "dark": false, "vaults": ["/home/me/Notes"]}"#,
     )
     .unwrap();
-    let mut store = Store::at(&d.0);
+    let mut store = Store::at(&*d.0);
     let (mut s, origin) = store.load();
     assert_eq!(origin, Origin::File);
     assert!(
@@ -1231,11 +1231,11 @@ fn without_a_base_the_file_is_what_it_was() {
     );
     assert_ne!(now, was);
     assert_eq!(s.to_json(), now);
-    assert!(Store::at(&d.0).save(&s).unwrap());
+    assert!(Store::at(&*d.0).save(&s).unwrap());
     assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), now);
     // and the file of that release is read as it was
     fs::write(d.0.join(FILE), &was).unwrap();
-    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (s, Origin::File));
 }
 
 #[test]
@@ -1250,7 +1250,7 @@ fn paths_below_the_base_follow_it_to_where_it_moved() {
     name_base(old.clone());
     let s = sample_with_paths(&old, &outside);
     let snapshots = crate::vaults::kept_of(&s.vaults[1]).unwrap();
-    assert!(Store::at(&d.0).save(&s).unwrap());
+    assert!(Store::at(&*d.0).save(&s).unwrap());
     // nothing in the file names the folder the base was in, and what is outside it is whole
     let text = fs::read_to_string(d.0.join(FILE)).unwrap();
     assert!(!text.contains("nv-settings-home-before"), "{text}");
@@ -1277,11 +1277,11 @@ fn paths_below_the_base_follow_it_to_where_it_moved() {
             && written["vault"] == "Team/Wiki",
         "{text}"
     );
-    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    assert_eq!(Store::at(&*d.0).load(), (s, Origin::File));
 
     // the base is another folder at the next start: all that was below it is below that
     name_base(new.clone());
-    let (moved, origin) = Store::at(&d.0).load();
+    let (moved, origin) = Store::at(&*d.0).load();
     assert_eq!(origin, Origin::File);
     let want = sample_with_paths(&new, &outside);
     assert_eq!((&moved.vaults, &moved.vault), (&want.vaults, &want.vault));
@@ -1296,7 +1296,7 @@ fn paths_below_the_base_follow_it_to_where_it_moved() {
     assert_eq!(moved, want);
     // so are the snapshots of a vault below it, and a load and a save change nothing of the file
     assert_eq!(crate::vaults::kept_of(&want.vaults[1]), Some(snapshots));
-    assert!(!Store::at(&d.0).save(&moved).unwrap());
+    assert!(!Store::at(&*d.0).save(&moved).unwrap());
     assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), text);
 
     // a file with whole paths (written before a base was named) is read as it is
@@ -1308,7 +1308,7 @@ fn paths_below_the_base_follow_it_to_where_it_moved() {
         ),
     )
     .unwrap();
-    assert_eq!(Store::at(&d.0).load().0, want);
+    assert_eq!(Store::at(&*d.0).load().0, want);
     crate::test_hooks::BASE_DIR.set(None);
 }
 
@@ -1344,7 +1344,7 @@ fn a_vault_spelled_through_a_link_is_below_the_base() {
         crate::vaults::kept_of(&before.join("Documents").join("Notes")),
         Some(snapshots.clone())
     );
-    assert!(Store::at(&d.0).save(&s).unwrap());
+    assert!(Store::at(&*d.0).save(&s).unwrap());
     let written: Value =
         serde_json::from_str(&fs::read_to_string(d.0.join(FILE)).unwrap()).unwrap();
     assert_eq!(
@@ -1374,7 +1374,7 @@ fn a_vault_spelled_through_a_link_is_below_the_base() {
     fs::rename(&before, &after).unwrap();
     name_base(after.join("Documents"));
     let now = after.join("Documents").join("Notes");
-    let (moved, _) = Store::at(&d.0).load();
+    let (moved, _) = Store::at(&*d.0).load();
     assert_eq!(
         (&moved.vaults, &moved.vault, moved.recent.first()),
         (

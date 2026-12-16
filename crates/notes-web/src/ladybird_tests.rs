@@ -14,12 +14,9 @@ fn wake() {
     WOKEN.fetch_add(1, Ordering::Relaxed);
 }
 
-/// A folder of the test's own, empty.
-fn test_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nv-web-lb-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A folder of the test's own, empty; gone again at its end.
+fn test_dir(name: &str) -> notes_core::test_hooks::TestDir {
+    notes_core::test_hooks::TestDir::new(&format!("nv-web-lb-{name}"))
 }
 
 /// A program at `dir/name` that runs `script` (sh).
@@ -178,7 +175,6 @@ fn a_request_is_one_helper_told_each_step() {
         proto::parse::<ToHelper>(&told[3]),
         Some(ToHelper::Shoot { whole: false })
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A helper that does not end when its stdin is closed is killed a second after; one that
@@ -234,7 +230,6 @@ fn a_helper_that_stays_is_killed_and_one_that_fails_is_said() {
         why.starts_with("The helper notes-vault-web could not be started:"),
         "{why}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The next thing `browser` says, within `WAIT`.
@@ -309,7 +304,6 @@ fn the_driver_is_found_as_the_setting_and_path_say() {
         find_on("", &path(&[&empty, &not_runnable])),
         Err(notes_core::web::NO_BROWSER)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The core is given the host where all is found, none and why where not; a host there is
@@ -368,5 +362,4 @@ fn the_host_is_put_in_place_and_kept() {
     put(&mut core, Err(notes_core::web::NO_LADYBIRD_AT));
     assert!(core.web.is_none());
     assert_eq!(core.web_why, notes_core::web::NO_LADYBIRD_AT);
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -3005,7 +3005,7 @@ mod tests {
     }
     #[test]
     fn session_roundtrip() {
-        let dir = std::env::temp_dir().join("notizen-session-test");
+        let dir = notes_core::test_hooks::TestDir::new("notizen-session-test");
         let _ = fs::create_dir_all(dir.join("sub"));
         for f in ["a.md", "sub/b.md"] {
             fs::write(dir.join(f), "x").unwrap();
@@ -3018,7 +3018,7 @@ mod tests {
         app.core.ws.active = 1;
         let s = app.session();
         let mut fresh = App::new();
-        fresh.open_vault(dir);
+        fresh.open_vault(dir.to_path_buf());
         fresh.restore_session(&(s + "\nlive\tgone.md"));
         assert_eq!(fresh.core.ws.tabs.len(), 3);
         assert!(
@@ -3062,8 +3062,7 @@ mod tests {
     /// Shift+Up grows the editor over the block above, Select All takes the whole note.
     #[test]
     fn keys_select_across_blocks() {
-        let dir = std::env::temp_dir().join("notizen-keysel-test");
-        let _ = fs::create_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::new("notizen-keysel-test");
         fs::write(dir.join("a.md"), "first\n\nsecond").unwrap();
         let mut app = App::new();
         app.open_vault(dir.clone());
@@ -3101,8 +3100,7 @@ mod tests {
     /// Cursor keys walk out of the editor into the lines above and below it.
     #[test]
     fn arrows_move_between_blocks() {
-        let dir = std::env::temp_dir().join("notizen-arrows-test");
-        let _ = fs::create_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::new("notizen-arrows-test");
         fs::write(dir.join("a.md"), "first\n\nsecond\nline\n\nthird").unwrap();
         let mut app = App::new();
         app.open_vault(dir.clone());
@@ -3166,8 +3164,11 @@ mod tests {
     }
     #[cfg(test)]
     fn drag_delete(start: &str, to: egui::Pos2) -> String {
-        let dir = std::env::temp_dir().join(format!("notizen-drag-test-{}-{}", start.len(), to.y));
-        let _ = fs::create_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::new(&format!(
+            "notizen-drag-test-{}-{}",
+            start.len(),
+            to.y
+        ));
         fs::write(dir.join("a.md"), start).unwrap();
         let mut app = App::new();
         app.open_vault(dir.clone());

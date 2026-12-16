@@ -636,10 +636,8 @@ fn said_lost() -> &'static str {
 mod tests {
     use super::*;
 
-    fn vault(name: &str) -> (PathBuf, App) {
-        let dir = std::env::temp_dir().join(format!("nv-watch-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    fn vault(name: &str) -> (notes_core::test_hooks::TestDir, App) {
+        let dir = notes_core::test_hooks::TestDir::new(&format!("nv-watch-{name}"));
         fs::write(dir.join("A.md"), "one\ntwo\nthree").unwrap();
         let mut app = App::new();
         app.open_vault(dir.clone());
@@ -664,7 +662,6 @@ mod tests {
         );
         assert_eq!(app.live_edit, Some((PathBuf::from("A.md"), 2, 1)));
         assert_eq!(app.edit_buf, "two");
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// The version here outlives a rescan while the conflict is open: Overwrite writes it,
@@ -718,7 +715,6 @@ mod tests {
                     "saved here"
                 );
             }
-            let _ = fs::remove_dir_all(dir);
         }
     }
 
@@ -748,7 +744,6 @@ mod tests {
         app.flush();
         assert_eq!(fs::read_to_string(dir.join(a)).unwrap(), "edit a");
         assert!(app.core.vault.dirty().is_empty());
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// A rename, a trip to the trash or a restored snapshot that would lose an unsaved edit
@@ -783,7 +778,6 @@ mod tests {
         assert_eq!(app.core.vault.note(rel).unwrap().text, "old");
         assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "old");
         assert!(app.core.vault.dirty().is_empty());
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// An open note or canvas that turns into something unreadable is not written over;
@@ -819,7 +813,6 @@ mod tests {
         app.flush();
         assert!(app.write_vault(canvas, "{}"));
         assert_eq!(fs::read_to_string(dir.join(note)).unwrap(), "new");
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// FIXES 3: while the conflict waits for an answer, nothing writes over the outside version;
@@ -842,7 +835,6 @@ mod tests {
             fs::read_to_string(dir.join("A (unsaved draft).md")).unwrap(),
             "mine"
         );
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// FIXES 1 and 2: an edit survives a rescan, and a save that fails is not taken for done.
@@ -863,7 +855,6 @@ mod tests {
         app.flush();
         assert!(app.core.vault.dirty().is_empty() && app.error.is_none());
         assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "typed more");
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// FIXES 8: a note that is not text is listed, and nothing overwrites its bytes.
@@ -883,7 +874,6 @@ mod tests {
             fs::read_to_string(dir.join("C.canvas")).unwrap(),
             "{ not json"
         );
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// FIXES 7: a link cannot create a file outside the vault or replace one that exists.
@@ -907,7 +897,6 @@ mod tests {
         );
         app.apply(Act::OpenLink("Sub/New".into()), &egui::Context::default());
         assert!(dir.join("Sub/New.md").exists());
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// FIXES 4: a base of the same name in another vault is another file.
@@ -979,7 +968,6 @@ mod tests {
         app.answer_conflict(b, true); // Reload
         assert_eq!(app.core.vault.note(b).unwrap().text, "theirs b");
         assert!(app.core.vault.conflicts().is_empty() && app.core.vault.dirty().is_empty());
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// Renaming a note rewrites the links to it, but not on disk in a note whose conflict is
@@ -1005,7 +993,6 @@ mod tests {
         assert_eq!(app.core.vault.conflicts(), [a]);
         app.answer_conflict(a, false);
         assert_eq!(fs::read_to_string(dir.join(a)).unwrap(), "see [[C]], mine");
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// A canvas and a base whose save failed stay pending: quitting saves them once that is
@@ -1073,7 +1060,6 @@ mod tests {
                 assert!(disk(Path::new("L (unsaved draft).base")).contains("mine"));
                 let _ = fs::remove_dir_all(other);
             }
-            let _ = fs::remove_dir_all(dir);
         }
     }
 
@@ -1105,7 +1091,6 @@ mod tests {
             assert_eq!(fs::read_to_string(dir.join(f)).unwrap(), "{ not json");
         }
         assert!(app.core.vault.dirty().is_empty());
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// A note whose save failed is not moved to the trash with the older text: it stays, and
@@ -1148,7 +1133,6 @@ mod tests {
         );
         assert_eq!(app.core.vault.note(n).unwrap().text, "typed");
         read_only(&dir.join(n), false);
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// What is held of an open canvas goes with it: a file put in its place later (by the
@@ -1189,7 +1173,6 @@ mod tests {
         app.rescan();
         assert!(!app.canvases.contains_key(rel) && !app.core.vault.known().contains_key(rel));
         assert_eq!(app.tab(), Tab::Empty);
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// A canvas or base that became unreadable is edited again once its bytes are back, also
@@ -1266,7 +1249,6 @@ mod tests {
             );
         }
         assert_eq!(app.bases[Path::new("Bad.base")].0.views[0].name, "T");
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1280,7 +1262,6 @@ mod tests {
         fs::remove_file(dir.join("B.md")).unwrap();
         assert!(app.outside_change(Path::new("B.md"), &ctx));
         assert!(!app.outside_change(Path::new("C.tmp"), &ctx));
-        let _ = fs::remove_dir_all(dir);
     }
 }
 
@@ -1582,7 +1563,7 @@ mod special_files_and_lapses {
         within_seconds(|| {
             use std::os::unix::fs::{PermissionsExt as _, symlink};
             let all =
-                Vault(std::env::temp_dir().join(format!("nv-special-scan-{}", std::process::id())));
+                Vault(notes_core::test_hooks::TestDir::named("nv-special-scan").handed_over());
             let (v, out) = (all.0.join("vault"), all.0.join("outside"));
             fs::create_dir_all(out.join("Folder")).unwrap();
             fs::create_dir_all(v.join("Sub")).unwrap();

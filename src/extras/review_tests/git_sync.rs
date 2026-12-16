@@ -44,16 +44,16 @@ fn painted(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, Color32)> {
 /// A vault in the folder `name` of the test's own, with `files`, made a repository with one
 /// commit of them.
 fn repository(name: &str, files: &[(&str, &str)]) -> Vault {
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-sync-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = Vault(
+        notes_core::test_hooks::TestDir::new(&format!("nv-review-git-sync-{name}")).handed_over(),
+    );
     for (file, text) in files {
-        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
-        fs::write(root.join(file), text).unwrap();
+        fs::create_dir_all(root.0.join(file).parent().unwrap()).unwrap();
+        fs::write(root.0.join(file), text).unwrap();
     }
-    init(&root);
-    commit(&root);
-    Vault(root)
+    init(&root.0);
+    commit(&root.0);
+    root
 }
 
 /// An app on the vault in `dir`, with what the worker read of its repository taken in; and

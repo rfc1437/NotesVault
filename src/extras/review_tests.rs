@@ -22,10 +22,8 @@ pub(crate) struct Vault(pub(crate) PathBuf);
 
 impl Vault {
     pub(crate) fn open(name: &str, files: &[(&str, &[u8])]) -> (Self, App) {
-        let root = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-review-{name}-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let vault = Self(root);
+        let vault =
+            Self(notes_core::test_hooks::TestDir::new(&format!("nv-review-{name}")).handed_over());
         for (file, bytes) in files {
             fs::write(vault.0.join(file), bytes).unwrap();
         }
@@ -38,7 +36,7 @@ impl Vault {
 
 impl Drop for Vault {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        notes_core::test_hooks::removed(&self.0);
     }
 }
 

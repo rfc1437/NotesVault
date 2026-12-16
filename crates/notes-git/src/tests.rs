@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 
 /// Folders for one test with the app and its git on them, gone again at its end.
 struct App {
-    root: PathBuf,
     core: Core,
     woken: Woken,
     /// The wakes, counted against what the worker told (`Git::told`): every thing it tells
@@ -35,15 +34,14 @@ struct App {
     unclaimed: u64,
     /// `woken` took a wake for what is not taken in yet: the next frame takes it in
     prepaid: bool,
+    /// (last: gone after the app and its worker)
+    root: notes_core::test_hooks::TestDir,
 }
 
 impl App {
     fn new(name: &str) -> App {
         own_settings();
-        let root = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-git-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = notes_core::test_hooks::TestDir::new(&format!("nv-git-{name}"));
         DATA_DIR.set(Some(root.join("data")));
         // (only the test changes its vaults, and only the worker wakes the app)
         DENY_WATCH.set(true);
@@ -321,12 +319,6 @@ impl App {
         let mut host = self.core.git.take().expect("the git that was installed");
         host.refresh(&self.core);
         self.core.git = Some(host);
-    }
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -2591,8 +2583,7 @@ fn a_commit_waits_for_who_makes_it() {
         own.contains("name = Ann") && own.contains("email = ann@example.invalid"),
         "{own}"
     );
-    let none =
-        notes_core::test_hooks::temp_dir().join(format!("nv-git-settings-{}", std::process::id()));
+    let none = notes_core::test_hooks::run_folder("nv-git-settings");
     assert_eq!(
         std::fs::read_dir(none).unwrap().count(),
         0,

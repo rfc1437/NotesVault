@@ -7,18 +7,18 @@
 //! not hang: the quit is asked about, and goes through once the settings can be written.
 #![cfg(target_os = "linux")]
 mod common;
-use common::{ENTER, LEAVE, find, modes, pty, wait};
+use common::{ENTER, Ends, LEAVE, find, modes, pty, wait};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// The program running on a pseudo-terminal, on a vault of its own with the note `Welcome.md`.
 struct Run {
-    child: Child,
+    child: Ends,
     master: OwnedFd,
     slave: OwnedFd,
     seen: Arc<Mutex<Vec<u8>>>,
@@ -68,6 +68,8 @@ impl Run {
             .env("HOME", &home)
             .env("XDG_DATA_HOME", &home)
             .env("TMPDIR", &home)
+            // (its data is looked into after it ended)
+            .env(notes_core::test_hooks::KEEP_RUN_FOLDERS, "1")
             .env("TERM", "xterm-256color")
             .env_remove("LANG")
             .stdin(Stdio::from(slave.try_clone().unwrap()))
@@ -80,7 +82,7 @@ impl Run {
             home.join("notesvault"),
         ];
         let run = Run {
-            child,
+            child: Ends(child),
             master,
             slave,
             seen,
@@ -157,10 +159,9 @@ impl Run {
     }
 }
 
-fn root(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("nv-tui-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    root
+/// The folder of the test `name`, not made yet; gone again at its end (also where it failed).
+fn root(name: &str) -> notes_core::test_hooks::TestDir {
+    notes_core::test_hooks::TestDir::named(&format!("nv-tui-{name}"))
 }
 
 /// All can be saved: a signal to end saves the edit and ends the program well, and so does `q`.
@@ -210,7 +211,6 @@ fn a_signal_to_a_running_app_saves_and_ends_well() {
             "{sig:?}"
         );
     }
-    fs::remove_dir_all(&root).unwrap();
 }
 
 /// The settings cannot be written when the signal comes (no lock: a folder has the lock
@@ -244,7 +244,6 @@ fn a_signal_with_settings_that_cannot_be_written_ends_as_a_failure() {
         assert_eq!(run.note(), "hello world");
         assert!(!run.data.iter().any(|d| d.join("settings.json").exists()));
     }
-    fs::remove_dir_all(&root).unwrap();
 }
 
 /// An edit that can be written nowhere when the signal comes (its folder takes no writes,
@@ -304,7 +303,6 @@ fn a_signal_with_an_edit_that_can_be_kept_nowhere_ends_as_a_failure() {
             assert!(!after.contains("settings"), "{after:?}");
         }
     }
-    fs::remove_dir_all(&root).unwrap();
 }
 
 /// `q` when the settings cannot be written, on a real terminal: the program stays and asks,
@@ -365,7 +363,6 @@ fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
         });
         assert_eq!(written, unblock);
     }
-    fs::remove_dir_all(&root).unwrap();
 }
 
 /// The other program of the test below (`notes_core::test_hooks::Peer`): this test binary run
@@ -439,5 +436,4 @@ fn a_quit_takes_keys_while_another_program_holds_the_settings() {
             .each_ref()
             .map(|d| fs::read_to_string(d.join("settings.json")))
     );
-    fs::remove_dir_all(&root).unwrap();
 }

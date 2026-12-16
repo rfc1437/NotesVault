@@ -6,14 +6,11 @@ use crate::test_hooks::DATA_DIR;
 use std::fs;
 
 /// A folder for one test (vaults and the data folder), gone again at its end.
-struct Dir(PathBuf);
+struct Dir(crate::test_hooks::TestDir);
 
 impl Dir {
     fn new(name: &str) -> Self {
-        let root = crate::test_hooks::temp_dir()
-            .join(format!("nv-core-app-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::test_hooks::TestDir::new(&format!("nv-core-app-{name}"));
         DATA_DIR.set(Some(root.join("data")));
         Dir(root)
     }
@@ -22,7 +19,6 @@ impl Dir {
 impl Drop for Dir {
     fn drop(&mut self) {
         DATA_DIR.set(None);
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

@@ -1947,24 +1947,39 @@ mod tests {
     }
 
     /// The wakes of the loops of the tests that turn one (`Core::wake`: the threads of the
-    /// agent, of the web's helper call it). Each wakes them all: a loop woken for nothing
-    /// draws nothing, so another test's wake hides nothing of its own.
-    static LOOP_WAKES: Mutex<Vec<Sender<Ev>>> = Mutex::new(vec![]);
+    /// agent, of the web's helper call it), each loop's its own: a test counts the turns of
+    /// its loop, and another test's wakes are not among them. (`Core::wake` is a function
+    /// without data: one for each place in `LOOPS`.)
+    const LOOPS: usize = 8;
+    static LOOP_WAKES: Mutex<[Option<Sender<Ev>>; LOOPS]> = Mutex::new([const { None }; LOOPS]);
 
-    fn loop_wake() {
-        for tx in LOOP_WAKES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+    fn loop_wake<const N: usize>() {
+        if let Some(tx) = &LOOP_WAKES.lock().unwrap_or_else(|e| e.into_inner())[N] {
             let _ = tx.send(Ev::Wake);
         }
     }
 
-    /// The queue of a loop of `app`'s, which `Core::wake` wakes.
+    /// The queue of a loop of `app`'s, which `Core::wake` wakes, and nothing else does.
     fn loop_queue(app: &mut App) -> (Sender<Ev>, Receiver<Ev>) {
+        const WAKES: [fn(); LOOPS] = [
+            loop_wake::<0>,
+            loop_wake::<1>,
+            loop_wake::<2>,
+            loop_wake::<3>,
+            loop_wake::<4>,
+            loop_wake::<5>,
+            loop_wake::<6>,
+            loop_wake::<7>,
+        ];
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let (tx, rx) = mpsc::channel();
-        LOOP_WAKES
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(tx.clone());
-        app.core.wake = loop_wake;
+        let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            at < LOOPS,
+            "more loops of tests than places for their wakes ({LOOPS})"
+        );
+        LOOP_WAKES.lock().unwrap_or_else(|e| e.into_inner())[at] = Some(tx.clone());
+        app.core.wake = WAKES[at];
         (tx, rx)
     }
 

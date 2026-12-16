@@ -378,8 +378,7 @@ mod tests {
     /// and its text follow a rename; and nothing is held of it once its tab is closed.
     #[test]
     fn a_script_is_opened_edited_saved_and_followed() {
-        let base = std::env::temp_dir().join(format!("nv-gui-script-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let base = notes_core::test_hooks::TestDir::named("nv-gui-script");
         fs::create_dir_all(base.join("Scripts")).unwrap();
         let dir = base.canonicalize().unwrap();
         fs::write(dir.join("Scripts/a.py"), "print(1)\r\n").unwrap();
@@ -406,6 +405,5 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join(&b)).unwrap(), "print(2)\r\n");
         app.run_cmd(Command::CloseTab(None));
         assert!(!app.scripts.is_open(&b), "a closed script is let go");
-        let _ = fs::remove_dir_all(base);
     }
 }

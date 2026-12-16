@@ -320,7 +320,7 @@ fn the_data_folder_is_the_one_eframe_has() {
 /// The snapshots stay in the app's data folder; in a test, that is the test's own.
 #[test]
 fn snapshots_are_kept_in_the_data_folder() {
-    let data = Vault(std::env::temp_dir().join(format!("nv-review-data-{}", std::process::id())));
+    let data = Vault(notes_core::test_hooks::TestDir::named("nv-review-data").handed_over());
     notes_core::test_hooks::DATA_DIR.set(Some(data.0.clone()));
     let (_v, app) = Vault::open("snapshots-data", &[("A.md", b"a")]);
     let root = app.core.vault.recovery_dir().unwrap();
@@ -349,7 +349,7 @@ impl eframe::Storage for NoStorage {
 fn the_settings_of_one_run_are_those_of_the_next() {
     let (v, _) = Vault::open("settings-store", &[("A.md", b"a"), ("B.md", b"b")]);
     let data =
-        Vault(std::env::temp_dir().join(format!("nv-review-settings-data-{}", std::process::id())));
+        Vault(notes_core::test_hooks::TestDir::named("nv-review-settings-data").handed_over());
     let gone = v.0.join("gone vault");
     let mut first = settings::Settings::default();
     first.vaults = vec![gone.clone(), v.0.clone()];

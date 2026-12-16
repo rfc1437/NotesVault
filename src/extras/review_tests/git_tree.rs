@@ -29,9 +29,7 @@ fn colours<const N: usize>(
 /// the frame that follows the worker's wake.
 #[test]
 fn the_file_tree_shows_what_git_tells_changed() {
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-tree-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-tree");
     let vault = Vault(root.join("V"));
     for (file, text) in [
         ("Welcome.md", "w\n"),
@@ -98,7 +96,6 @@ fn the_file_tree_shows_what_git_tells_changed() {
     assert_eq!(tree(&app)[0], Some(p.modified));
 
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// Every text `draw` paints, with its colour, in the order it is painted.
@@ -179,9 +176,7 @@ fn settle(app: &mut App, woken: &notes_git::test_hooks::Woken) {
 /// vault in none, say so. The palette shows the panel.
 #[test]
 fn the_git_panel_lists_the_changes() {
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-panel-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-panel");
     let (vault, plain) = (Vault(root.join("V")), root.join("Plain"));
     for (file, text) in [
         ("Welcome.md", "w\n"),
@@ -294,7 +289,6 @@ fn the_git_panel_lists_the_changes() {
         ]
     );
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// The history panel lists the commits that changed the file shown, the newest first, each
@@ -307,9 +301,7 @@ fn the_git_panel_lists_the_changes() {
 fn the_history_panel_lists_the_commits_of_the_file_shown() {
     use notes_core::git::LOG_PAGE;
     use notes_git::test_hooks::commit_as;
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-history-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-history");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -435,7 +427,6 @@ fn the_history_panel_lists_the_commits_of_the_file_shown() {
     app.apply(Act::RightView(RightView::History), &ctx);
     assert!(app.right && app.right_view == RightView::History);
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// What `draw` paints behind its texts: the colours of the areas it fills.
@@ -467,9 +458,7 @@ fn filled(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<Color32> {
 /// file shown.
 #[test]
 fn the_changes_of_a_file_are_shown_in_a_tab() {
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-diff-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-diff");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     let lines = |changed: &[(u32, &str)]| {
@@ -655,7 +644,6 @@ fn the_changes_of_a_file_are_shown_in_a_tab() {
     assert!(!app.core.git_diffs_over(0));
 
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// Side by side, each side keeps its half of the tab however long a line is; and a diff tab
@@ -665,9 +653,7 @@ fn the_changes_of_a_file_are_shown_in_a_tab() {
 /// was read before. The palette lists what the tab's buttons do while it is shown.
 #[test]
 fn a_diff_tab_keeps_its_halves_and_says_what_there_is_to_say() {
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-diff-says-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-diff-says");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     let long = "a very long line\twith a tab and wide signs 漢字 ".repeat(60);
@@ -812,7 +798,6 @@ fn a_diff_tab_keeps_its_halves_and_says_what_there_is_to_say() {
         ["This vault is not a git repository."]
     );
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// The changes of a canvas that has an edit which is not saved yet are shown when they are
@@ -820,9 +805,7 @@ fn a_diff_tab_keeps_its_halves_and_says_what_there_is_to_say() {
 /// canvas was as committed before.
 #[test]
 fn the_changes_of_a_canvas_with_a_pending_edit_are_shown() {
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-canvas-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-canvas");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     let rel = Path::new("Board.canvas");
@@ -873,7 +856,6 @@ fn the_changes_of_a_canvas_with_a_pending_edit_are_shown() {
         "{texts:?}"
     );
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A commit is made from the git panel: its message is typed into the field, which keeps it
@@ -886,9 +868,7 @@ fn the_changes_of_a_canvas_with_a_pending_edit_are_shown() {
 #[test]
 fn a_commit_is_made_from_the_git_panel() {
     use notes_core::git::Doing;
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-commit-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-commit");
     let (vault, plain) = (Vault(root.join("V")), root.join("Plain"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -1060,16 +1040,13 @@ fn a_commit_is_made_from_the_git_panel() {
         "{shown:?}"
     );
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A commit is not made while a cell of a base is being typed into: what is typed there is
 /// no change of a file yet, and would be left out unseen.
 #[test]
 fn a_commit_waits_for_a_cell_that_is_being_typed() {
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-base-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-base");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     let rel = Path::new("List.base");
@@ -1117,7 +1094,6 @@ fn a_commit_waits_for_a_cell_that_is_being_typed() {
         Some((_, notes_core::git::Outcome::NeedsIdentity { .. }))
     ));
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A merge is begun from the palette and settled from the git panel. Where it stops at a
@@ -1129,9 +1105,7 @@ fn a_commit_waits_for_a_cell_that_is_being_typed() {
 #[test]
 fn a_merge_is_settled_from_the_git_panel() {
     use notes_git::test_hooks::{known, upstream_with};
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-merge-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-merge");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -1327,7 +1301,6 @@ fn a_merge_is_settled_from_the_git_panel() {
         app.error
     );
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A merge that needs a commit, where git does not know who commits: the panel asks, and
@@ -1335,9 +1308,7 @@ fn a_merge_is_settled_from_the_git_panel() {
 #[test]
 fn a_merge_that_waits_for_who_makes_it_says_so() {
     use notes_git::test_hooks::upstream_with;
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-merge-who-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-merge-who");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -1360,7 +1331,6 @@ fn a_merge_that_waits_for_who_makes_it_says_so() {
         "{shown:?}"
     );
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// The remote is fetched from, pulled from and pushed to from the git panel: its buttons
@@ -1372,9 +1342,7 @@ fn a_merge_that_waits_for_who_makes_it_says_so() {
 fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
     use notes_core::git::Outcome;
     use notes_git::test_hooks::{held_at, known, pushed_by_another, remote_at};
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-remote-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-remote");
     let (vault, bare) = (Vault(root.join("V")), root.join("Remote.git"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -1623,7 +1591,6 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
         );
     }
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A repository is cloned from the palette and from the vault manager: a form asks for
@@ -1636,9 +1603,7 @@ fn a_repository_is_cloned_from_a_form() {
     use notes_core::git::{Doing, Outcome, Problem};
     use notes_git::test_hooks::{local_address, server};
     const TOKEN: &str = "s3ntinel-t0ken";
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-clone-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-clone");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -1692,7 +1657,7 @@ fn a_repository_is_cloned_from_a_form() {
     (form.url, form.parent) = (local_address(&source), Some(root.clone()));
     let acts = answer(&mut app, "Clone");
     assert!(
-        matches!(&acts[..], [Act::Cmd(Command::GitClone { parent, name, .. })] if *parent == root && name.is_empty()),
+        matches!(&acts[..], [Act::Cmd(Command::GitClone { parent, name, .. })] if *parent == *root && name.is_empty()),
         "the form asks for the clone"
     );
     acts.into_iter().for_each(|act| app.apply(act, &ctx));
@@ -1852,7 +1817,6 @@ fn a_repository_is_cloned_from_a_form() {
 
     DENY_WATCH.set(false);
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A remote that asks who is there is answered in a dialog: it names the host and what
@@ -1865,9 +1829,7 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
     use notes_core::git::{Doing, Outcome};
     use notes_git::test_hooks::{known, remote_url, server, tip};
     const TOKEN: &str = "s3ntinel-t0ken";
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-sign-in-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-sign-in");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -2158,7 +2120,6 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
         None
     );
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// The agent suggests a message for the next commit when the user asks for one: by the
@@ -2171,9 +2132,7 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
     use notes_agent::stub::{Reply, Stub, openai};
     use notes_core::git::Outcome;
     use notes_git::test_hooks::known;
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-suggest-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-suggest");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -2350,7 +2309,6 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
         );
     }
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// Git could not do something: said in a dialog, which waits for another one that is open
@@ -2364,9 +2322,7 @@ fn a_problem_of_git_is_told_in_a_dialog_that_starts_a_chat() {
     use notes_agent::{Item, State};
     use notes_core::git::Outcome;
     use notes_git::test_hooks::known;
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-problem-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-problem");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -2598,7 +2554,6 @@ fn a_problem_of_git_is_told_in_a_dialog_that_starts_a_chat() {
                 .contains("index is locked")
     );
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A merge that stops at conflicts says so in a dialog — behind another one that is open —
@@ -2612,9 +2567,7 @@ fn a_merge_that_stops_at_conflicts_offers_the_agent() {
     use notes_agent::{Item, State};
     use notes_core::git::Outcome;
     use notes_git::test_hooks::{known, upstream_with};
-    let root = notes_core::test_hooks::temp_dir()
-        .join(format!("nv-review-git-conflicts-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-conflicts");
     let vault = Vault(root.join("V"));
     fs::create_dir_all(&vault.0).unwrap();
     fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
@@ -2923,5 +2876,4 @@ fn a_merge_that_stops_at_conflicts_offers_the_agent() {
     click_label(&ctx, "Ask the agent", |ui| app.git_view(ui, &p, &mut acts));
     assert!(matches!(&acts[..], [Act::Cmd(Command::GitConflictChat)]));
     drop(app);
-    let _ = fs::remove_dir_all(&root);
 }

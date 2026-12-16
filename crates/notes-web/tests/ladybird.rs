@@ -165,38 +165,84 @@ fn a_page_and_a_search_through_the_installed_host() {
     nothing_left();
 }
 
-/// A download address gives no page and keeps nothing: not in the user's downloads, not
-/// in the helper's folder (which is gone).
+/// A download address gives no page and keeps nothing. Where Ladybird would keep one is a
+/// home of the helper's own (its `HOME` and its download folder, as each of its processes
+/// has them while the request runs, the browser's own programs among them: exactly the one
+/// in the helper's folder, never the user's, which no test looks into), and that is gone
+/// with the helper.
 #[test]
 #[ignore = "needs Ladybird, the network and notes-vault-web built"]
 fn a_download_gives_no_page_and_keeps_nothing() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let downloads = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("Downloads");
-    let list = || -> Vec<String> {
-        std::fs::read_dir(&downloads)
-            .map(|d| {
-                d.flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let before = list();
     let mut core = core();
-    let answer = fetch(
-        &mut core,
-        Request::page(
-            "https://httpbin.org/response-headers?Content-Disposition=attachment%3B%20filename%3Dnv-test-download.txt",
-        ),
-        Duration::from_secs(30),
+    let web = core.web.as_mut().unwrap();
+    let ticket = web.ask(Request::page(
+        "https://httpbin.org/response-headers?Content-Disposition=attachment%3B%20filename%3Dnv-test-download.txt",
+    ));
+    // (the variables of each process of Ladybird's, once they are there)
+    let var = |environ: &[u8], name: &str| -> Option<String> {
+        environ
+            .split(|b| *b == 0)
+            .filter_map(|v| std::str::from_utf8(v).ok())
+            .find_map(|v| v.strip_prefix(&format!("{name}=")).map(str::to_string))
+    };
+    // (every process of the helper's and of its browser seen while the request runs, each
+    // once: the browser's own programs come up after its driver)
+    let (started, mut helpers, mut seen) = (
+        Instant::now(),
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeMap::new(),
     );
-    eprintln!("a download: {answer:?}");
+    let answer = loop {
+        web.pump(Instant::now());
+        if let Some(answer) = web.take(ticket) {
+            break answer;
+        }
+        for (pid, name) in ours() {
+            if name == "notes-vault-web" {
+                helpers.insert(pid);
+            } else if let std::collections::btree_map::Entry::Vacant(at) = seen.entry(pid) {
+                // (one that ended before it was read is not counted: its environment cannot
+                // be read, or is empty; one without a `HOME` is, and is refused below)
+                let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+                if !environ.is_empty() {
+                    let home = var(&environ, "HOME");
+                    let downloads = var(&environ, "XDG_DOWNLOAD_DIR");
+                    at.insert((name, home, downloads));
+                }
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "no answer");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    eprintln!("a download: {answer:?}\nthe helper: {helpers:?}\nLadybird's homes: {seen:?}");
     assert_eq!(
         answer.map(|p| p.markdown),
         Err("The browser could not load the page: The address gave no page to read (a download, or nothing to show); nothing of it is kept.".into())
     );
-    assert_eq!(list(), before, "nothing in the user's downloads");
+    // (the home is the one in the folder of this helper, exactly: `web-<its pid>/home`)
+    let [helper] = helpers.into_iter().collect::<Vec<_>>()[..] else {
+        panic!("not one helper ran the request");
+    };
+    let runtime = std::env::var("XDG_RUNTIME_DIR").expect("a runtime folder");
+    let home = format!("{runtime}/notes-vault/web-{helper}/home");
+    // (the browser itself, which keeps a download, has the download folder — a program of
+    // its own, not its driver, whatever it calls itself by then: `ladybird`, `ladybird-hub`;
+    // its other programs have the home alone)
+    assert!(
+        seen.values()
+            .any(|(name, _, downloads)| name != "ladybird-driver" && downloads.is_some()),
+        "the browser itself was not seen with its download folder: {seen:?}"
+    );
+    let downloads_at = format!("{home}/Downloads");
+    for (name, his, downloads) in seen.values() {
+        assert_eq!(his.as_deref(), Some(home.as_str()), "{name}");
+        if let Some(downloads) = downloads {
+            assert_eq!(*downloads, downloads_at, "{name}");
+        }
+    }
     drop(core);
+    // (and that home is gone with the helper's folder)
     nothing_left();
 }
 

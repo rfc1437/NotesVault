@@ -280,8 +280,7 @@ mod tests {
     /// came here: the same vault, the same steps, the same places.
     #[test]
     fn a_vault_is_laid_out_as_the_window_did() {
-        let dir = std::env::temp_dir().join(format!("nv-core-graph-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::test_hooks::TestDir::named("nv-core-graph");
         fs::create_dir_all(dir.join("sub")).unwrap();
         // links both ways, twice, to itself, to no note, into a folder; a note with none
         for (f, t) in [
@@ -412,7 +411,6 @@ mod tests {
         vault.rename(Path::new("Lonely.md"), "Apart", &mut ());
         g = Graph::of(&vault, Some(g));
         assert_eq!(g.pos[vault.note_at(Path::new("Apart.md")).unwrap()], at);
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// Beyond a good thousand dots the far ones push as one: the forces the window had.

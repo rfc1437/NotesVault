@@ -284,9 +284,7 @@ mod tests {
     /// first time they are asked for.
     #[test]
     fn what_an_earlier_version_kept_takes_the_new_name() {
-        let root =
-            crate::test_hooks::temp_dir().join(format!("nv-core-kept-name-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_hooks::TestDir::named("nv-core-kept-name");
         crate::test_hooks::DATA_DIR.set(Some(root.join("data")));
         let key = root.join("Vault");
         assert_eq!(
@@ -313,6 +311,5 @@ mod tests {
         assert_eq!(kept_of(&key), Some(now));
         assert!(former.exists());
         crate::test_hooks::DATA_DIR.set(None);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

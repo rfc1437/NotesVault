@@ -374,10 +374,7 @@ mod tests {
     /// one shown is then the nearest before it that is left (the first where it was the first).
     #[test]
     fn a_diff_tab_is_not_kept_in_the_session() {
-        let root =
-            crate::test_hooks::temp_dir().join(format!("nv-session-diff-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_hooks::TestDir::new("nv-session-diff");
         for name in ["A.md", "B.md"] {
             std::fs::write(root.join(name), "text\n").unwrap();
         }
@@ -415,6 +412,5 @@ mod tests {
             Some((vec![a.clone(), b.clone()], 0))
         );
         assert_eq!(kept(vec![diff(None)], 0), None, "no tab is left");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

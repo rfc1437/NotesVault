@@ -55,9 +55,10 @@ impl Docs for Held {
 
 /// A vault for one test with the app on it, gone again at its end.
 struct App {
-    root: PathBuf,
     core: Core,
     docs: Held,
+    /// (after the app: gone once it is; made before anything was written into it)
+    root: notes_core::test_hooks::TestDir,
     _serial: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -66,9 +67,7 @@ impl App {
         let serial = SERIAL
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let root = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-script-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = notes_core::test_hooks::TestDir::new(&format!("nv-script-{name}"));
         for (f, text) in files {
             let p = root.join("V").join(f);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -148,7 +147,6 @@ impl Drop for App {
     fn drop(&mut self) {
         scripts_mut(&mut self.core).unwrap().runs.clear();
         DATA_DIR.set(None);
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

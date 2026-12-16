@@ -20,15 +20,14 @@ const FRUIT: &str = "# Fruit\n\nAn apple a day keeps the doctor away.\nPears are
 
 /// A vault for one test with the app and its agent on it, gone again at its end.
 struct App {
-    root: PathBuf,
     core: Core,
+    /// (last: gone after the app; made before anything was written into it)
+    root: notes_core::test_hooks::TestDir,
 }
 
 impl App {
     fn new(name: &str) -> App {
-        let root = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-agent-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = notes_core::test_hooks::TestDir::new(&format!("nv-agent-{name}"));
         for (file, text) in [
             ("Fruit.md", FRUIT),
             ("Projects/Plan.md", "# Plan\n\n- [ ] buy apples\n"),
@@ -44,7 +43,7 @@ impl App {
         install(&mut core);
         core.open_vault(root.join("V"), &mut ());
         *core.vault.watch_mut() = None; // (only the test changes the vault)
-        App { root, core }
+        App { core, root }
     }
 
     fn agent(&self) -> &Agent {
@@ -110,12 +109,6 @@ impl App {
     fn ask(&mut self, text: &str) {
         assert!(self.send(text), "the message was not taken");
         self.until(Instant::now(), |a| !a.running());
-    }
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

@@ -263,15 +263,15 @@ mod linux {
         assert!(helper.log().contains("DELETE /session/s1"));
 
         // a runtime folder whose path is too long for Ladybird's sockets: it is not started
-        let long = test_dir("long").join("x".repeat(40));
+        let long_dir = test_dir("long");
+        let long = long_dir.join("x".repeat(40));
         std::fs::create_dir_all(&long).unwrap();
         let mut helper = Helper::in_dir("long", "", &long);
         helper.start();
         let why = failed(&mut helper);
         assert!(why.contains("too long for its sockets"), "{why}");
         assert!(!helper.log().contains("flags"), "the driver was started");
-        drop(helper);
-        let _ = std::fs::remove_dir_all(long.parent().unwrap());
+        drop((helper, long_dir));
 
         // a download: the page stays blank, and nothing of it is read
         let mut helper = Helper::new("download", "");
@@ -452,7 +452,6 @@ mod linux {
         assert!(helper.ended().success());
         helper.nothing_left();
         drop((living, keep));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The app gives up a request (closes stdin) while the helper starts: whenever that
@@ -481,7 +480,6 @@ mod linux {
                 cut_before_session += 1;
             }
             drop(helper);
-            let _ = std::fs::remove_dir_all(&dir);
             if cut_before_session > 0 && point >= 5 {
                 break;
             }
@@ -653,23 +651,53 @@ mod linux {
         lines: Receiver<String>,
         dir: PathBuf,
         log: PathBuf,
-        /// its folder is the test's own (not shared with another test)
-        own_dir: bool,
+        /// its folder, where it is the test's own (not shared with another test): gone
+        /// after the helper
+        own_dir: Option<TestDir>,
     }
 
-    /// A folder of the test's own, empty.
-    fn test_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nvw-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A folder of the test's own, empty: made by it alone (never one that was there); gone
+    /// again when it is dropped, whether the test passed or failed — a removal that fails
+    /// fails a test that did not fail already. Read as the path it is.
+    struct TestDir(PathBuf);
+
+    impl std::ops::Deref for TestDir {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_dir_all(&self.0)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                if std::thread::panicking() {
+                    eprintln!("{} could not be removed: {e}", self.0.display());
+                } else {
+                    panic!("{} could not be removed: {e}", self.0.display());
+                }
+            }
+        }
+    }
+
+    // (short: the sockets of the driver are made in it)
+    fn test_dir(name: &str) -> TestDir {
+        let temp = std::env::temp_dir();
+        (0..1000)
+            .map(|i| temp.join(format!("nvw-{}-{name}-{i}", std::process::id())))
+            .find(|d| std::fs::create_dir(d).is_ok())
+            .map(TestDir)
+            .expect("no folder of the test's own could be made")
     }
 
     impl Helper {
         /// A helper in a runtime folder of its own, its fake driver doing `what`.
         fn new(name: &str, what: &str) -> Helper {
-            let mut helper = Helper::in_dir(name, what, &test_dir(name));
-            helper.own_dir = true;
+            let dir = test_dir(name);
+            let mut helper = Helper::in_dir(name, what, &dir);
+            helper.own_dir = Some(dir);
             helper
         }
 
@@ -699,7 +727,7 @@ mod linux {
                 lines,
                 dir: dir.to_path_buf(),
                 log,
-                own_dir: false,
+                own_dir: None,
             }
         }
 
@@ -795,9 +823,6 @@ mod linux {
             let _ = self.child.wait();
             for (pid, _) in session(self.pid) {
                 kill(pid);
-            }
-            if self.own_dir && !std::thread::panicking() {
-                let _ = std::fs::remove_dir_all(&self.dir);
             }
         }
     }

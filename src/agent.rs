@@ -1241,15 +1241,13 @@ mod tests {
     }
 
     /// A vault of a test's own in the window.
-    fn vault(name: &str, files: &[(&str, &str)]) -> (PathBuf, App) {
-        let base = std::env::temp_dir().join(format!("nv-gui-agent-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+    fn vault(name: &str, files: &[(&str, &str)]) -> (notes_core::test_hooks::TestDir, App) {
+        let dir = notes_core::test_hooks::TestDir::new(&format!("nv-gui-agent-{name}"));
         for (file, text) in files {
-            let path = base.join(file);
+            let path = dir.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
-        let dir = base.canonicalize().unwrap();
         let mut app = App::new();
         app.core.sessions.clear();
         assert!(app.switch_vault(dir.clone()));
@@ -1320,9 +1318,7 @@ mod tests {
     #[test]
     fn where_ladybird_is_is_kept_when_the_page_is_left() {
         // (a vault open: the settings are drawn over it, not over the list of vaults)
-        let dir = std::env::temp_dir().join(format!("nv-agent-ladybird-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = notes_core::test_hooks::TestDir::new("nv-agent-ladybird");
         let mut app = App::new();
         app.open_vault(dir.clone());
         *app.core.vault.watch_mut() = None;
@@ -1359,7 +1355,6 @@ mod tests {
             assert_eq!(app.core.stored.web_ladybird, at);
             assert!(app.agent_ui.ladybird.is_none() && !app.agent_ui.settings_shown());
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Web access is turned on by its command where the window has a browser to give, and
@@ -1677,6 +1672,5 @@ mod tests {
 
         app.run_cmd(Command::AgentNew);
         assert!(agent(&mut app).session.items.is_empty());
-        let _ = fs::remove_dir_all(dir);
     }
 }

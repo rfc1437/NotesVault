@@ -77,6 +77,199 @@ pub fn temp_dir() -> PathBuf {
     crate::vaults::real(&temp).unwrap_or(temp)
 }
 
+/// The folder of this test process's own: made for it alone in the folder for temporary
+/// files (`temp_dir`), under a name of its process and a random part that nothing had
+/// (an exclusive create, tried again under another name where one was there), its owner's
+/// alone. Removed when the process ends, as the test harness ends it (whether its tests
+/// passed or not). Every folder of a test (`TestDir`) and of the run (`run_folder`) is
+/// made in it: nothing that was there before is ever removed.
+fn own_folder() -> &'static Path {
+    static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    // (at the exit other threads may run still: nothing here waits for them, or unwinds out
+    // of a C function)
+    extern "C" fn remove_own() {
+        if let Some(dir) = OWN.get()
+            && let Err(e) = remove_tree(dir)
+        {
+            eprintln!(
+                "the folder of the test run {} could not be removed: {e}",
+                dir.display()
+            );
+        }
+    }
+    OWN.get_or_init(|| {
+        let temp = temp_dir();
+        loop {
+            use std::hash::{BuildHasher, Hasher};
+            let random = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
+            let dir = temp.join(format!("nv-test-{}-{random:016x}", std::process::id()));
+            match make_own(&dir) {
+                Ok(()) => {
+                    // SAFETY: `remove_own` is a function without arguments that neither
+                    // unwinds nor returns anything, as `atexit` asks.
+                    unsafe { libc::atexit(remove_own) };
+                    return dir;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("no folder of the test run in {}: {e}", temp.display()),
+            }
+        }
+    })
+}
+
+/// The folder `dir` made, and only where nothing is there yet (`AlreadyExists` else); its
+/// owner's alone.
+fn make_own(dir: &Path) -> std::io::Result<()> {
+    let mut make = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(dir)
+}
+
+/// A folder of one test's own, in the folder of the test process (`own_folder`): made
+/// there by it alone, empty (a name taken by another test of the process gets a number),
+/// and removed with all that is in it when it is dropped — when the test ends, whether it
+/// passed or failed. A removal that fails fails the test, saying which folder (not where
+/// the test failed already). Read as the path it is.
+#[derive(Debug)]
+pub struct TestDir(PathBuf);
+
+impl TestDir {
+    pub fn new(name: &str) -> TestDir {
+        let own = own_folder();
+        for n in 1.. {
+            let dir = if n == 1 {
+                own.join(name)
+            } else {
+                own.join(format!("{name}-{n}"))
+            };
+            match make_own(&dir) {
+                Ok(()) => return TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("no folder {} for the test: {e}", dir.display()),
+            }
+        }
+        unreachable!()
+    }
+
+    /// As `new`, not there yet: the test makes it (the name is its own all the same).
+    pub fn named(name: &str) -> TestDir {
+        let dir = TestDir::new(name);
+        fs::remove_dir(&dir.0).unwrap();
+        dir
+    }
+
+    /// The folder, for a guard of the test's own that removes it in this one's place (it is
+    /// not removed when this is given up); still in the folder of the test process, which
+    /// goes at its end in any case.
+    pub fn handed_over(self) -> PathBuf {
+        let this = std::mem::ManuallyDrop::new(self);
+        this.0.clone()
+    }
+}
+
+// (as a `PathBuf`: `clone` gives the path)
+impl std::ops::Deref for TestDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        removed(&self.0);
+    }
+}
+
+/// Set for a program of a test build that a test starts and looks into after it ended (the
+/// app, in a folder of the test's own for temporary files): its run folders (`run_folder`)
+/// are where the test looks for them, `{name}-{pid}` in the folder for temporary files the
+/// test gave it, neither made nor removed by the program: the test's, in its folder.
+pub const KEEP_RUN_FOLDERS: &str = "NV_KEEP_RUN_FOLDERS";
+
+/// A folder for what the test process needs as long as it runs (made once, for all its
+/// tests), in the folder of the process (`own_folder`): made where it is not there yet, and
+/// gone with that folder when the process ends. (Where `KEEP_RUN_FOLDERS` is set, the
+/// folder the test laid out for it instead.)
+pub fn run_folder(name: &str) -> PathBuf {
+    if std::env::var_os(KEEP_RUN_FOLDERS).is_some() {
+        return temp_dir().join(format!("{name}-{}", std::process::id()));
+    }
+    let dir = own_folder().join(name);
+    // (in the process's own folder: whatever is there is the process's)
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `dir` removed with all that is in it, folders a test made read-only too (made writable
+/// first); fine where it is not there. What stands there in place of a folder (a file, a
+/// link: a test may have put one where a folder would go) is removed as it is.
+pub fn remove_tree(dir: &Path) -> std::io::Result<()> {
+    fn writable(at: &Path) {
+        let Ok(meta) = fs::symlink_metadata(at) else {
+            return;
+        };
+        // (a folder needs to be writable on every system to lose its entries; a file on
+        // Windows, too, to be removed)
+        #[cfg(unix)]
+        if meta.is_dir() {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = meta.permissions();
+            perms.set_mode(perms.mode() | 0o700);
+            let _ = fs::set_permissions(at, perms);
+        }
+        #[cfg(not(unix))]
+        if meta.permissions().readonly() {
+            let mut perms = meta.permissions();
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(at, perms);
+        }
+        if meta.is_dir() {
+            for entry in fs::read_dir(at).into_iter().flatten().flatten() {
+                writable(&entry.path());
+            }
+        }
+    }
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if !meta.is_dir() => return fs::remove_file(dir),
+        _ => {}
+    }
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => {
+            writable(dir);
+            match fs::remove_dir_all(dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                done => done,
+            }
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
+/// `remove_tree` for a guard of a test, as it is dropped: a removal that fails fails the
+/// test, saying which folder — but not a test that failed already (no second panic while
+/// it unwinds; it is said on stderr then).
+pub fn removed(dir: &Path) {
+    if let Err(e) = remove_tree(dir) {
+        if std::thread::panicking() {
+            eprintln!("{} could not be removed: {e}", dir.display());
+        } else {
+            panic!("{} could not be removed: {e}", dir.display());
+        }
+    }
+}
+
 /// Names the data folder for a test binary run as the other program of `Peer` (`settings_peer`).
 pub const SETTINGS_PEER: &str = "NV_SETTINGS_PEER";
 const PEER_READY: &str = "peer-ready";
@@ -221,5 +414,82 @@ impl std::io::Read for MeasuredRead {
         let bytes = self.0.read(buffer)?;
         observe_copy_read(bytes);
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of a test, and one of the run, is made by the process, in a folder of its
+    /// own that it made: what was there before, also under a name a folder of the test has
+    /// (or had in an earlier version: `{name}-{pid}` in the folder for temporary files), is
+    /// left as it was.
+    #[test]
+    fn what_was_there_before_is_never_removed() {
+        let own = own_folder();
+        assert!(own.starts_with(temp_dir()) && own != temp_dir());
+        // (what stands for "there before" is made by this test alone — it fails where
+        // something is there already — and goes with its guard, whatever the test comes to)
+        let made = |dir: PathBuf| {
+            fs::create_dir(&dir).expect("a folder made by this test alone");
+            let dir = TestDir(dir);
+            fs::write(dir.join("marker"), "kept").unwrap();
+            dir
+        };
+        let before = made(temp_dir().join(format!("nv-hooks-before-{}", std::process::id())));
+        // (a folder of this process under the name a test asks for: the test gets another)
+        let taken = made(own.join("nv-hooks-taken"));
+        for dir in [
+            TestDir::new("nv-hooks-before"),
+            TestDir::named("nv-hooks-before"),
+            TestDir::new("nv-hooks-taken"),
+        ] {
+            assert!(dir.starts_with(own) && *dir != *taken, "{dir:?}");
+            fs::create_dir_all(dir.join("in")).unwrap();
+        }
+        let run = run_folder("nv-hooks-before");
+        assert!(run.starts_with(own) && run.is_dir());
+        assert_eq!(run_folder("nv-hooks-before"), run);
+        assert_eq!(fs::read_to_string(before.join("marker")).unwrap(), "kept");
+        assert_eq!(fs::read_to_string(taken.join("marker")).unwrap(), "kept");
+    }
+
+    /// A folder of a test that cannot be removed (its parent takes no changes) fails the
+    /// test, naming it; not where the test failed already (no second panic). A read-only
+    /// folder in it is no hindrance.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_removed_fails_the_test() {
+        use std::os::unix::fs::PermissionsExt;
+        let outer = TestDir::new("nv-hooks-stuck");
+        let dir = TestDir(outer.join("inner"));
+        fs::create_dir_all(dir.join("locked/deep")).unwrap();
+        fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o500)).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode();
+        let (was, path) = (mode(&outer), dir.display().to_string());
+        fs::set_permissions(&*outer, fs::Permissions::from_mode(0o500)).unwrap();
+        // (where the system lets this process write anyway, it is removed: nothing to see)
+        let stuck = fs::File::create(outer.join("probe")).is_err();
+        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(dir)));
+        if stuck {
+            let said = said.expect_err("a removal that failed is said");
+            let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
+            assert!(said.contains(&path), "{said}");
+            // while a test fails already: said on stderr, no second panic
+            let again = TestDir(PathBuf::from(&path));
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _again = again;
+                panic!("the test failed");
+            }));
+            assert!(failed.is_err());
+        }
+        fs::set_permissions(&*outer, fs::Permissions::from_mode(was)).unwrap();
+        // a file where the folder would be is removed as it is
+        let file = outer.join("a file");
+        fs::write(&file, "").unwrap();
+        removed(&file);
+        assert!(!file.exists());
+        drop(outer);
     }
 }

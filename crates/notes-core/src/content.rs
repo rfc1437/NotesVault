@@ -298,9 +298,7 @@ mod tests {
     /// file, is an error and never a panic.
     #[test]
     fn a_text_file_is_read_for_its_view() {
-        let dir = std::env::temp_dir().join(format!("nv-core-content-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_hooks::TestDir::new("nv-core-content");
         std::fs::write(dir.join("a.json"), "{\"a\":1}").unwrap();
         std::fs::write(dir.join("bin.txt"), [0u8, 1, 2, 0, 0, 0]).unwrap();
         std::fs::write(dir.join("long.txt"), vec![b'x'; (4 << 20) + 10]).unwrap();
@@ -419,6 +417,5 @@ mod tests {
             ),
             (Some(Lang::Yaml), None, None)
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

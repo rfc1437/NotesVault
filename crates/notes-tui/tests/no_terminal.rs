@@ -5,8 +5,7 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn without_a_terminal_nothing_is_opened_or_written() {
-    let root = std::env::temp_dir().join(format!("nv-tui-no-terminal-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-tui-no-terminal");
     let (vault, home) = (root.join("V"), root.join("home"));
     fs::create_dir_all(&vault).unwrap();
     fs::create_dir_all(&home).unwrap();
@@ -25,6 +24,8 @@ fn without_a_terminal_nothing_is_opened_or_written() {
             .env("TMPDIR", &home)
             .env("TMP", &home)
             .env("TEMP", &home)
+            // (what it wrote is looked for after it ended: none of it is removed then)
+            .env(notes_core::test_hooks::KEEP_RUN_FOLDERS, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -60,5 +61,4 @@ fn without_a_terminal_nothing_is_opened_or_written() {
         out.status.success()
             && String::from_utf8_lossy(&out.stdout).starts_with("notes-vault-tui ")
     );
-    fs::remove_dir_all(&root).unwrap();
 }

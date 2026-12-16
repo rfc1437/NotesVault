@@ -18,3 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 # a picture in a line of `proto` (the version the build has already)
 base64 = "0.22.1"
+
+[dev-dependencies]
+# folders of a test's own, gone again at its end (`test_hooks::TestDir`)
+notes-core = { workspace = true, features = ["test-hooks"] }

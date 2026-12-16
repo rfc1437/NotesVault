@@ -686,21 +686,21 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn vault(name: &str, files: &[(&str, &str)]) -> (PathBuf, Vault) {
-        let d = std::env::temp_dir().join(format!("nv-core-cmd-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+    /// A vault of these files, in a folder of the test's own (gone again at its end).
+    fn vault(name: &str, files: &[(&str, &str)]) -> (crate::test_hooks::TestDir, Vault) {
+        let d = crate::test_hooks::TestDir::new(&format!("nv-core-cmd-{name}"));
         for (f, t) in files {
             fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             fs::write(d.join(f), t).unwrap();
         }
-        let v = Vault::open(d.clone());
+        let v = Vault::open(d.to_path_buf());
         (d, v)
     }
 
     /// The quick switcher finds a note by its aliases too; the other pickers by name alone.
     #[test]
     fn the_switcher_finds_notes_by_alias() {
-        let (d, v) = vault(
+        let (_d, v) = vault(
             "alias",
             &[
                 ("Plan.md", "---\naliases: [Roadmap]\n---\nplan"),
@@ -719,14 +719,13 @@ mod tests {
             candidates(&v, Pool::Switcher, "oth")[0].1,
             PathBuf::from("Other.md")
         );
-        let _ = fs::remove_dir_all(d);
     }
 
     /// Each script of the vault is a command of the palette, found by its name and folder,
     /// among the commands the app has.
     #[test]
     fn the_palette_lists_the_scripts_of_the_vault() {
-        let (d, v) = vault(
+        let (_d, v) = vault(
             "scripts",
             &[
                 ("Scripts/report.py", "print(1)"),
@@ -767,7 +766,6 @@ mod tests {
         );
         assert_eq!(listed("report"), ["Scripts: Run “Scripts/report”"]);
         assert!(listed("nothing like it").is_empty());
-        let _ = fs::remove_dir_all(d);
     }
 
     /// The palette's order is a total order of the entries, whatever order they come in: the
@@ -839,7 +837,7 @@ mod tests {
     /// A file moves into any folder but its own, a folder not into itself or what it holds.
     #[test]
     fn move_targets_leave_out_where_it_is() {
-        let (d, v) = vault(
+        let (_d, v) = vault(
             "move",
             &[("A/Note.md", "n"), ("A/Deep/x.md", "x"), ("B/y.md", "y")],
         );
@@ -856,6 +854,5 @@ mod tests {
             move_targets(&v, std::path::Path::new("Top.md"), "")[0].1,
             PathBuf::from("A")
         );
-        let _ = fs::remove_dir_all(d);
     }
 }

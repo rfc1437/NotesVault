@@ -64,3 +64,29 @@ pub const LEAVE: &[u8] = b"\x1b[?1049l";
 pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
+
+/// The program a test started, ended with the test: where the test failed before it ended
+/// it, it is killed (and waited for), not left running.
+pub struct Ends(pub std::process::Child);
+
+impl std::ops::Deref for Ends {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Ends {
+    fn deref_mut(&mut self) -> &mut std::process::Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}

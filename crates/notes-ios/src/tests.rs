@@ -2,7 +2,7 @@
 //! of the test's own (never the developer's: `notes-core/test-hooks`), commands in, effects
 //! through the listener and getters out.
 use crate::*;
-use notes_core::test_hooks::temp_dir;
+use notes_core::test_hooks::TestDir;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -29,19 +29,19 @@ impl Listener for Heard {
     }
 }
 
-/// An app of a test's own, and what its listener heard.
+/// An app of a test's own, and what its listener heard. Its folders go after it, when it is
+/// dropped (also where the test failed).
 struct Run {
     app: Arc<NotesApp>,
     heard: Receiver<Effect>,
-    root: PathBuf,
+    root: TestDir,
 }
 
 impl Run {
     /// The folders of the test `name`, made anew: Documents with a vault `Vault` of these
-    /// files in it. No app yet.
-    fn folders(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let root = temp_dir().join(format!("nv-ios-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+    /// files in it. No app yet. Gone when they are dropped.
+    fn folders(name: &str, files: &[(&str, &str)]) -> TestDir {
+        let root = TestDir::new(&format!("nv-ios-{name}"));
         for (file, text) in files {
             let at = root.join("Documents/Vault").join(file);
             fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -52,7 +52,7 @@ impl Run {
     }
 
     /// An app on the folders in `root` (`folders`), as the last run left them.
-    fn on(root: PathBuf) -> Run {
+    fn on(root: TestDir) -> Run {
         let (tx, heard) = mpsc::channel();
         let text = |p: PathBuf| p.to_string_lossy().into_owned();
         let app = NotesApp::new(
@@ -117,10 +117,10 @@ impl Run {
         self.app.note(rel.into()).unwrap().text
     }
 
-    /// The app ended (what is pending saved, its thread through), and its folders removed.
+    /// The app ended (what is pending saved, its thread through), and its folders removed
+    /// after it (`Run`'s fields go in their order).
     fn end(self) {
-        drop(self.app);
-        let _ = fs::remove_dir_all(self.root);
+        drop(self);
     }
 }
 
@@ -380,8 +380,7 @@ fn a_listener_that_calls_back_is_answered() {
         [(1, vec!["Note.md".to_string(), "Other.md".to_string()])]
     );
     assert_eq!(app.tabs().active, 1);
-    drop(app);
-    let _ = fs::remove_dir_all(root);
+    drop((app, root));
 }
 
 /// A panic on the core's thread fails the call that caused it and every call after it, at

@@ -476,8 +476,8 @@ impl App {
                                 "Create",
                                 true,
                             ) {
-                                let home = std::env::var_os("HOME")
-                                    .map(|h| PathBuf::from(h).join("Documents"));
+                                let home =
+                                    notes_core::paths::home_var().map(|h| h.join("Documents"));
                                 self.new_vault = Some((String::new(), home));
                             }
                             if let Some((name, parent)) = &mut self.new_vault {

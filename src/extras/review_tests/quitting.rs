@@ -534,9 +534,8 @@ fn the_settings_written_end_only_their_own_message() {
 /// window that are not the defaults. The recent files as saved.
 fn last_run(name: &str) -> (Vault, PathBuf, PathBuf, Vec<PathBuf>) {
     let root =
-        notes_core::test_hooks::temp_dir().join(format!("nv-review-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let (v, data) = (root.join("V"), root.join(".data"));
+        Vault(notes_core::test_hooks::TestDir::new(&format!("nv-review-{name}")).handed_over());
+    let (v, data) = (root.0.join("V"), root.0.join(".data"));
     fs::create_dir_all(&v).unwrap();
     for f in ["Welcome.md", "A.md", "B.md", "C.md"] {
         fs::write(v.join(f), f).unwrap();
@@ -558,7 +557,7 @@ fn last_run(name: &str) -> (Vault, PathBuf, PathBuf, Vec<PathBuf>) {
     )]);
     s.bookmarks = vec![(v.clone(), "A.md".into())];
     settings::Store::at(&data).save(&s).unwrap();
-    (Vault(root), v, data, recent)
+    (root, v, data, recent)
 }
 
 /// The window as the program starts it: the settings of the last run loaded, the window's

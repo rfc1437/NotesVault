@@ -126,10 +126,10 @@ impl Engine {
         let rest = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("http://"));
-        // (the name of the host: what stands between `://` and the path, without a user part
-        // before it and a port after it; an address of IPv6 in its brackets)
-        let host = rest.map(|rest| {
-            let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+        // (what stands between `://` and the path; the name of the host in it, without a
+        // user part before it and a port after it; an address of IPv6 in its brackets)
+        let authority = rest.map(|rest| &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())]);
+        let host = authority.map(|authority| {
             let name = authority.rsplit('@').next().unwrap_or(authority);
             match name.find(']') {
                 Some(end) if name.starts_with('[') => &name[..=end],
@@ -142,6 +142,9 @@ impl Engine {
             Some(ENGINE_NO_SCHEME)
         } else if host.is_some_and(str::is_empty) {
             Some(ENGINE_NO_HOST)
+        } else if authority.is_some_and(|a| a.contains('@')) {
+            // (a search would not load it: `allowed`)
+            Some(ENGINE_USER)
         } else if !url.contains("{}") {
             Some(ENGINE_NO_QUERY)
         } else if !self.fixed_host() {
@@ -218,6 +221,7 @@ impl crate::settings::Settings {
 pub const ENGINE_NO_NAME: &str = "The engine needs a name.";
 pub const ENGINE_NO_SCHEME: &str = "The address must start with https:// or http://.";
 pub const ENGINE_NO_HOST: &str = "The address has no host.";
+pub const ENGINE_USER: &str = "The address must not hold a user name or password.";
 pub const ENGINE_NO_QUERY: &str = "The address needs {} where the query goes.";
 pub const ENGINE_QUERY_IN_HOST: &str = "{} must come after the host.";
 pub const ENGINE_TAKEN: &str = "Another engine has that name.";
@@ -913,11 +917,10 @@ mod tests {
         );
         // (its own name stays its own when it is edited)
         assert!(with_engine(&added, "", Some(ENGINES.len()), own.clone()).is_ok());
-        // (a host with a port, a user part, or of IPv6 is a host)
+        // (a host with a port, or of IPv6, is a host)
         for url in [
             "http://192.168.1.5:8080/search?q={}",
             "http://[::1]:8888/?q={}",
-            "https://user@a.example/?q={}",
         ] {
             let engine = Engine {
                 name: "A".into(),
@@ -935,6 +938,9 @@ mod tests {
             ("A", "https://:8080/search?q={}", ENGINE_NO_HOST),
             ("A", "https://user@:8080/?q={}", ENGINE_NO_HOST),
             ("A", "https://:{}/", ENGINE_NO_HOST),
+            ("A", "https://user:pw@a.example/?q={}", ENGINE_USER),
+            ("A", "https://user@a.example/?q={}", ENGINE_USER),
+            ("A", "https://@a.example/?q={}", ENGINE_USER),
             ("A", "https://a.example/", ENGINE_NO_QUERY),
             ("A", "http://{}/search", ENGINE_QUERY_IN_HOST),
             ("A", "http://a.example:{}/", ENGINE_QUERY_IN_HOST),

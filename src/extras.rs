@@ -947,7 +947,7 @@ mod tests {
     }
     #[test]
     fn uri_and_move() {
-        let dir = std::env::temp_dir().join("notesvault-uri-test");
+        let dir = notes_core::test_hooks::TestDir::new("notesvault-uri-test");
         let _ = fs::create_dir_all(dir.join("Sub"));
         fs::write(dir.join("A.md"), "see [[Sub/B]]").unwrap();
         fs::write(dir.join("Sub/B.md"), "b").unwrap();
@@ -971,9 +971,7 @@ mod tests {
     /// vault and says so; one that names the open vault, or a folder that exists, still works.
     #[test]
     fn uri_for_another_vault_never_runs_in_the_open_one() {
-        let base =
-            std::env::temp_dir().join(format!("notesvault-uri-vault-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let base = notes_core::test_hooks::TestDir::named("notesvault-uri-vault-test");
         let (dir, other) = (base.join("Mine"), base.join("Other"));
         fs::create_dir_all(&dir).unwrap();
         fs::create_dir_all(&other).unwrap();
@@ -1050,15 +1048,13 @@ mod tests {
             ),
             (Some(&other), Some(PathBuf::from("O.md")), true)
         );
-        let _ = fs::remove_dir_all(&base);
     }
 
     /// FIXES 9: links written with a path follow a moved folder and a renamed nested note;
     /// a note of the same name elsewhere keeps its own links.
     #[test]
     fn links_follow_folders_and_nested_renames() {
-        let dir = std::env::temp_dir().join(format!("nv-relink-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-relink");
         fs::create_dir_all(dir.join("Projects")).unwrap();
         fs::create_dir_all(dir.join("Other")).unwrap();
         fs::write(dir.join("Projects/Plan.md"), "plan").unwrap();
@@ -1094,15 +1090,13 @@ mod tests {
                 Some(PathBuf::from(format!("{l}.md")))
             );
         }
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// A bare embed keeps meaning the attachment it meant: when another one of that name
     /// would take the bare name after a move, the embed gets the path.
     #[test]
     fn bare_embed_follows_a_moved_attachment() {
-        let dir = std::env::temp_dir().join(format!("nv-attach-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-attach");
         for d in ["A", "B", "Z"] {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
@@ -1145,15 +1139,13 @@ mod tests {
         );
         app.move_path(PathBuf::from("Z/photo.png"), PathBuf::from("A"));
         assert_eq!(n(&dir), "![[B/photo.png]]");
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// An edit that can be saved nowhere (not to its note, not as a draft, not with the
     /// snapshots) stays pending, and the vault stays open.
     #[test]
     fn draft_that_cannot_be_written_keeps_the_edit() {
-        let dir = std::env::temp_dir().join(format!("nv-nodraft-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-nodraft");
         fs::create_dir_all(dir.join("Sub")).unwrap();
         fs::write(dir.join("Sub/N.md"), "n").unwrap();
         let mut app = App::new();
@@ -1185,15 +1177,13 @@ mod tests {
         assert!(app.stash_draft());
         assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "typed");
         let _ = fs::remove_dir_all(app.core.vault.recovery_dir().unwrap());
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// An edit whose folder is removed before it could be saved stays in memory over every
     /// rescan, and quitting puts it with the snapshots. When even that fails the app stays open.
     #[test]
     fn edit_outlives_its_folder() {
-        let dir = std::env::temp_dir().join(format!("nv-lost-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-lost");
         fs::create_dir_all(dir.join("Sub")).unwrap();
         fs::write(dir.join("Sub/N.md"), "n").unwrap();
         let mut app = App::new();
@@ -1227,7 +1217,6 @@ mod tests {
         let drafts = app.core.vault.snapshots(rel);
         assert_eq!(fs::read_to_string(&drafts[0].path).unwrap(), "typed");
         let _ = fs::remove_dir_all(app.core.vault.recovery_dir().unwrap());
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// A link by an alias keeps opening its note when another note is renamed to that alias
@@ -1235,8 +1224,7 @@ mod tests {
     /// keeps its spelling.
     #[test]
     fn alias_link_survives_a_note_taking_its_name() {
-        let dir = std::env::temp_dir().join(format!("nv-alias-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-alias");
         fs::create_dir_all(dir.join("Projects")).unwrap();
         fs::write(
             dir.join("Projects/Plan.md"),
@@ -1296,15 +1284,13 @@ mod tests {
             app.core.vault.resolve("Shared"),
             Some(PathBuf::from("B/Two.md"))
         );
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// With the vault manager open, a window that refuses to close says why and offers the
     /// choice: the failed save and the question before quitting are drawn there as well.
     #[test]
     fn vault_manager_shows_why_the_window_stays_open() {
-        let dir = std::env::temp_dir().join(format!("nv-manager-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-manager");
         fs::create_dir_all(dir.join("Sub")).unwrap();
         fs::write(dir.join("Sub/N.md"), "n").unwrap();
         let mut app = App::new();
@@ -1394,15 +1380,13 @@ mod tests {
             "“Quit anyway” cannot be clicked"
         );
         let _ = fs::remove_dir_all(app.core.vault.recovery_dir().unwrap());
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// Closing the window with settings and tabs that cannot be written: it stays open and
     /// says why, with the choice; closing again saves again, and closes once that works.
     #[test]
     fn a_window_stays_open_while_the_settings_cannot_be_saved() {
-        let dir = std::env::temp_dir().join(format!("nv-close-settings-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-close-settings");
         let (vault, data) = (dir.join("vault"), dir.join("data"));
         fs::create_dir_all(&vault).unwrap();
         fs::write(vault.join("N.md"), "n").unwrap();
@@ -1468,15 +1452,12 @@ mod tests {
                 .unwrap()
                 .contains("N.md")
         );
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// FIXES 6: when the destination cannot be written, the source keeps its text.
     #[test]
     fn merge_keeps_the_source_when_the_target_fails() {
-        let dir = std::env::temp_dir().join(format!("nv-merge-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = notes_core::test_hooks::TestDir::new("nv-merge");
         fs::write(dir.join("A.md"), "a").unwrap();
         fs::write(dir.join("B.md"), "b").unwrap();
         let mut app = App::new();
@@ -1489,7 +1470,6 @@ mod tests {
         app.merge_into(PathBuf::from("B.md"));
         assert!(app.error.is_some());
         assert_eq!(fs::read_to_string(dir.join("A.md")).unwrap(), "a");
-        let _ = fs::remove_dir_all(dir);
     }
 }
 

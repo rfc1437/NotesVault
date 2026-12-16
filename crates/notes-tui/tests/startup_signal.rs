@@ -4,7 +4,7 @@
 //! pseudo-terminal, as a shell would run it.
 #![cfg(target_os = "linux")]
 mod common;
-use common::{ENTER, LEAVE, find, modes, pty, wait};
+use common::{ENTER, Ends, LEAVE, find, modes, pty, wait};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -18,8 +18,7 @@ use std::time::{Duration, Instant};
     ignore = "depends on real time: cargo test --features timing-tests"
 )]
 fn a_signal_while_the_app_starts_gives_the_terminal_back() {
-    let root = std::env::temp_dir().join(format!("nv-tui-startup-signal-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = notes_core::test_hooks::TestDir::named("nv-tui-startup-signal");
     for (n, sig) in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT]
         .into_iter()
         .enumerate()
@@ -42,29 +41,35 @@ fn a_signal_while_the_app_starts_gives_the_terminal_back() {
         // the shell waits for a line and becomes the program then (the same process): its
         // data folder, which has the number of the process in its name in a test build, can
         // be laid out before it starts
-        let mut child = Command::new("sh")
-            .args(["-c", "read _ && exec \"$0\" \"$@\""])
-            .arg(env!("CARGO_BIN_EXE_notes-vault-tui"))
-            .arg(&vault)
-            .env("HOME", &home)
-            .env("XDG_DATA_HOME", &home)
-            .env("TMPDIR", &home)
-            .env("TERM", "xterm-256color")
-            .stdin(Stdio::from(slave.try_clone().unwrap()))
-            .stdout(Stdio::from(slave.try_clone().unwrap()))
-            .stderr(Stdio::from(slave.try_clone().unwrap()))
-            .spawn()
-            .unwrap();
-        // Damaged settings, and their lock held by another program (this one): the start
-        // waits for the lock to keep the damaged file aside, for ten seconds, the terminal
-        // taken. (Both places a build looks for its data folder: a test build's, a release's.)
+        let mut child = Ends(
+            Command::new("sh")
+                .args(["-c", "read _ && exec \"$0\" \"$@\""])
+                .arg(env!("CARGO_BIN_EXE_notes-vault-tui"))
+                .arg(&vault)
+                .env("HOME", &home)
+                .env("XDG_DATA_HOME", &home)
+                .env("TMPDIR", &home)
+                // (its data is looked into after it ended)
+                .env(notes_core::test_hooks::KEEP_RUN_FOLDERS, "1")
+                .env("TERM", "xterm-256color")
+                .stdin(Stdio::from(slave.try_clone().unwrap()))
+                .stdout(Stdio::from(slave.try_clone().unwrap()))
+                .stderr(Stdio::from(slave.try_clone().unwrap()))
+                .spawn()
+                .unwrap(),
+        );
+        // Settings of an earlier version alone (eframe's `app.ron`, no `settings.json`), and
+        // the lock of the settings held by another program (this one): the start takes them
+        // over and writes them as `settings.json` at once, and waits for the lock to do so,
+        // for ten seconds, the terminal taken. (Both places a build looks for its data
+        // folder: a test build's, a release's.)
         let mut locks = vec![];
         for data in [
             home.join(format!("notesvault-test-data-{}", child.id())),
             home.join("notesvault"),
         ] {
             fs::create_dir_all(&data).unwrap();
-            fs::write(data.join("settings.json"), "{ not json").unwrap();
+            fs::write(data.join("app.ron"), "{}").unwrap();
             let lock = File::create(data.join("settings.json.lock")).unwrap();
             lock.lock().unwrap();
             locks.push((data, lock));
@@ -131,9 +136,8 @@ fn a_signal_while_the_app_starts_gives_the_terminal_back() {
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
                 .collect();
             names.sort();
-            assert_eq!(names, ["settings.json", "settings.json.lock"]);
-            assert_eq!(fs::read(data.join("settings.json")).unwrap(), b"{ not json");
+            assert_eq!(names, ["app.ron", "settings.json.lock"]);
+            assert_eq!(fs::read(data.join("app.ron")).unwrap(), b"{}");
         }
     }
-    fs::remove_dir_all(&root).unwrap();
 }

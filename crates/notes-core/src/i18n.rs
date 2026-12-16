@@ -2086,6 +2086,10 @@ static DE: &[(&str, &str)] = &[
     ),
     ("The address has no host.", "Die Adresse hat keinen Host."),
     (
+        "The address must not hold a user name or password.",
+        "Die Adresse darf keinen Benutzernamen und kein Passwort enthalten.",
+    ),
+    (
         "The address must start with https:// or http://.",
         "Die Adresse muss mit https:// oder http:// beginnen.",
     ),

@@ -17,17 +17,16 @@
 //! and a case whose tools are missing then fails and says which.
 #![cfg(unix)]
 
+use notes_core::test_hooks::TestDir;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::{env, fs};
 
 /// A copy of what a release script reads, in a new folder of its own (never one that was there),
-/// with a `cargo` that "builds" into `$FAKE_TARGET` and reports it the way Cargo does.
-fn fixture(name: &str, cargo: &str) -> PathBuf {
-    let root = (0..)
-        .map(|i| env::temp_dir().join(format!("nv release {name} {}-{i}", std::process::id())))
-        .find(|d| fs::create_dir(d).is_ok())
-        .unwrap();
+/// with a `cargo` that "builds" into `$FAKE_TARGET` and reports it the way Cargo does. The
+/// folder goes when it is dropped, also where the test failed (or failed making it).
+fn fixture(name: &str, cargo: &str) -> TestDir {
+    let root = TestDir::new(&format!("nv release {name}"));
     fs::create_dir(root.join("bin")).unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     for f in ["Cargo.toml", "LICENSE", "README.md"] {
@@ -37,7 +36,7 @@ fn fixture(name: &str, cargo: &str) -> PathBuf {
         Command::new("cp")
             .arg("-R")
             .arg(repo.join("packaging"))
-            .arg(&root)
+            .arg(&*root)
             .status()
             .unwrap()
             .success()
@@ -47,19 +46,29 @@ fn fixture(name: &str, cargo: &str) -> PathBuf {
     // and that helper then fails every later actool call on this machine.
     fs::remove_dir_all(root.join("packaging/AppIcon.icon")).unwrap();
     stand_in(&root, "cargo", cargo);
-    stand_in(&root, "hdiutil", &format!("#!/bin/bash\n{HDIUTIL_ALONE}"));
+    stand_in(
+        &root,
+        "hdiutil",
+        &format!("#!/bin/bash\n{}", hdiutil_alone()),
+    );
     root
 }
 
-/// macOS's hdiutil, one at a time on this machine: run by several tests at once, its
-/// `verify` now and then fails ("resource temporarily unavailable"), which `-quiet` does not
-/// even say. Every fixture has it on its PATH as this.
+/// macOS's hdiutil, one at a time among these tests: run by several at once, its `verify`
+/// now and then fails ("resource temporarily unavailable"), which `-quiet` does not even
+/// say. Every fixture has it on its PATH as this. Its lock file is in the folder of the test
+/// run (`run_folder`), shared by all its tests, and goes with it.
 ///
 /// The lock holds off these tests alone. An hdiutil that anything else on the machine runs
 /// meanwhile fails a `verify` here all the same, so only the tests that are about the image
 /// keep this one; the others take `HDIUTIL_NO_IMAGE` in its place.
-const HDIUTIL_ALONE: &str = r#"exec /usr/bin/lockf -k "${TMPDIR:-/tmp}/nv-release-hdiutil.lock" /usr/bin/hdiutil "$@"
-"#;
+fn hdiutil_alone() -> String {
+    let lock = notes_core::test_hooks::run_folder("nv-release").join("hdiutil.lock");
+    format!(
+        "exec /usr/bin/lockf -k '{}' /usr/bin/hdiutil \"$@\"\n",
+        lock.display()
+    )
+}
 
 /// An hdiutil that asks nothing of the machine, for the tests that are about what is published
 /// and not about the image: `create` writes a file where the image goes, `verify` finds it
@@ -196,7 +205,7 @@ cp "$FAKE_SLICES/$slice" "$script"
 
     /// A release (universal or not); the folder of its fixture, and the architectures of the
     /// app's executable and of the terminal program as packed.
-    fn release(name: &str, universal: bool) -> (PathBuf, String, String) {
+    fn release(name: &str, universal: bool) -> (TestDir, String, String) {
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
         // what earlier builds left where the script used to look: the wrong architecture
@@ -285,7 +294,7 @@ cp "$FAKE_SLICES/$slice" "$script"
             tui, "x86_64",
             "the stale target/release/notes-vault-tui is arm64"
         );
-        fs::remove_dir_all(root).unwrap();
+        drop(root);
     }
 
     #[test]
@@ -313,7 +322,7 @@ cp "$FAKE_SLICES/$slice" "$script"
             "x86_64",
             "nothing is written under the default target directory"
         );
-        fs::remove_dir_all(root).unwrap();
+        drop(root);
     }
 
     #[test]
@@ -340,7 +349,7 @@ cp "$FAKE_SLICES/$slice" "$script"
             "{}",
             said(&o)
         );
-        fs::remove_dir_all(root).unwrap();
+        drop(root);
     }
 
     #[test]
@@ -367,7 +376,7 @@ cp "$FAKE_SLICES/$slice" "$script"
             "{}",
             said(&o)
         );
-        fs::remove_dir_all(root).unwrap();
+        drop(root);
     }
 
     #[test]
@@ -399,7 +408,7 @@ cp "$FAKE_SLICES/$slice" "$script"
             "{}",
             said(&o)
         );
-        fs::remove_dir_all(root).unwrap();
+        drop(root);
     }
 
     /// "Test ID" is no identity of this machine: it signs ad hoc, or not at all for the image.
@@ -446,7 +455,7 @@ PATH="${PATH#*:}" exec python3 "$@"
     /// earlier release published when `prior`. The one that is to get through makes its image
     /// with the hdiutil of this machine; one that is to fail has a stand-in for it, so that it
     /// fails where it is made to and nowhere else.
-    fn publish(name: &str, prior: bool, fail: &str) -> (PathBuf, Output) {
+    fn publish(name: &str, prior: bool, fail: &str) -> (TestDir, Output) {
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
         for (tool, script) in [
@@ -457,9 +466,9 @@ PATH="${PATH#*:}" exec python3 "$@"
                 &format!(
                     "{HDIUTIL}{}",
                     if fail.is_empty() {
-                        HDIUTIL_ALONE
+                        hdiutil_alone()
                     } else {
-                        HDIUTIL_NO_IMAGE
+                        HDIUTIL_NO_IMAGE.to_string()
                     }
                 )[..],
             ),
@@ -529,7 +538,7 @@ PATH="${PATH#*:}" exec python3 "$@"
                 } else {
                     assert_eq!(dist(&root), [""; 0], "{fail}");
                 }
-                fs::remove_dir_all(root).unwrap();
+                drop(root);
             }
         }
     }
@@ -559,7 +568,7 @@ PATH="${PATH#*:}" exec python3 "$@"
             fs::read_to_string(root.join(format!("dist/NotesVault-{}.dmg", version()))).unwrap(),
             OLD_IMAGE
         );
-        fs::remove_dir_all(root).unwrap();
+        drop(root);
     }
 
     #[test]
@@ -611,7 +620,7 @@ PATH="${PATH#*:}" exec python3 "$@"
                 "nothing published beside it, nothing half made"
             );
             assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
-            fs::remove_dir_all(root).unwrap();
+            drop(root);
         }
     }
 
@@ -656,7 +665,7 @@ PATH="${PATH#*:}" exec python3 "$@"
                 .success(),
             "the image that was signed is the one published"
         );
-        fs::remove_dir_all(root).unwrap();
+        drop(root);
     }
 }
 
@@ -905,7 +914,7 @@ exec "$REAL_7Z" "$@"
             }
             Err(said(&o))
         };
-        fs::remove_dir_all(root).unwrap();
+        drop(root);
         result
     }
 

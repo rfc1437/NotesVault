@@ -24,9 +24,10 @@ const PATIENCE: Duration = Duration::from_secs(120);
 
 /// A vault for one test with the app, its scripts and its agent on it, gone again at its end.
 struct App {
-    root: PathBuf,
     core: Core,
     stub: Stub,
+    /// (after the app: gone once it is; made before anything was written into it)
+    root: notes_core::test_hooks::TestDir,
     _serial: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -38,9 +39,7 @@ impl App {
         let serial = SERIAL
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let root = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-agent-python-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = notes_core::test_hooks::TestDir::new(&format!("nv-agent-python-{name}"));
         for (file, text) in [
             ("Plan.md", "# Plan\n- [ ] ship\n"),
             ("Ideas.md", "An idea.\n"),
@@ -180,7 +179,6 @@ impl Drop for App {
         agent_mut(&mut self.core).unwrap().new_session().unwrap();
         scripts_mut(&mut self.core).unwrap().runs.clear();
         DATA_DIR.set(None);
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

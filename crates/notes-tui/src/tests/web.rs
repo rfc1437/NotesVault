@@ -8,7 +8,7 @@ use crate::pick::PKind;
 use notes_core::command::Command;
 use notes_core::web::{
     ENGINE_NO_HOST, ENGINE_NO_NAME, ENGINE_NO_QUERY, ENGINE_NO_SCHEME, ENGINE_QUERY_IN_HOST,
-    ENGINE_TAKEN, ENGINES, ENGINES_HINT, Engine, NO_BROWSER, engines,
+    ENGINE_TAKEN, ENGINE_USER, ENGINES, ENGINES_HINT, Engine, NO_BROWSER, engines,
 };
 
 const FILES: &[(&str, &str)] = &[("Welcome.md", "# Welcome\n\nHello there.\n")];
@@ -125,6 +125,7 @@ fn the_engines_are_added_edited_removed_and_reset() {
     for (typed, why) in [
         ("searx.example/search?q={}", ENGINE_NO_SCHEME),
         ("https:///search?q={}", ENGINE_NO_HOST),
+        ("https://me:secret@searx.example/search?q={}", ENGINE_USER),
         ("https://searx.example/search", ENGINE_NO_QUERY),
         ("https://{}.example/search", ENGINE_QUERY_IN_HOST),
     ] {

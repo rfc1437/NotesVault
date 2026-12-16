@@ -75,8 +75,11 @@ makes the tests leave nothing in `/tmp`.)
 - The tests with a real browser are ignored ones (`cargo test -p notes-web -- --ignored`,
   `-p notes-web-runner`, and `a_page_through_ladybird_in_the_loop` of the terminal); they
   need the network. After them nothing may be left: no process of Ladybird or the helper,
-  nothing in `$XDG_RUNTIME_DIR/webdriver` and `…/notes-vault`, no new file in
-  `~/Downloads`, no core dump.
+  nothing in `$XDG_RUNTIME_DIR/webdriver` and `…/notes-vault`, no core dump.
+- **Whoever works here stays in the project's folder and its temp folders** (`/tmp`, the
+  runtime folder's entries of the app). The user's home is not listed, searched or read,
+  and a test never looks there either: what must not land in the home (a download) is
+  proven with a home of the test's own.
 
 ## 1. Verdict
 

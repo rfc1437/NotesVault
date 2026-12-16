@@ -8,14 +8,11 @@ mod eol;
 mod write;
 
 /// A folder of files for one test, gone again at its end.
-struct Dir(PathBuf);
+struct Dir(crate::test_hooks::TestDir);
 
 impl Dir {
     fn new(name: &str, files: &[(&str, &str)]) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("nv-core-vault-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::test_hooks::TestDir::new(&format!("nv-core-vault-{name}"));
         let dir = Dir(root);
         for (rel, text) in files {
             dir.write(rel, text);
@@ -29,12 +26,6 @@ impl Dir {
     }
     fn open(&self) -> Vault {
         Vault::open(self.0.clone())
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -56,7 +47,7 @@ fn open_lists_notes_files_and_folders_in_order() {
     );
     let v = dir.open();
     assert_eq!(v.root.as_deref(), Some(dir.0.as_path()));
-    assert_eq!(v.key(), dir.0);
+    assert_eq!(v.key(), *dir.0);
     assert_eq!(
         v.notes.iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(),
         ["b.md", "Sub/A.md"]
@@ -547,9 +538,7 @@ fn base_index_reads_only_the_rows_of_edited_notes() {
 #[test]
 fn scan_leaves_out_folders_linked_into_a_loop() {
     use std::os::unix::fs::symlink;
-    let base =
-        std::env::temp_dir().join(format!("notesvault-scan-loop-test-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
+    let base = crate::test_hooks::TestDir::named("notesvault-scan-loop-test");
     let (dir, out) = (base.join("Vault"), base.join("Outside"));
     fs::create_dir_all(dir.join("A/Deep")).unwrap();
     fs::create_dir_all(dir.join("B")).unwrap();
@@ -595,7 +584,6 @@ fn scan_leaves_out_folders_linked_into_a_loop() {
             "Linked2/In"
         ]
     );
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]

@@ -190,8 +190,7 @@ mod tests {
         ignore = "depends on real time: cargo test --features timing-tests"
     )]
     fn system_reports_changes() {
-        let dir = std::env::temp_dir().join(format!("nv-watch-sys-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::test_hooks::TestDir::named("nv-watch-sys");
         fs::create_dir_all(dir.join("Sub")).unwrap();
         let w = Watch::new(&dir, || {}).expect("watcher");
         std::thread::sleep(Duration::from_millis(200)); // the watch is being set up
@@ -208,7 +207,6 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let _ = fs::remove_dir_all(&dir);
         assert!(seen, "the system did not report the write");
     }
 

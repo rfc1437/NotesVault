@@ -33,13 +33,11 @@ mod web;
 mod wraps;
 
 /// A vault for one test, and the data folder of its settings; gone again at its end.
-pub struct Dir(pub PathBuf);
+pub struct Dir(pub notes_core::test_hooks::TestDir);
 
 impl Dir {
     pub fn new(name: &str) -> Self {
-        let root = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-tui-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = notes_core::test_hooks::TestDir::new(&format!("nv-tui-{name}"));
         fs::create_dir_all(root.join("V")).unwrap();
         DATA_DIR.set(Some(root.join("data")));
         Dir(root)
@@ -52,7 +50,6 @@ impl Dir {
 impl Drop for Dir {
     fn drop(&mut self) {
         DATA_DIR.set(None);
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

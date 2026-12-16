@@ -7,7 +7,8 @@ use super::{
 
 /// A folder for the sandbox of one test, in place of the developer's own.
 fn sandbox(name: &str) -> Vault {
-    let dir = Vault(std::env::temp_dir().join(format!("nv-review-{name}-{}", std::process::id())));
+    let dir =
+        Vault(notes_core::test_hooks::TestDir::named(&format!("nv-review-{name}")).handed_over());
     SANDBOX_DIR.set(Some(dir.0.clone()));
     dir
 }

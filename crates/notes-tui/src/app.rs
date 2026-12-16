@@ -3634,10 +3634,10 @@ impl App {
 /// The file whose text an editor edits in a tab that shows `tab`: a note, or a script.
 /// Where the folder of a new vault is offered to go: the user's documents, or their home.
 fn vault_home() -> String {
-    let home = std::env::home_dir()
+    let home = notes_core::paths::home_dir()
         .map(|h| h.join("Documents"))
         .filter(|d| d.is_dir())
-        .or_else(std::env::home_dir);
+        .or_else(notes_core::paths::home_dir);
     home.map(|h| h.display().to_string()).unwrap_or_default()
 }
 

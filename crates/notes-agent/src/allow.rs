@@ -321,9 +321,7 @@ mod tests {
     /// outside the vault, and can be taken back.
     #[test]
     fn what_is_allowed_is_kept_by_kind_session_and_vault() {
-        let dir = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-agent-allow-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-agent-allow");
         DATA_DIR.set(Some(dir.clone()));
         let (a, b) = (dir.join("A"), dir.join("B"));
 
@@ -401,18 +399,14 @@ mod tests {
                     .contains("python")
         );
         DATA_DIR.set(None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A data folder of the test's own, gone again at its end.
-    struct Data(PathBuf);
+    struct Data(notes_core::test_hooks::TestDir);
 
     impl Data {
         fn new(name: &str) -> Data {
-            let dir = notes_core::test_hooks::temp_dir()
-                .join(format!("nv-agent-allow-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = notes_core::test_hooks::TestDir::new(&format!("nv-agent-allow-{name}"));
             DATA_DIR.set(Some(dir.clone()));
             Data(dir)
         }
@@ -425,7 +419,6 @@ mod tests {
     impl Drop for Data {
         fn drop(&mut self) {
             DATA_DIR.set(None);
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 

@@ -140,14 +140,13 @@ pub fn name_data_dir(dir: PathBuf) {
 
 /// The data folder of the app: the one the frontend named (`name_data_dir`), else
 /// `storage_dir(APP_ID)`. In tests, the folder the test named (`test_hooks::DATA_DIR`) or
-/// one of the test run's own: never the developer's.
+/// one of the test run's own, removed at its end (`test_hooks::run_folder`): never the
+/// developer's.
 pub fn data_dir() -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-hooks"))]
     {
         let named = crate::test_hooks::DATA_DIR.with_borrow(|d| d.clone());
-        Some(named.unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("notesvault-test-data-{}", std::process::id()))
-        }))
+        Some(named.unwrap_or_else(|| crate::test_hooks::run_folder("notesvault-test-data")))
     }
     #[cfg(not(any(test, feature = "test-hooks")))]
     NAMED_DATA.get().cloned().or_else(|| storage_dir(APP_ID))

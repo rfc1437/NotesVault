@@ -1418,8 +1418,7 @@ mod tests {
     /// A page gets the files of the vault and no others, and its address follows the file.
     #[test]
     fn a_page_gets_the_files_of_its_vault_only() {
-        let dir = std::env::temp_dir().join(format!("nv-page-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::named("nv-page");
         fs::create_dir_all(dir.join("vault/Saved pages")).unwrap();
         let vault = dir.join("vault");
         fs::write(dir.join("secret.txt"), "no").unwrap();
@@ -1479,13 +1478,11 @@ mod tests {
         assert_eq!(app.tab(), Tab::File(rel.into()));
         let id = app.core.ws.tabs[app.core.ws.active].id;
         assert!(app.web_tabs().1.contains(&id));
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn rename_follows_the_note_across_panes_popouts_and_history() {
-        let dir = std::env::temp_dir().join(format!("nv-pane-rename-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+        let dir = notes_core::test_hooks::TestDir::new("nv-pane-rename");
         fs::write(dir.join("Old.md"), "note").unwrap();
         fs::write(dir.join("Other.md"), "other").unwrap();
         let mut app = App::new();
@@ -1504,8 +1501,7 @@ mod tests {
         app.open("Other.md".into(), false);
         app.apply(Act::Back, &egui::Context::default());
         let back = app.tab();
-        drop(app);
-        fs::remove_dir_all(dir).unwrap();
+        drop((app, dir));
 
         let renamed = Tab::Note("New.md".into());
         assert_eq!(
@@ -1516,13 +1512,12 @@ mod tests {
 
     #[test]
     fn split_and_close() {
-        let dir = std::env::temp_dir().join("notesvault-pane-test");
-        let _ = fs::create_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::new("notesvault-pane-test");
         for f in ["a.md", "b.md"] {
             fs::write(dir.join(f), "x").unwrap();
         }
         let mut app = App::new();
-        app.open_vault(dir);
+        app.open_vault(dir.to_path_buf());
         app.open(PathBuf::from("a.md"), false);
         app.split(false);
         assert_eq!((app.panes.len(), app.focus), (2, 1));
@@ -1549,13 +1544,12 @@ mod tests {
 
     #[test]
     fn move_tab_keeps_active() {
-        let dir = std::env::temp_dir().join("notesvault-movetab-test");
-        let _ = fs::create_dir_all(&dir);
+        let dir = notes_core::test_hooks::TestDir::new("notesvault-movetab-test");
         for f in ["a.md", "b.md", "c.md"] {
             fs::write(dir.join(f), "x").unwrap();
         }
         let mut app = App::new();
-        app.open_vault(dir);
+        app.open_vault(dir.to_path_buf());
         app.open(PathBuf::from("a.md"), false);
         app.open(PathBuf::from("b.md"), true);
         app.open(PathBuf::from("c.md"), true);
@@ -1624,10 +1618,8 @@ mod tests {
     }
 
     /// A vault with two notes, a canvas and a base, and the app on the note A.
-    fn docs(name: &str) -> (PathBuf, App) {
-        let dir = std::env::temp_dir().join(format!("nv-pane-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    fn docs(name: &str) -> (notes_core::test_hooks::TestDir, App) {
+        let dir = notes_core::test_hooks::TestDir::new(&format!("nv-pane-{name}"));
         for (f, t) in [
             ("A.md", "note"),
             ("B.md", "other"),
@@ -1762,7 +1754,6 @@ mod tests {
         app.open(c.clone(), false);
         assert!(app.core.vault.unreadable().is_empty());
         assert_eq!(cards(&app), ["mended"]);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1845,12 +1836,11 @@ mod tests {
         app.bases.get_mut(&l).unwrap().1.draft = None;
         app.release_closed();
         assert_eq!(held(&app), [0, 0, 0, 0]);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn navigation_inside_a_popout_preserves_other_windows_documents() {
-        let (dir, mut app) = docs("popout-navigation");
+        let (_dir, mut app) = docs("popout-navigation");
         app.open("L.base".into(), false);
         app.open("B.md".into(), true);
         app.pop_out();
@@ -1867,7 +1857,6 @@ mod tests {
         app.popouts = windows;
         app.release_closed();
         assert_eq!(held(&app), [1, 1, 2, 0]);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     /// The tabs of the other panes and windows are gone through only where a canvas or base
@@ -1956,7 +1945,6 @@ mod tests {
         let n = walks();
         frame(&mut app, &ctx, vec![]);
         assert_eq!(walks(), n);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2305,7 +2293,7 @@ mod tests {
     /// Two panes showing the same address ask for two pages, each for its own tab and place.
     #[test]
     fn panes_with_one_address_show_two_pages() {
-        let (dir, mut app) = docs("webpanes");
+        let (_dir, mut app) = docs("webpanes");
         let ctx = egui::Context::default();
         app.apply(Act::OpenWeb("example.org".into()), &ctx);
         app.split(false);
@@ -2358,6 +2346,5 @@ mod tests {
             browser_address("rust egui", "https://example.org", &engine),
             app.web_address("rust egui")
         );
-        let _ = fs::remove_dir_all(dir);
     }
 }

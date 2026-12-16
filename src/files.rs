@@ -987,11 +987,9 @@ pub fn other_view(ui: &mut egui::Ui, path: &Path, p: &Pal) -> bool {
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("nv-gui-files-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d.canonicalize().unwrap()
+    /// A folder of the test's own (by the path the system names it), gone at its end.
+    fn dir(name: &str) -> notes_core::test_hooks::TestDir {
+        notes_core::test_hooks::TestDir::new(&format!("nv-gui-files-{name}"))
     }
 
     /// All that is shown in a frame of `add`, as the labels have it.
@@ -1113,7 +1111,6 @@ mod tests {
             "{seen:?}"
         );
         forget(&path);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A CSV file is a table under its first row; as it is in the file, it is its lines. A
@@ -1143,7 +1140,6 @@ mod tests {
         let seen = texts(|ui| text_view(ui, &empty, Lang::Plain, 14.0, &p));
         assert!(seen.iter().any(|t| t == "This file is empty."), "{seen:?}");
         [&csv, &bin, &empty].into_iter().for_each(|f| forget(f));
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A workbook is the table of one of its sheets, the others a click away; what is no
@@ -1199,7 +1195,6 @@ mod tests {
         assert_eq!(seen, ["This workbook could not be read."]);
         [&book, &bad].into_iter().for_each(|f| forget(f));
         assert!(BOOKS.with(|m| m.borrow().is_empty()));
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A document is drawn as the Markdown made from it, with its pictures; embedded in a
@@ -1269,7 +1264,6 @@ mod tests {
         assert!(DOCUMENTS.with(|m| m.borrow().is_empty()) && STALE.with(|s| s.borrow().len()) == 1);
         gc(&egui::Context::default());
         assert!(STALE.with(|s| s.borrow().is_empty()));
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A text file and an SVG picture of the vault open in a tab of the app: neither is
@@ -1322,7 +1316,6 @@ mod tests {
                 "{name}"
             );
         }
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A file longer than the settings allow says so under what is shown of it, and is
@@ -1375,7 +1368,6 @@ mod tests {
             "{seen:?}"
         );
         set_limits(Limits::DEFAULT);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A file the app shows nothing of says what it is, and offers the program of the system.
@@ -1400,7 +1392,6 @@ mod tests {
             seen.iter().any(|t| t.starts_with("Modified: 20")),
             "{seen:?}"
         );
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A picture is loaded from its file, whatever its path looks like: one that starts with
@@ -1446,7 +1437,6 @@ mod tests {
             }
             assert_eq!(loaded, Some(content::docx::fixture::png().len()), "{uri}");
         }
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// What a cell shows of a long or many-lined value, and the steps of the zoom.

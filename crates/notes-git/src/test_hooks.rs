@@ -90,8 +90,7 @@ thread_local! {
 pub fn own_settings() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let none = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-git-settings-{}", std::process::id()));
+        let none = notes_core::test_hooks::run_folder("nv-git-settings");
         std::fs::create_dir_all(&none).unwrap();
         for level in [
             git2::ConfigLevel::ProgramData,
@@ -279,7 +278,7 @@ pub fn settled(core: &notes_core::app::Core) -> bool {
 pub fn ssh_stand_in() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let home = notes_core::test_hooks::temp_dir().join(format!("nv-ssh-stand-in-{}", std::process::id()));
+        let home = notes_core::test_hooks::run_folder("nv-ssh-stand-in");
         std::fs::create_dir_all(&home).unwrap();
         let script = home.join("ssh.sh");
         // (the last word is what runs at the other end, the one before it is where)

@@ -4487,6 +4487,7 @@ dependencies = [
  "jiff 0.2.46",
  "keyring",
  "keyring-core",
+ "libc",
  "notes-content",
  "notify",
  "ron",

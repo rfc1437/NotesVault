@@ -923,11 +923,8 @@ mod tests {
 
     /// A repository in which `Note.md` is of the first commit alone, with `after` commits
     /// of another file after it.
-    fn sparse(name: &str, after: usize) -> PathBuf {
-        let dir = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-git-work-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn sparse(name: &str, after: usize) -> notes_core::test_hooks::TestDir {
+        let dir = notes_core::test_hooks::TestDir::new(&format!("nv-git-work-{name}"));
         let repo = crate::test_hooks::init_in(&dir);
         std::fs::write(dir.join("Note.md"), "# Note\n").unwrap();
         for i in 0..=after {
@@ -971,17 +968,13 @@ mod tests {
         );
         drop(jobs);
         worker.join().unwrap();
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A page is told when it is full, with no commit looked at beyond it.
     #[test]
     fn a_page_is_read_without_the_history_behind_it() {
         use notes_core::git::LOG_PAGE;
-        let dir = notes_core::test_hooks::temp_dir()
-            .join(format!("nv-git-work-lazy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = notes_core::test_hooks::TestDir::new("nv-git-work-lazy");
         let repo = crate::test_hooks::init_in(&dir);
         for i in 0..LOG_PAGE * 4 {
             std::fs::write(dir.join("Note.md"), format!("{i}\n")).unwrap();
@@ -1027,7 +1020,6 @@ mod tests {
         );
         drop(jobs);
         worker.join().unwrap();
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A worker that was let go gives up the history it reads at its next look, and tells
@@ -1046,6 +1038,5 @@ mod tests {
         drop(jobs);
         run(&asked, tx, || {});
         assert_eq!(done.try_iter().count(), 0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

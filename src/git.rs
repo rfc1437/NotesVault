@@ -138,7 +138,7 @@ impl GitUi {
 
     /// The form a repository is cloned with is opened: it goes where a new vault does.
     pub(crate) fn ask_clone(&mut self) {
-        let parent = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Documents"));
+        let parent = notes_core::paths::home_var().map(|home| home.join("Documents"));
         self.clone = Some(CloneForm {
             parent,
             focus: true,

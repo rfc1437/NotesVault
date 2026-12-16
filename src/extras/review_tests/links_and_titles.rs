@@ -117,9 +117,7 @@ pub(super) struct Dirs(PathBuf);
 impl Dirs {
     pub(super) fn new(name: &str) -> Self {
         let base =
-            std::env::temp_dir().join(format!("nv-links-titles-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
+            notes_core::test_hooks::TestDir::new(&format!("nv-links-titles-{name}")).handed_over();
         // as the system names it, so a path in a link and the vault compare equal
         Self(base.canonicalize().unwrap())
     }
@@ -136,7 +134,7 @@ impl Dirs {
 
 impl Drop for Dirs {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        notes_core::test_hooks::removed(&self.0);
     }
 }
 

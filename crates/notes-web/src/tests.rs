@@ -751,13 +751,14 @@ fn extract_checks(name: &str, read_in: &dyn Fn(&str) -> String) {
         read.markdown
     );
     // the cut at the bound of the script falls between characters, never inside one
-    let long = std::env::temp_dir().join(format!("nv-web-long-{}.html", std::process::id()));
+    let dir = notes_core::test_hooks::TestDir::new("nv-web-long");
+    let long = dir.join("long.html");
     // (the paragraph comes after the break before a block, two characters: the bound falls
     // between the two halves of the first emoji)
     let text = format!("{}😀😀", "a".repeat(MARKDOWN_MAX - 3));
     std::fs::write(&long, format!("<title>L</title><p>{text}</p>")).unwrap();
     let json = read_in(&format!("file://{}", long.display()));
-    let _ = std::fs::remove_file(&long);
+    drop(dir);
     let cut = super::read(&json).expect("JSON serde takes");
     assert_eq!(
         cut.markdown.len(),
