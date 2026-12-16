@@ -123,7 +123,7 @@ module starts it at `load` and ends it when the request is done or given up.
   (`setsid`), then:
 
   ```
-  ladybird-driver --headless --listen-address 127.0.0.1 --port <free> --profiles-directory <temp>
+  ladybird-driver --headless --listen-address 127.0.0.1 --port <free> --profile-path <temp>/profile
   ```
 
   then `POST /session` (`unhandledPromptBehavior: dismiss`, page-load and script time
@@ -286,6 +286,52 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
       Ladybird or the helper is missing, packaging. To settle here: a download address; a
       page that never finishes loading. The real Ladybird in ignored tests, also: the app
       killed with `SIGKILL` mid-request leaves nothing.
+      **Done.** `notes_web::ladybird`: a `Browser` that starts the helper from the app's
+      folder for each request (a thread for its lines into a channel, `wake` for the
+      frame; ended when done or given up: stdin closed, killed after 1 s); nothing waits
+      on the app's thread. `notes_web::install` sets `Core::web_setup`, which finds the
+      driver and the helper and puts the host in place (`Core::web`, or `web_why` with
+      the reason) — at the start, and again when the setting changes, without a restart
+      (a host there is kept and given the new start). `web::Host::pump` (default: none)
+      is called by `Core::tick` before and after the agent's, and asks for the next frame
+      (`Effect::WakeAfter`) while a request runs: the terminal (step 2) gets it through
+      the same `tick`. The driver is found (§4.2): the setting (`ladybird-driver`, a
+      folder holding it, or the program `ladybird` with it beside it, links followed),
+      else `ladybird-driver` on `PATH`, else beside the program `ladybird` on `PATH`.
+      Settled here:
+      - **A download address gives a clean failure and keeps nothing.** Ladybird saves a
+        download into the user's download folder (seen: `~/Downloads`) and leaves the
+        page at `about:blank`. The helper gives Ladybird a home of its own in its folder
+        (`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
+        `XDG_DOWNLOAD_DIR`; ended with it), and a load that ends at `about:blank` (not
+        asked for) is `Failed`: "The address gave no page to read (a download, or nothing
+        to show); nothing of it is kept."
+      - **A page that never finishes loading** ends at the 20 s limit of `notes-web`,
+        and with it the helper and the browser (the ignored test: 20.0 s, nothing left).
+      - **The language of the pages is the app's.** Ladybird on a profile of its own asks
+        in `en-US, en` (`Accept-Language`, `navigator.languages`) whatever the system's
+        language, and has no switch for it. `Start` carries the app's
+        (`i18n::web_languages`: German `de-DE, de, en`, as the app's language is when the
+        browser starts), and the helper writes them into the profile's settings file
+        before the driver starts (`<folder>/profile/config/Settings.json`, `languages`
+        alone: the rest is Ladybird's default), with `--profile-path` in place of
+        `--profiles-directory` (whose profile is named by Ladybird, so not known before).
+        Seen with the real one: `de-DE,de,en` sent and in `navigator.languages`. A driver
+        given no profile makes it in `/tmp/ladybird-profile-…` and deletes it only at a
+        clean end (two were left there by the spikes): with the path, it is in the
+        helper's folder in every case.
+      - The app killed with `SIGKILL` mid-request: the helper sees stdin closed and ends
+        all of it (seen: helper, driver, `-hub`, `-net` ×2, `-render`, `-gpu`; all gone
+        225 ms after the kill).
+      - `extract.js`: a picture inside a link gives its `alt` as the link's text, a link
+        with no text is `<address>` (seen on DuckDuckGo's results); an engine's redirect
+        is taken apart there too (`unwrap_links`).
+      - Packaging: the helper is the fourth program; `release-linux.sh` checks the
+        libraries each program asks for (`readelf -d`, `NEEDED`) against its list: the
+        window and the terminal link what 0.4.2 linked, the helper the C library alone.
+        `linux/install.sh` says where Ladybird was not found.
+      - Tests run from `target/debug/build/…/out` in this workspace, not beside the
+        helper: they find it among the folders above them (`ladybird::setup_with`).
 2. **Terminal**: `notes-vault-tui` installs the same host, pumped from its loop; its
    settings row. The gap in TUIGAP.md shrinks to "no pictures shown".
 2a. **Obscura as a second browser** (§9): the second driver in the helper, found and chosen

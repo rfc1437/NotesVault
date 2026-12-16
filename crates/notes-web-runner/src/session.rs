@@ -71,7 +71,7 @@ pub fn take() -> Result<(), String> {
 
 /// Make this program's folder anew, with its token, and start the driver `program` in it,
 /// listening on `port`. Not where the end has begun.
-pub fn launch(program: &str, port: u16) -> Result<Child, String> {
+pub fn launch(program: &str, port: u16, languages: &[String]) -> Result<Child, String> {
     let mut state = state();
     let folder = folder()?;
     // (anew: one of a helper before with this pid was cleared by `clear_dead`)
@@ -91,12 +91,27 @@ pub fn launch(program: &str, port: u16) -> Result<Child, String> {
         .ok()
         .filter(|dirs| !dirs.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    // (a home of its own in the folder: what Ladybird keeps of the user's — a download
+    // above all, which it saves to the user's downloads folder — goes there, and with the
+    // folder; these are of the variables it hands on to each of its programs)
+    let home = folder.join("home");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&home)
+        .map_err(|e| format!("The helper could not make its folder: {e}"))?;
+    let profile = profile(&folder, languages)
+        .map_err(|e| format!("The helper could not make its folder: {e}"))?;
     let driver = Command::new(program)
         .args(["--headless", "--listen-address", "127.0.0.1", "--port"])
         .arg(port.to_string())
-        .arg("--profiles-directory")
-        .arg(&folder)
+        .arg("--profile-path")
+        .arg(&profile)
         .env("XDG_DATA_DIRS", format!("{dirs}:{}", mark(&folder, &token)))
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_DOWNLOAD_DIR", home.join("Downloads"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -105,6 +120,34 @@ pub fn launch(program: &str, port: u16) -> Result<Child, String> {
     state.driver = Some(driver.id() as i32);
     let _ = fs::write(folder.join("driver"), driver.id().to_string());
     Ok(driver)
+}
+
+/// The browser's profile in `folder`, made anew (`profile`; ended with the folder), which
+/// asks pages in `languages`: Ladybird's own settings file of a profile
+/// (`config/Settings.json`), with them alone; what it leaves out is Ladybird's default.
+/// (Ladybird has no switch for its languages, and a profile it makes for itself asks in
+/// `en-US, en` whatever the system's language; an absolute path is its condition.) A tag
+/// that is not one of letters, digits and `-` is left out.
+fn profile(folder: &Path, languages: &[String]) -> std::io::Result<PathBuf> {
+    let profile = folder.join("profile");
+    let config = profile.join("config");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&config)?;
+    let tags: Vec<&str> = languages
+        .iter()
+        .map(String::as_str)
+        .filter(|tag| {
+            (1..=35).contains(&tag.len())
+                && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .collect();
+    if !tags.is_empty() {
+        let settings = serde_json::json!({ "languages": tags });
+        fs::write(config.join("Settings.json"), settings.to_string())?;
+    }
+    Ok(profile)
 }
 
 /// The WebDriver session at `url` is the one to close at the end.

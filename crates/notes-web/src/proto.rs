@@ -25,6 +25,8 @@ pub enum ToHelper {
     /// `script` and `shot`: what the request will ask of the page once it has loaded (the
     /// script of `Eval`, and a picture: of all of it or not), told ahead for a driver that
     /// does all of it with the load; one that does each when it is asked leaves them.
+    /// `languages`: those the browser asks pages in, the one most wanted first (the app's,
+    /// `i18n::web_languages`); none: the browser's own.
     Start {
         driver: Driver,
         program: String,
@@ -32,6 +34,8 @@ pub enum ToHelper {
         height: u32,
         script: Option<String>,
         shot: Option<bool>,
+        #[serde(default)]
+        languages: Vec<String>,
     },
     /// Load the page at `url`.
     Load { url: String },
@@ -110,6 +114,7 @@ mod tests {
                 height: 800,
                 script: None,
                 shot: None,
+                languages: vec!["de-DE".into(), "de".into(), "en".into()],
             },
             ToHelper::Start {
                 driver: Driver::Obscura,
@@ -118,6 +123,7 @@ mod tests {
                 height: 800,
                 script: Some(crate::extract_call()),
                 shot: Some(true),
+                languages: vec![],
             },
             ToHelper::Load {
                 url: "https://example.org/a?b=1&c=\"2\"".into(),

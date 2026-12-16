@@ -65,6 +65,13 @@ pub trait Host: std::any::Any {
     /// What was asked under `ticket` is wanted no more: it is loaded no further, and its
     /// answer is given to nobody.
     fn drop_ticket(&mut self, ticket: u64);
+    /// Move what was asked on: take in what the browser did, start what waits. Once a
+    /// frame, and where it was woken (`Core::tick`). When it wants to be called again at
+    /// the latest (a time limit, a page given time to settle); none: not before it is woken.
+    fn pump(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let _ = now;
+        None
+    }
 }
 
 /// A search engine: its name, and the address of its results with `{}` where the query goes.
@@ -238,10 +245,16 @@ fn own(list: Vec<Engine>) -> Vec<Engine> {
 /// Why the agent has no web tools where no frontend gave it a browser (`Core::web_why`), as
 /// the user is told: on Linux, that Ladybird was not found.
 pub const NO_BROWSER: &str = if cfg!(target_os = "linux") {
-    "Web access for the agent needs the browser Ladybird, which was not found on this computer."
+    "Web access for the agent needs the browser Ladybird, which was not found on this computer: install it (on Arch and Omarchy the package ladybird-bin), or set where it is in the agent's settings."
 } else {
     "Web access for the agent is not available in this version of the app on this system."
 };
+
+/// The same on Linux, where the agent's settings name a place where Ladybird is not.
+pub const NO_LADYBIRD_AT: &str = "Web access for the agent needs the browser Ladybird: where the agent's settings say it is, there is no ladybird-driver, nor a folder or a program ladybird with one beside it.";
+
+/// The same on Linux, where the program that drives Ladybird is not beside the app.
+pub const NO_HELPER: &str = "Web access for the agent needs the program notes-vault-web beside the app, which was not found: install the app again with all of its programs.";
 
 /// The same, in a terminal on a system where only the window has a browser to give.
 pub const NO_WINDOW: &str =

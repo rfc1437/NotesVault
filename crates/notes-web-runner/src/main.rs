@@ -53,17 +53,20 @@ fn main() -> ExitCode {
                     program,
                     width,
                     height,
+                    languages,
                     ..
                 },
                 None,
             ) => match driver {
-                proto::Driver::Ladybird => match driver::Ladybird::start(&program, width, height) {
-                    Ok(started) => {
-                        browser = Some(started);
-                        continue;
+                proto::Driver::Ladybird => {
+                    match driver::Ladybird::start(&program, width, height, &languages) {
+                        Ok(started) => {
+                            browser = Some(started);
+                            continue;
+                        }
+                        Err(why) => fail(why),
                     }
-                    Err(why) => fail(why),
-                },
+                }
                 // (LINUXWEBVIEWPLAN step 2a)
                 proto::Driver::Obscura => {
                     fail("This helper cannot drive Obscura yet: choose Ladybird.".into())

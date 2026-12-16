@@ -254,9 +254,11 @@ whether that is a limit of a terminal or something not built yet.
   of both, and says why where there is no browser to give the agent (on Linux: Ladybird
   was not found; in a terminal on Windows or macOS: web access needs the window). The
   window's settings page of the agent has **Web access**, **Search engine** and the list
-  of engines (add, edit, remove, reset); the terminal's settings list has none of them
-  yet (WEBSCRAPEPLAN step 5). The engines are shared settings: what the window sets holds
-  in the terminal.
+  of engines (add, edit, remove, reset), and on Linux **Ladybird for the web tools** (where
+  its driver is; empty: looked for by itself) with a line saying where it was found or why
+  not; the terminal's settings list has none of them yet (WEBSCRAPEPLAN step 5), nor, on
+  Linux, a browser for the agent at all (LINUXWEBVIEWPLAN step 2). The engines and where
+  Ladybird is are shared settings: what the window sets holds in the terminal.
 - **Different.** The agent is not a view of the right sidebar, which is too narrow to read
   a conversation in: it is a tab. A message is typed on one line, in a prompt, not in a
   field of several lines under the session; `@` and `/` are typed out, not completed. The

@@ -40,8 +40,14 @@ pub fn agent(limit: Duration) -> ureq::Agent {
 }
 
 impl Ladybird {
-    /// Start the driver at `program`, open a session with a window of `width` × `height`.
-    pub fn start(program: &str, width: u32, height: u32) -> Result<Ladybird, String> {
+    /// Start the driver at `program`, open a session with a window of `width` × `height`,
+    /// whose browser asks pages in `languages` (none: in its own).
+    pub fn start(
+        program: &str,
+        width: u32,
+        height: u32,
+        languages: &[String],
+    ) -> Result<Ladybird, String> {
         session::take()?;
         session::clear_dead()?;
         session::room_for_sockets()?;
@@ -49,7 +55,7 @@ impl Ladybird {
             .and_then(|l| l.local_addr())
             .map_err(|e| format!("The helper found no free port: {e}"))?
             .port();
-        let mut driver = session::launch(program, port)?;
+        let mut driver = session::launch(program, port, languages)?;
         let base = format!("http://127.0.0.1:{port}");
         let asking = agent(CALL);
         let started = Instant::now();
@@ -119,6 +125,14 @@ impl Ladybird {
             } else {
                 format!("The page could not be loaded: {why}.")
             });
+        }
+        // (a download leaves the window on the page before it, a blank one: Ladybird
+        // saves the file — into the helper's folder, deleted with it — and shows nothing)
+        if at == "about:blank" && url != "about:blank" {
+            return Err(
+                "The address gave no page to read (a download, or nothing to show); nothing of it is kept."
+                    .into(),
+            );
         }
         Ok(FromHelper::Loaded { url: at.into() })
     }

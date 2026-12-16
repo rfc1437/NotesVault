@@ -2614,3 +2614,64 @@ fn a_vault_is_watched_unless_the_frontend_says_otherwise() {
     core.run(Command::NewNote(PathBuf::new()), docs);
     assert!(core.vault.stirred() > before);
 }
+
+/// A host of the web that counts its pumps and wants to be pumped again in a while.
+struct Pumped(std::rc::Rc<std::cell::Cell<u32>>);
+
+impl crate::web::Host for Pumped {
+    fn ask(&mut self, _: crate::web::Request) -> u64 {
+        1
+    }
+    fn take(&mut self, _: u64) -> Option<Result<crate::web::Page, String>> {
+        None
+    }
+    fn drop_ticket(&mut self, _: u64) {}
+    fn pump(&mut self, _: Instant) -> Option<Duration> {
+        self.0.set(self.0.get() + 1);
+        Some(Duration::from_millis(
+            250 - 100 * u64::from(self.0.get() % 2),
+        ))
+    }
+}
+
+/// The host of the web is pumped in each frame — before the agent's turn and after it —
+/// and the frame is asked to look again when it wants the soonest.
+#[test]
+fn the_web_is_pumped_with_each_frame() {
+    let _dir = Dir::new("web-pump");
+    let mut core = Core::default();
+    core.start(&mut ());
+    let pumps = std::rc::Rc::new(std::cell::Cell::new(0));
+    core.web = Some(Box::new(Pumped(pumps.clone())));
+    let fx = core.tick(Instant::now(), &mut ());
+    assert_eq!(pumps.get(), 2);
+    assert!(
+        fx.contains(&Effect::WakeAfter(Duration::from_millis(150))),
+        "{fx:?}"
+    );
+}
+
+/// Where the setting of where Ladybird is changes, it is kept trimmed and the frontend's
+/// setup of the web runs again at once.
+#[test]
+fn where_ladybird_is_takes_effect_at_once() {
+    let _dir = Dir::new("web-ladybird");
+    let mut core = Core::default();
+    core.start(&mut ());
+    fn setup(core: &mut Core) {
+        core.web_why = if core.stored.web_ladybird == "/opt/ladybird/bin" {
+            crate::web::NO_LADYBIRD_AT
+        } else {
+            crate::web::NO_HELPER
+        };
+    }
+    core.web_setup = Some(setup);
+    core.run(
+        Command::SetPref(crate::settings::Pref::WebLadybird(
+            " /opt/ladybird/bin ".into(),
+        )),
+        &mut (),
+    );
+    assert_eq!(core.stored.web_ladybird, "/opt/ladybird/bin");
+    assert_eq!(core.web_why, crate::web::NO_LADYBIRD_AT);
+}

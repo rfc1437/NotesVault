@@ -29,6 +29,9 @@ notes-script.workspace = true
 notes-agent.workspace = true
 # git for the vault, on a thread of its own
 notes-git.workspace = true
+# the agent's web tools: the host of the pages and, on Linux, Ladybird through the helper
+# `notes-vault-web` (no HTTP client of its own here)
+notes-web.workspace = true
 eframe = { version = "0.37.0", features = ["persistence"] }
 # (`svg_text`: SVG pictures, their text in the fonts of the system)
 egui_extras = { version = "0.37.0", features = ["datepicker", "file", "http", "image", "serde", "svg_text"] }

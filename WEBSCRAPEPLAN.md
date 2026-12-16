@@ -268,6 +268,13 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
 5. Terminal: the settings rows (engine list and switch are shared settings) and the
    palette entry; the gap in TUIGAP.md. (Its host is LINUXWEBVIEWPLAN step 2.)
 6. Docs (§7), with a `--screenshot` scene of a session that used `web_search`.
+7. **Rules per search engine in the extractor** (later; decided 2026-12-16): the extractor
+   gets a place for logic of a single engine, chosen by the engine a search ran on (or the
+   host of the page): what of a results page is a result, and what is left out. One small
+   module per engine beside the common walk, so that an engine is added or changed without
+   touching the others; a page of no known engine goes through the common walk as today.
+   First use: DuckDuckGo's ad results (links to `duckduckgo.com/y.js?…`) are dropped.
+   Tests: a fixture of a results page per engine that has rules.
 
 Steps 1–2 with the Linux steps are a usable feature on Linux; step 3 brings Windows and
 macOS; step 4 is not needed for either.

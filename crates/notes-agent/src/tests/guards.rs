@@ -912,6 +912,8 @@ fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
     // (no one to ask: said for whoever started the program)
     assert!(app.core.end(Duration::ZERO, &mut ()).0.sessions.is_some());
     kept(4);
+    // (writable again: the vault of the test is deleted at its end)
+    writable(&dir, true);
 }
 
 /// What is shown of an answer that is still coming is kept when the app is quit, though no

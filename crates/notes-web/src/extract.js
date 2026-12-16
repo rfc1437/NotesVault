@@ -108,8 +108,9 @@ function () {
       return '`'.repeat(Math.max(least, most + 1));
     }
 
-    // the text of `nodes`, inline: links, emphasis, code and pictures as Markdown
-    function inline(nodes) {
+    // the text of `nodes`, inline: links, emphasis, code and pictures as Markdown; `bare`:
+    // the text of a link, where a picture gives its words alone (a link holds no picture)
+    function inline(nodes, bare) {
       var parts = [];
       nodes.forEach(function (node) {
         if (node.nodeType === 3) {
@@ -120,10 +121,13 @@ function () {
         if (t === 'BR') {
           parts.push('  \n');
         } else if (t === 'A' && node.getAttribute('href')) {
-          var text = inline(kids(node)).trim() || node.getAttribute('title') || '';
+          var text = inline(kids(node), true).trim() || clean(node.getAttribute('title') || '').trim();
           var href = absolute(node.getAttribute('href'));
           if (/^https?:/i.test(href)) {
-            parts.push('[' + text.replace(/[\[\]]/g, '') + '](' + href.replace(/[ )]/g, encodeURIComponent) + ')');
+            var to = href.replace(/[ )]/g, encodeURIComponent);
+            text = text.replace(/[\[\]]/g, '');
+            // (a link with no words — a picture without any — is its address)
+            parts.push(text ? '[' + text + '](' + to + ')' : '<' + href.replace(/[ <>]/g, encodeURIComponent) + '>');
           } else {
             parts.push(text);
           }
@@ -133,7 +137,9 @@ function () {
           var src = node.getAttribute('src');
           var alt = clean(node.getAttribute('alt') || '').trim();
           var at = src ? absolute(src) : '';
-          if (/^https?:/i.test(at)) {
+          if (bare) {
+            if (alt) parts.push(alt);
+          } else if (/^https?:/i.test(at)) {
             parts.push('![' + alt.replace(/[\[\]]/g, '') + '](' + at.replace(/[ )]/g, encodeURIComponent) + ')');
           } else if (alt) {
             parts.push(alt);
@@ -146,13 +152,13 @@ function () {
             parts.push(fence + pad + code + pad + fence);
           }
         } else if (t === 'STRONG' || t === 'B') {
-          var strong = inline(kids(node)).trim();
+          var strong = inline(kids(node), bare).trim();
           if (strong) parts.push('**' + strong + '**');
         } else if (t === 'EM' || t === 'I') {
-          var em = inline(kids(node)).trim();
+          var em = inline(kids(node), bare).trim();
           if (em) parts.push('*' + em + '*');
         } else {
-          parts.push(inline(kids(node)));
+          parts.push(inline(kids(node), bare));
         }
       });
       return parts.join('');

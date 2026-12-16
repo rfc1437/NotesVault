@@ -772,11 +772,15 @@ impl eframe::App for App {
         self.link_choice_ui(&ctx, &p);
         self.quit_ui(&ctx, &p);
 
+        // (closed, or another page of them shown: what the page of the agent held is let
+        // go, what was typed in a field not left — the key, where Ladybird is — kept)
+        if self.agent_ui.settings_shown()
+            && !(self.settings && self.settings_page == crate::AGENT_PAGE)
+        {
+            self.close_agent_settings();
+        }
         if self.settings {
             self.settings_ui(&ctx, &p, &mut acts);
-        } else if self.agent_ui.settings_shown() {
-            // (closed: what its page of the agent held is let go, a typed key kept)
-            self.close_agent_settings();
         }
         // (after the settings, which open it: it stands before them)
         self.vault_prefs_ui(&ctx, &p, &mut acts);

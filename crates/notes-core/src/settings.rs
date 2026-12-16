@@ -366,6 +366,10 @@ pub struct Settings {
     /// the agent may search the web and open web pages (`crate::web`), where the frontend
     /// has a browser for it; off until the user switches it on
     pub agent_web: bool,
+    /// where the browser of the agent's web tools is on Linux: Ladybird's `ladybird-driver`,
+    /// the folder it is in, or the program `ladybird` beside it; empty: looked for by
+    /// itself (`notes_web::ladybird::find_driver`)
+    pub web_ladybird: String,
     /// the git remotes there is a sign-in kept for, by their hosts (with the port, where
     /// their address names one), each with whether the remote refused it when it was last
     /// offered. Never what signs in: that is the password store's, which cannot be asked
@@ -425,6 +429,7 @@ impl Default for Settings {
             agent: Value::Null,
             agent_key: Default::default(),
             agent_web: false,
+            web_ladybird: String::new(),
             git_signins: BTreeMap::new(),
             git_secrets: BTreeMap::new(),
             vault_prefs: BTreeMap::new(),
@@ -470,6 +475,9 @@ pub enum Pref {
     /// the user's own list of search engines (`web_engines`; empty: the app's), and the
     /// name of the default one with it (`web_engine`: one that was renamed in it)
     WebEngines(Vec<crate::web::Engine>, String),
+    /// where Ladybird is for the agent's web tools on Linux (`web_ladybird`; empty: looked
+    /// for by itself): the browser is looked for again at once (`Core::web_setup`)
+    WebLadybird(String),
 }
 
 /// Where the settings a `Store` loaded came from.

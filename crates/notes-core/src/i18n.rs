@@ -21,6 +21,18 @@ fn with_lang<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
 
 pub const LANGUAGES: [&str; 2] = ["English", "Deutsch"];
 
+/// The languages a browser of the app asks pages in (`Accept-Language`), of each of
+/// `LANGUAGES`, the one most wanted first.
+pub const WEB_LANGUAGES: [&[&str]; 2] = [&["en-US", "en"], &["de-DE", "de", "en"]];
+
+/// `WEB_LANGUAGES` of the language chosen now.
+pub fn web_languages() -> Vec<String> {
+    WEB_LANGUAGES[lang().min(WEB_LANGUAGES.len() - 1)]
+        .iter()
+        .map(|tag| tag.to_string())
+        .collect()
+}
+
 pub fn set_lang(i: usize) {
     with_lang(|l| l.store(i.min(LANGUAGES.len() - 1) as u8, Ordering::Relaxed));
 }
@@ -824,6 +836,7 @@ static DE: &[(&str, &str)] = &[
     ("Formatted", "Formatiert"),
     ("Formula name", "Name der Formel"),
     ("Formula…", "Formel…"),
+    ("Found: {}", "Gefunden: {}"),
     (
         "Git could not be asked whether this file is in a merge conflict ({}). If it is, this edit may take away one of its sides.",
         "Git konnte nicht gefragt werden, ob diese Datei in einem Merge-Konflikt steht ({}). Falls ja, kann diese Änderung eine ihrer Seiten entfernen.",
@@ -1043,6 +1056,10 @@ static DE: &[(&str, &str)] = &[
         "Tasten — Esc, q oder ? schließt",
     ),
     ("Known vaults:", "Bekannte Tresore:"),
+    (
+        "Ladybird for the web tools",
+        "Ladybird für die Webwerkzeuge",
+    ),
     ("Language", "Sprache"),
     (
         "Language of the app. The menu bar changes after a restart.",
@@ -2863,8 +2880,16 @@ static DE: &[(&str, &str)] = &[
         "Der Webzugang des Agenten ist in dieser Version der App auf diesem System nicht verfügbar.",
     ),
     (
-        "Web access for the agent needs the browser Ladybird, which was not found on this computer.",
-        "Der Webzugang des Agenten braucht den Browser Ladybird, der auf diesem Computer nicht gefunden wurde.",
+        "Web access for the agent needs the browser Ladybird, which was not found on this computer: install it (on Arch and Omarchy the package ladybird-bin), or set where it is in the agent's settings.",
+        "Der Webzugang des Agenten braucht den Browser Ladybird, der auf diesem Computer nicht gefunden wurde: Installiere ihn (unter Arch und Omarchy das Paket ladybird-bin) oder gib in den Einstellungen des Agenten an, wo er ist.",
+    ),
+    (
+        "Web access for the agent needs the browser Ladybird: where the agent's settings say it is, there is no ladybird-driver, nor a folder or a program ladybird with one beside it.",
+        "Der Webzugang des Agenten braucht den Browser Ladybird: Wo er laut den Einstellungen des Agenten ist, gibt es keinen ladybird-driver und auch keinen Ordner oder kein Programm ladybird mit einem daneben.",
+    ),
+    (
+        "Web access for the agent needs the program notes-vault-web beside the app, which was not found: install the app again with all of its programs.",
+        "Der Webzugang des Agenten braucht das Programm notes-vault-web neben der App, das nicht gefunden wurde: Installiere die App noch einmal mit allen ihren Programmen.",
     ),
     (
         "Web access for the agent needs the window of the app: the terminal has no browser to give it.",
@@ -2899,6 +2924,10 @@ static DE: &[(&str, &str)] = &[
     (
         "What was said to the agent since its session was last kept could not be saved. Quitting now loses it.",
         "Was dem Agenten gesagt wurde, seit seine Sitzung zuletzt aufbewahrt wurde, konnte nicht gespeichert werden. Wer jetzt beendet, verliert es.",
+    ),
+    (
+        "Where Ladybird's ladybird-driver is: its path, its folder, or the program ladybird beside it. Empty: looked for by itself.",
+        "Wo Ladybirds ladybird-driver ist: sein Pfad, sein Ordner oder das Programm ladybird daneben. Leer: Wird von selbst gesucht.",
     ),
     (
         "Where files dropped or pasted into a note are copied, and where “Create new unique note” puts its notes, is set for each vault.",
@@ -2988,6 +3017,7 @@ static DE: &[(&str, &str)] = &[
     ("fetch, pull and push", "Fetch, Pull und Push"),
     ("file", "Datei"),
     ("files", "Dateien"),
+    ("found by itself", "von selbst gesucht"),
     (
         "g: g first, t next tab, T previous tab",
         "g: g erster Eintrag, t nächster Tab, T voriger Tab",

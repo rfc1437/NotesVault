@@ -9,6 +9,8 @@
 #   notes-vault-tui      the same app in the terminal
 #   notes-vault-script   runs the scripts of a vault for both; they start it from the folder
 #                        they are in
+#   notes-vault-web      drives the browser Ladybird for the agent's web tools, started the
+#                        same way (Ladybird itself is the user's to install)
 #   NotesVault.desktop   the entry of the app launcher
 #   notes-vault.png      the icon
 #   install.sh           puts all of it below ~/.local (packaging/linux/install.sh)
@@ -25,7 +27,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP_NAME="NotesVault"
-BINS=(notes-vault notes-vault-tui notes-vault-script)
+BINS=(notes-vault notes-vault-tui notes-vault-script notes-vault-web)
+# The libraries each program asks for itself (`NEEDED`, by name without its version; the
+# dynamic loader as ld-linux): what links one more is a decision, made here and not by a
+# dependency. The window and the terminal link no more for the agent's web tools than they
+# did before them (LINUXWEBVIEWPLAN §6): that is all the helper's, which needs the C
+# library alone. (`libz`: what libgit2 needs, where it is built into the program, as cargo
+# does it with LIBGIT2_NO_PKG_CONFIG=1 or without an installed libgit2 it can take.)
+declare -A LINKS=(
+    [notes-vault]="ld-linux libasound libc libcrypto libgcc_s libgit2 libm libssl libz"
+    [notes-vault-tui]="ld-linux libc libcrypto libgcc_s libgit2 libm libssl libz"
+    [notes-vault-script]="ld-linux libc libgcc_s libm"
+    [notes-vault-web]="ld-linux libc libgcc_s libm"
+)
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 [[ -n "$VERSION" ]] || { echo "version not found in Cargo.toml" >&2; exit 1; }
 DIST="dist"
@@ -80,6 +94,19 @@ for b in bins:
 PY
 rm "$NEW/cargo.json"
 chmod 755 "${BINS[@]/#/$STAGE/}"
+
+echo "==> Checking the libraries each program links"
+command -v readelf >/dev/null || { echo "readelf (binutils) is needed to check the libraries" >&2; exit 1; }
+for b in "${BINS[@]}"; do
+    # (an assignment of its own, so that a failed inspection ends the script: none passes
+    # the check by listing nothing)
+    dynamic=$(readelf -d "$STAGE/$b")
+    needed=$(sed -n 's/.*(NEEDED).*\[\([^].]*\).*\]/\1/p' <<<"$dynamic" | sed 's/^ld-linux.*/ld-linux/')
+    [[ -n "$needed" ]] || { echo "readelf listed no library of $b" >&2; exit 1; }
+    for lib in $needed; do
+        [[ " ${LINKS[$b]} " == *" $lib "* ]] || { echo "$b links $lib, which is not among its libraries (LINKS in $0)" >&2; exit 1; }
+    done
+done
 install -m 755 packaging/linux/install.sh "$STAGE/install.sh"
 install -m 644 packaging/linux/NotesVault.desktop "$STAGE/NotesVault.desktop"
 install -m 644 packaging/AppIcon-512.png "$STAGE/notes-vault.png"

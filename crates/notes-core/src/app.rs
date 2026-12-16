@@ -63,6 +63,10 @@ pub struct Core {
     /// why there is no `web`, as the user is told where they ask for it (a text of
     /// `i18n::tr`): the frontend's to say, `crate::web::NO_BROWSER` where it says nothing
     pub web_why: &'static str,
+    /// what puts `web` (and `web_why`) in place by the settings as they stand, installed by
+    /// the frontend with its browser (`notes_web::install`): called again where the setting
+    /// of where the browser is changes (`Pref::WebLadybird`), which takes effect at once
+    pub web_setup: Option<fn(&mut Core)>,
     /// what the start made of the settings by itself (`restore_into`), which is no change
     /// to save while nothing else is changed (`keep`); none once something was
     shown: Option<Shown>,
@@ -146,6 +150,7 @@ impl Default for Core {
             git: None,
             web: None,
             web_why: crate::web::NO_BROWSER,
+            web_setup: None,
             shown: None,
         }
     }
@@ -553,8 +558,18 @@ impl Core {
             // answered in the frame git's worker woke the app for, which is the only one
             // there may be
             c.with_git(|host, c| host.pump(c, now, docs, out));
+            // the pages asked for: what the browser did since then is taken in before the
+            // agent's turn (its answer is given in this frame), and what the agent asked in
+            // its turn is started after it
+            let mut again = c.web.as_mut().and_then(|web| web.pump(now));
             // what the model sent and asked of the vault since then
             c.with_agent(|host, c| host.pump(c, now, docs, out));
+            if let Some(after) = c.web.as_mut().and_then(|web| web.pump(now)) {
+                again = Some(again.map_or(after, |before| before.min(after)));
+            }
+            if let Some(after) = again {
+                out.push(Effect::WakeAfter(after));
+            }
             if c.vault.saves_waiting() {
                 out.push(Effect::WakeAfter(AUTOSAVE));
             }
@@ -1102,6 +1117,12 @@ impl Core {
             Pref::WebEngines(list, chosen) => {
                 self.stored.web_engines = list;
                 self.stored.web_engine = chosen.trim().to_string();
+            }
+            Pref::WebLadybird(at) => {
+                self.stored.web_ladybird = at.trim().to_string();
+                if let Some(setup) = self.web_setup {
+                    setup(self);
+                }
             }
         }
         self.store_into(true, None, out);

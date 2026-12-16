@@ -2965,6 +2965,8 @@ fn main() -> eframe::Result {
                 app.restore_settings(stored);
                 // (the agent takes its endpoint from them, and reads its key off this thread)
                 notes_agent::setup(&mut app.core);
+                // (the browser of the agent's web tools, where the settings say it is)
+                notes_web::install(&mut app.core);
                 if let Some(w) = warning {
                     eprintln!("{w}");
                     app.error = Some((w, None));

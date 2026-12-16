@@ -25,13 +25,13 @@ ICON_DIR="$DATA_DIR/icons/hicolor/512x512/apps"
 # finds the entry (and its icon) of a running window.
 DESKTOP="NotesVault.desktop"
 
-for f in notes-vault notes-vault-tui notes-vault-script "$DESKTOP" notes-vault.png; do
+for f in notes-vault notes-vault-tui notes-vault-script notes-vault-web "$DESKTOP" notes-vault.png; do
     [ -f "$f" ] || { echo "install.sh: $f is missing next to this script" >&2; exit 1; }
 done
 
 mkdir -p "$BIN_DIR" "$APPS_DIR" "$ICON_DIR"
 # (install puts a new file in place of the old one, so a program that is running is no obstacle)
-install -m 755 notes-vault notes-vault-tui notes-vault-script "$BIN_DIR/"
+install -m 755 notes-vault notes-vault-tui notes-vault-script notes-vault-web "$BIN_DIR/"
 install -m 644 notes-vault.png "$ICON_DIR/notes-vault.png"
 # The launcher starts the program by its full path: ~/.local/bin is not on the PATH of every
 # desktop session. (The path is quoted as the Desktop Entry rules ask.)
@@ -49,10 +49,16 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 echo "Notes Vault is installed:"
-echo "  $BIN_DIR/notes-vault (the window), notes-vault-tui (the terminal), notes-vault-script"
+echo "  $BIN_DIR/notes-vault (the window), notes-vault-tui (the terminal), notes-vault-script,"
+echo "  notes-vault-web"
 echo "  $APPS_DIR/$DESKTOP"
 echo "  $ICON_DIR/notes-vault.png"
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *) echo "Note: $BIN_DIR is not on your PATH; add it to start the programs from a shell." ;;
 esac
+# (the app looks for it the same way, or where its settings say)
+if ! command -v ladybird-driver >/dev/null 2>&1 && ! command -v ladybird >/dev/null 2>&1; then
+    echo "Note: the agent's web tools need the browser Ladybird, which was not found (on Arch"
+    echo "  and Omarchy: the package ladybird-bin). Everything else works without it."
+fi

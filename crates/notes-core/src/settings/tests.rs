@@ -1219,7 +1219,7 @@ fn without_a_base_the_file_is_what_it_was() {
     // (a checkout may have given the lines of the file other ends: the settings write `\n`)
     let was = WITHOUT_BASE.replace("\r\n", "\n");
     // (but for what was added to the settings since: the scroll speed of a trackpad, and
-    // the web of the agent with its search engines)
+    // the web of the agent with its search engines and where Ladybird is)
     let now = was.replace("  \"sessions\"", "  \"scroll_speed\": 1.5,\n  \"sessions\"");
     let now = now.replace(
         "  \"attachment_folder\"",
@@ -1227,7 +1227,7 @@ fn without_a_base_the_file_is_what_it_was() {
     );
     let now = now.replace(
         "  \"web_links\"",
-        "  \"web_engine\": \"\",\n  \"web_engines\": [],\n  \"web_links\"",
+        "  \"web_engine\": \"\",\n  \"web_engines\": [],\n  \"web_ladybird\": \"\",\n  \"web_links\"",
     );
     assert_ne!(now, was);
     assert_eq!(s.to_json(), now);

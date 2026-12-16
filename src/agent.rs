@@ -63,6 +63,12 @@ pub(crate) struct AgentUi {
     imported: Option<String>,
     /// the fields of a search engine on the settings page
     engine: EngineForm,
+    /// where Ladybird is, as it is typed (none: as the settings hold it), and where it was
+    /// found by the setting it was last looked for with (Linux)
+    #[cfg(target_os = "linux")]
+    ladybird: Option<String>,
+    #[cfg(target_os = "linux")]
+    ladybird_found: Option<(String, Result<std::path::PathBuf, &'static str>)>,
 }
 
 /// A search engine as it is typed on the settings page: added to the list, or put in place
@@ -807,6 +813,9 @@ impl App {
             Engine(String),
             /// the list, and the name of the default engine with it
             Engines(Vec<notes_core::web::Engine>, String),
+            /// where Ladybird is (Linux)
+            #[cfg(target_os = "linux")]
+            Ladybird(String),
         }
         let mut todo = vec![];
         let mut key_left = false;
@@ -990,6 +999,34 @@ impl App {
                     todo.push(Do::Web(on));
                 }
             });
+            // where the browser is (Linux): the setting, and where it was found by it
+            #[cfg(target_os = "linux")]
+            {
+                let setting = &stored.web_ladybird;
+                let found = match &self.agent_ui.ladybird_found {
+                    Some((at, found)) if at == setting => found.clone(),
+                    _ => {
+                        let found = notes_web::ladybird::found(setting).map(|(_, driver)| driver);
+                        self.agent_ui.ladybird_found = Some((setting.clone(), found.clone()));
+                        found
+                    }
+                };
+                let says = match &found {
+                    Ok(driver) => notes_core::i18n::fill(tr("Found: {}"), &[&driver.display().to_string()]),
+                    Err(why) => tr(why).to_string(),
+                };
+                row(ui, tr("Ladybird for the web tools"), tr("Where Ladybird's ladybird-driver is: its path, its folder, or the program ladybird beside it. Empty: looked for by itself."), &mut |ui| {
+                    let typed = self.agent_ui.ladybird.get_or_insert_with(|| setting.clone());
+                    let field = ui.add(egui::TextEdit::singleline(typed).hint_text(tr("found by itself")).desired_width(260.0));
+                    if field.lost_focus() && typed.trim() != setting.as_str() {
+                        todo.push(Do::Ladybird(typed.clone()));
+                    }
+                    if !field.has_focus() && typed.trim() == setting.as_str() {
+                        self.agent_ui.ladybird = None;
+                    }
+                });
+                ui.add(egui::Label::new(RichText::new(says).size(12.0).color(p.muted)).wrap());
+            }
             let engines = stored.engines();
             let default = stored.engine();
             row(ui, tr("Search engine"), tr("What the agent and the web viewer search with, where no other engine is named."), &mut |ui| {
@@ -1113,6 +1150,13 @@ impl App {
                 Do::Engines(list, chosen) => self.run_cmd(Command::SetPref(
                     notes_core::settings::Pref::WebEngines(list, chosen),
                 )),
+                #[cfg(target_os = "linux")]
+                Do::Ladybird(at) => {
+                    self.agent_ui.ladybird = None;
+                    self.run_cmd(Command::SetPref(notes_core::settings::Pref::WebLadybird(
+                        at,
+                    )));
+                }
                 Do::Revoke(kind) => {
                     let failed = notes_agent::with_agent(core, |agent, core| {
                         agent.set_always(core, kind, false)
@@ -1140,11 +1184,21 @@ impl App {
         self.agent_ui.form = Some(form);
     }
 
-    /// The settings are closed: what their page of the agent held is let go.
+    /// The settings are closed, or show another page: what their page of the agent held is
+    /// let go.
     pub(crate) fn close_agent_settings(&mut self) {
         // (a key that was typed and whose field was never left is kept all the same)
         if let Some(form) = self.agent_ui.form.take().filter(|f| f.key_typed) {
             let _ = notes_agent::save_settings(&mut self.core, form.endpoint, Some(form.key));
+        }
+        // (so is where Ladybird is)
+        #[cfg(target_os = "linux")]
+        if let Some(at) = self.agent_ui.ladybird.take()
+            && at.trim() != self.core.stored.web_ladybird
+        {
+            self.run_cmd(Command::SetPref(notes_core::settings::Pref::WebLadybird(
+                at,
+            )));
         }
         if let Some(agent) = notes_agent::agent_mut(&mut self.core) {
             agent.close_models();
@@ -1257,6 +1311,55 @@ mod tests {
         assert!(click(&mut app, "Copy").0, "the session stays to be read");
         app.apply(Act::AgentSettings, &egui::Context::default());
         assert!(app.settings && app.settings_page == AGENT_PAGE);
+    }
+
+    /// Where Ladybird is, typed and the field never left, is kept when another page of the
+    /// settings is shown and when they are closed (the page is not drawn again to see its
+    /// field lose the focus).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn where_ladybird_is_is_kept_when_the_page_is_left() {
+        // (a vault open: the settings are drawn over it, not over the list of vaults)
+        let dir = std::env::temp_dir().join(format!("nv-agent-ladybird-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        *app.core.vault.watch_mut() = None;
+        let ctx = egui::Context::default();
+        let whole = |app: &mut App| {
+            let mut frame = eframe::Frame::_new_kittest();
+            let input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1200.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+        };
+        for (at, leave) in [
+            (
+                "/nowhere/ladybird-driver",
+                (|app: &mut App| app.settings_page = 0) as fn(&mut App),
+            ),
+            ("/elsewhere/ladybird", |app: &mut App| app.settings = false),
+        ] {
+            app.apply(Act::AgentSettings, &ctx);
+            whole(&mut app);
+            assert!(app.agent_ui.settings_shown());
+            // (typed: the field holds it, the settings do not yet)
+            app.agent_ui.ladybird = Some(at.to_string());
+            whole(&mut app);
+            assert_ne!(app.core.stored.web_ladybird, at);
+            leave(&mut app);
+            whole(&mut app);
+            assert_eq!(app.core.stored.web_ladybird, at);
+            assert!(app.agent_ui.ladybird.is_none() && !app.agent_ui.settings_shown());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Web access is turned on by its command where the window has a browser to give, and

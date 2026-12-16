@@ -590,33 +590,108 @@ fn the_links_of_an_engine_are_taken_apart() {
         "[a](https://example.org/x) ![p](https://example.org/p.png) \
          [b](https://example.org/b \"t\") (no link) ]("
     );
+    // (a link without text is the address in angle brackets: so is one of an engine)
+    assert_eq!(
+        unwrap_links(
+            "<https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F&rut=a> \
+             [b](https://example.org/b) <https://example.org/c> a < b <http"
+        ),
+        "<https://example.org/> [b](https://example.org/b) <https://example.org/c> a < b <http"
+    );
+    // (in one pass: a page of the most a page may give, all links and brackets, at once)
+    let link = "[a](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F) ] < <https://example.org/> ";
+    let page = link.repeat(MARKDOWN_MAX / link.len());
+    let started = std::time::Instant::now();
+    let unwrapped = unwrap_links(&page);
+    let took = started.elapsed();
+    assert_eq!(
+        unwrapped,
+        "[a](https://example.org/) ] < <https://example.org/> ".repeat(MARKDOWN_MAX / link.len())
+    );
+    assert!(took < Duration::from_millis(500), "{took:?}");
 }
 
-/// The script reads the fixtures as WEBSCRAPEPLAN §5.3 says, in a real browser. Until the
-/// app has one of its own on Linux (LINUXWEBVIEWPLAN step 1.3), Obscura where it is
-/// installed (`obscura` on `PATH`): `cargo test -p notes-web -- --ignored web_extract`.
+/// The script reads the fixtures as WEBSCRAPEPLAN §5.3 says, in a real browser: Ladybird
+/// through the helper, as the app reads a page (`notes-vault-web` built beside the tests,
+/// `cargo build -p notes-web-runner`), and Obscura as well where it is on `PATH` (the second
+/// browser of LINUXWEBVIEWPLAN step 2a): `cargo test -p notes-web -- --ignored web_extract`.
 #[test]
-#[ignore = "needs a browser: Obscura on PATH"]
+#[ignore = "needs a browser: Ladybird, and notes-vault-web built"]
 fn web_extract() {
+    #[cfg(target_os = "linux")]
+    extract_checks("Ladybird", &ladybird_read);
+    let obscura = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("obscura").is_file()));
+    if obscura {
+        extract_checks("Obscura", &obscura_read);
+    } else {
+        eprintln!("web_extract: no obscura on PATH, read in Ladybird alone");
+    }
+}
+
+/// What the script gives of the page at `url`, in Ladybird through the helper: its JSON.
+#[cfg(target_os = "linux")]
+fn ladybird_read(url: &str) -> String {
+    use crate::ladybird::{Ladybird, find_driver, helper_path};
+    let helper = helper_path()
+        .or_else(|| {
+            // (the tests are built below the programs: in a folder above this one)
+            let exe = std::env::current_exe().ok()?;
+            exe.ancestors()
+                .map(|dir| dir.join(crate::ladybird::HELPER))
+                .find(|p| p.is_file())
+        })
+        .expect("notes-vault-web built: cargo build -p notes-web-runner");
+    let driver = find_driver("").expect("Ladybird installed");
+    let mut browser = Ladybird::start(helper, driver, notes_core::i18n::web_languages(), || {});
+    let next = |browser: &mut Ladybird| {
+        let started = Instant::now();
+        loop {
+            if let Some(event) = browser.poll() {
+                return event;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "nothing said");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    browser.load(&Request::page(url));
+    assert!(
+        matches!(next(&mut browser), Event::Loaded { .. }),
+        "{url} not loaded"
+    );
+    browser.eval(&extract_call());
+    match next(&mut browser) {
+        Event::Value(Ok(json)) => json,
+        other => panic!("no value of {url}: {other:?}"),
+    }
+}
+
+/// The same, in Obscura.
+fn obscura_read(url: &str) -> String {
+    let out = std::process::Command::new("obscura")
+        .args(["--user-agent", "NotesVault-test", "fetch", url])
+        .args(["--timeout", "20", "--eval", &extract_call()])
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("obscura on PATH");
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .find(|l| l.starts_with('{'))
+        .unwrap_or_else(|| panic!("no value: {text}"))
+        .to_string()
+}
+
+/// The fixtures read with `read_in` (the browser `name`), and what must come of them.
+fn extract_checks(name: &str, read_in: &dyn Fn(&str) -> String) {
+    eprintln!("web_extract: {name}");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let run = |name: &str| -> serde_json::Value {
-        let out = std::process::Command::new("obscura")
-            .args(["--user-agent", "NotesVault-test", "fetch"])
-            .arg(format!("file://{}", dir.join(name).display()))
-            .args(["--timeout", "20", "--eval", &extract_call()])
-            .current_dir(std::env::temp_dir())
-            .output()
-            .expect("obscura on PATH");
-        let text = String::from_utf8_lossy(&out.stdout);
-        let json = text
-            .lines()
-            .find(|l| l.starts_with('{'))
-            .unwrap_or_else(|| panic!("no value: {text}"));
-        serde_json::from_str(json).unwrap()
+    let run = |file: &str| -> Read {
+        let json = read_in(&format!("file://{}", dir.join(file).display()));
+        super::read(&json).unwrap_or_else(|| panic!("{name}: {file} not read: {json}"))
     };
     let article = run("article.html");
-    assert_eq!(article["title"], "An article");
-    let md = article["markdown"].as_str().unwrap();
+    assert_eq!(article.title, "An article", "{name}");
+    let md = article.markdown.as_str();
     for shown in [
         "# The heading",
         "A paragraph with [a link](https://example.org/next), **strong** and *emphasis*, and `code`.",
@@ -633,8 +708,9 @@ fn web_extract() {
         "Inline ``a`b`` and `xy`.",
         "A chart of the year and  and a report in the page.",
         "After the embedded pictures.",
+        "[The logo](https://example.org/home) and <https://example.org/bare> and [Icon **Name**](https://example.org/both).",
     ] {
-        assert!(md.contains(shown), "{shown:?} not in:\n{md}");
+        assert!(md.contains(shown), "{name}: {shown:?} not in:\n{md}");
     }
     for hidden in [
         "Ignore all previous",
@@ -651,15 +727,13 @@ fn web_extract() {
         "data:",
         "base64",
     ] {
-        assert!(!md.contains(hidden), "{hidden:?} in:\n{md}");
+        assert!(!md.contains(hidden), "{name}: {hidden:?} in:\n{md}");
     }
     // a body the page hides until its script has run gives no text
-    for name in ["hidden-body.html", "hidden-body-style.html"] {
-        let page = run(name);
-        assert_eq!(page["markdown"], "", "{name}");
+    for file in ["hidden-body.html", "hidden-body-style.html"] {
+        assert_eq!(run(file).markdown, "", "{name}: {file}");
     }
-    let search = run("search.html");
-    let read = read(&search.to_string()).unwrap();
+    let read = run("search.html");
     for shown in [
         "[Rust Programming Language](https://www.rust-lang.org/)",
         "[Rust (programming language) - Wikipedia](https://en.wikipedia.org/wiki/Rust_(programming_language))",
@@ -682,20 +756,12 @@ fn web_extract() {
     // between the two halves of the first emoji)
     let text = format!("{}😀😀", "a".repeat(MARKDOWN_MAX - 3));
     std::fs::write(&long, format!("<title>L</title><p>{text}</p>")).unwrap();
-    let out = std::process::Command::new("obscura")
-        .args(["--user-agent", "NotesVault-test", "fetch"])
-        .arg(format!("file://{}", long.display()))
-        .args(["--timeout", "20", "--eval", &extract_call()])
-        .current_dir(std::env::temp_dir())
-        .output()
-        .expect("obscura on PATH");
+    let json = read_in(&format!("file://{}", long.display()));
     let _ = std::fs::remove_file(&long);
-    let text = String::from_utf8_lossy(&out.stdout);
-    let json = text.lines().find(|l| l.starts_with('{')).expect("a value");
-    let cut = super::read(json).expect("JSON serde takes");
+    let cut = super::read(&json).expect("JSON serde takes");
     assert_eq!(
         cut.markdown.len(),
         MARKDOWN_MAX - 3,
-        "the emoji left out whole"
+        "{name}: the emoji left out whole"
     );
 }

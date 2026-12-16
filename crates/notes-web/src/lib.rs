@@ -12,6 +12,8 @@ use notes_core::web::{Page, Request, Shot, allowed_end, allowed_start, unwrap_re
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+pub mod ladybird;
 pub mod proto;
 
 #[cfg(test)]
@@ -37,6 +39,21 @@ pub const SHOOTING: Duration = Duration::from_secs(10);
 
 /// How much of the Markdown of a page is held at most, in characters, as the script cuts it.
 pub const MARKDOWN_MAX: usize = 400_000;
+
+/// Give the core the browser of this system for the agent's web tools, where there is one
+/// to give (Linux: Ladybird, `ladybird::setup`), by the settings as they stand and again
+/// where they change. The window calls it once its settings are read, the terminal at its
+/// start; each pumps the host through `Core::tick`. Elsewhere it gives nothing here (the
+/// window of Windows and macOS has its own: WEBSCRAPEPLAN §5.2a).
+pub fn install(core: &mut notes_core::app::Core) {
+    #[cfg(target_os = "linux")]
+    {
+        core.web_setup = Some(ladybird::setup);
+        ladybird::setup(core);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = core;
+}
 
 /// What a browser tells of what it was asked to do (`Browser::poll`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +157,11 @@ impl<B: Browser> Host<B> {
             tickets: 0,
             last: None,
         }
+    }
+
+    /// The browsers from now on are made by `start`; the request that runs keeps its own.
+    pub fn restart_with(&mut self, start: Start<B>) {
+        self.start = start;
     }
 
     /// Whether a browser is there now.
@@ -424,17 +446,31 @@ fn read(json: &str) -> Option<Read> {
     })
 }
 
-/// `markdown` with the destination of every link (`](…)`) that leads through a search
-/// engine put as the address it leads to (`unwrap_redirect`).
+/// `markdown` with the destination of every link (`](…)`, and `<…>` where the link had no
+/// text) that leads through a search engine put as the address it leads to
+/// (`unwrap_redirect`).
 pub fn unwrap_links(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut rest = markdown;
-    while let Some(at) = rest.find("](") {
-        let (before, from) = rest.split_at(at + 2);
+    // (one pass: from where the last link ended, `seen` bytes of `rest` hold none)
+    let mut seen = 0;
+    while let Some(at) = rest[seen..].find([']', '<']).map(|i| seen + i) {
+        let open = if rest[at..].starts_with("](") {
+            2
+        } else if rest[at..].starts_with("<http") {
+            1
+        } else {
+            seen = at + 1;
+            continue;
+        };
+        seen = 0;
+        let (before, from) = rest.split_at(at + open);
         out.push_str(before);
-        // (to the parenthesis that closes it, those inside it counted)
+        // (to the parenthesis that closes it, those inside it counted; or to `>`)
         let mut depth = 0usize;
         let end = from.char_indices().find(|(_, c)| match c {
+            '>' if open == 1 => true,
+            _ if open == 1 => c.is_whitespace(),
             '(' => {
                 depth += 1;
                 false
@@ -464,6 +500,10 @@ impl<B: Browser + 'static> notes_core::web::Host for Host<B> {
     fn take(&mut self, ticket: u64) -> Option<Result<Page, String>> {
         let at = self.ready.iter().position(|(t, _)| *t == ticket)?;
         Some(self.ready.remove(at).1)
+    }
+
+    fn pump(&mut self, now: Instant) -> Option<Duration> {
+        Host::pump(self, now)
     }
 
     fn drop_ticket(&mut self, ticket: u64) {

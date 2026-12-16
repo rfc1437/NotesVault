@@ -202,6 +202,8 @@ mod linux {
             "GET /session/s1/element/html-1/screenshot",
             "DELETE /session/s1",
             "flags ok",
+            "home ok",
+            "languages ok",
         ] {
             assert!(log.contains(asked), "{asked:?} not in:\n{log}");
         }
@@ -232,6 +234,7 @@ mod linux {
             height: 800,
             script: None,
             shot: None,
+            languages: vec![],
         });
         assert!(failed(&mut helper).contains("Obscura"));
 
@@ -243,6 +246,7 @@ mod linux {
             height: 800,
             script: None,
             shot: None,
+            languages: vec![],
         });
         let why = failed(&mut helper);
         assert!(why.starts_with("Ladybird could not be started"), "{why}");
@@ -268,6 +272,17 @@ mod linux {
         assert!(!helper.log().contains("flags"), "the driver was started");
         drop(helper);
         let _ = std::fs::remove_dir_all(long.parent().unwrap());
+
+        // a download: the page stays blank, and nothing of it is read
+        let mut helper = Helper::new("download", "");
+        helper.start();
+        helper.say(&ToHelper::Load {
+            url: "https://example.org/download.zip".into(),
+        });
+        assert_eq!(
+            failed(&mut helper),
+            "The address gave no page to read (a download, or nothing to show); nothing of it is kept."
+        );
 
         let mut helper = Helper::new("script", "");
         helper.start();
@@ -507,6 +522,7 @@ mod linux {
             height: 800,
             script: None,
             shot: None,
+            languages: ["de-DE", "de", "en"].map(String::from).to_vec(),
         });
         helper.say(&ToHelper::Load { url: url.clone() });
         let loaded = helper.answer();
@@ -527,6 +543,16 @@ mod linux {
         };
         let markdown = read["markdown"].as_str().unwrap_or_default();
         assert!(markdown.contains("# The heading"), "{read}");
+        // (in the languages it was told)
+        helper.say(&ToHelper::Eval {
+            script: "navigator.languages.join(',')".into(),
+        });
+        assert_eq!(
+            helper.answer(),
+            FromHelper::Value {
+                json: "\"de-DE,de,en\"".into()
+            }
+        );
         assert!(!markdown.contains("HIDDEN"), "{markdown}");
         for whole in [false, true] {
             let t = Instant::now();
@@ -558,6 +584,7 @@ mod linux {
                 height: 800,
                 script: None,
                 shot: None,
+                languages: vec![],
             });
             helper
         };
@@ -685,6 +712,8 @@ mod linux {
                 height: 800,
                 script: None,
                 shot: None,
+                // (the last is no tag: left out)
+                languages: ["de-DE", "de", "en", "x\"}"].map(String::from).to_vec(),
             });
         }
 
@@ -903,9 +932,31 @@ mod linux {
         };
         if args.iter().any(|a| a == "--headless")
             && after("--listen-address").as_deref() == Some("127.0.0.1")
-            && after("--profiles-directory").is_some()
+            && after("--profile-path").is_some_and(|p| Path::new(&p).is_absolute())
         {
             note("flags ok");
+        }
+        // (its profile, and the home it is given: in the helper's folder; the profile asks
+        // in the languages it was told)
+        let profile = PathBuf::from(after("--profile-path").unwrap_or_default());
+        let settings = std::fs::read_to_string(profile.join("config/Settings.json"));
+        if settings.ok().as_deref() == Some(r#"{"languages":["de-DE","de","en"]}"#) {
+            note("languages ok");
+        }
+        let profiles = profile.parent().unwrap_or(&profile).display().to_string();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let homes = [
+            ("XDG_CONFIG_HOME", "/.config"),
+            ("XDG_DATA_HOME", "/.local/share"),
+            ("XDG_CACHE_HOME", "/.cache"),
+            ("XDG_DOWNLOAD_DIR", "/Downloads"),
+        ];
+        if home == format!("{profiles}/home")
+            && homes
+                .iter()
+                .all(|(var, end)| std::env::var(var).ok() == Some(format!("{home}{end}")))
+        {
+            note("home ok");
         }
         let port: u16 = after("--port")
             .and_then(|p| p.parse().ok())
@@ -973,6 +1024,8 @@ mod linux {
                 ("GET", "/session/s1/url") => {
                     if at.contains("unreachable") {
                         ok("about:error".into())
+                    } else if at.contains("download") {
+                        ok("about:blank".into())
                     } else {
                         ok(format!("{at}#after").into())
                     }

@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BINS=(notes-vault notes-vault-tui notes-vault-script)
+BINS=(notes-vault notes-vault-tui notes-vault-script notes-vault-web)
 if [[ "${KEEP_SYMBOLS:-0}" == "1" ]]; then
     export CARGO_PROFILE_RELEASE_STRIP=none
 else
