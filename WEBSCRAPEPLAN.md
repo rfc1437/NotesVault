@@ -8,6 +8,76 @@ Written for whoever implements it, step by step. [AGENTS.md](AGENTS.md) holds fo
 core/UI split through an interface of the core, a palette entry per command, TUI parity
 (gaps into [TUIGAP.md](TUIGAP.md)), README and `docs/` current, the clippy gate.
 
+## 0. Where the work stands (paused 2026-12-16) — read this first
+
+The steps of this plan and of [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md) are one row of
+work. **On Linux the feature works, text only, in the window and the terminal, on
+Ladybird.** Nothing else is begun: no step is half done in the tree.
+
+| # | Step | State |
+| --- | --- | --- |
+| 1 | This plan, step 1: the core (`notes_core::web`, settings, engines) | done, `946937f` |
+| 2 | This plan, step 2: the agent's two tools, asking rules, the window's settings | done, `3df7b67` |
+| 3 | Linux 1.1: `crates/notes-web` (trait, host, `extract.js`, `proto`) | done, `e5680d3` |
+| 4 | Linux 1.2: `crates/notes-web-runner`, the helper `notes-vault-web` | done, `ebb1318` |
+| 5 | Linux 1.3: Ladybird in the window, the setting, packaging | done, `f37da8f` |
+| 6 | Linux 2 with this plan's step 5: the terminal | done, `4d29d52` |
+| 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | **next** |
+| 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | open |
+| 9 | Linux 3: the Linux docs | open |
+| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | open |
+| 11 | This plan, step 4: screenshots, `vision`, pictures in a result | open |
+| 12 | This plan, step 6: the docs (§7), with the scene for the screenshot | open |
+
+(Beside the row: `36e1394` formatted the whole workspace, and a commit after `4d29d52`
+makes the tests leave nothing in `/tmp`.)
+
+**To know before going on**
+
+- **Obscura is installed on the machine of the work**, built from its sources
+  (`~/Projects/obscura`, tag `v0.2.9`, the standard build with `render`) into
+  `~/.local/bin/obscura`. The ignored test `web_extract` runs on it already, beside
+  Ladybird (`/opt/ladybird/bin/ladybird-driver`). `proto::Start` names the browser to
+  drive and carries `script` and `shot` for Obscura's one call; the helper answers
+  `Failed` for it until step 2a.
+- **Windows and macOS cannot be built or run on that machine** (Linux on aarch64, no other
+  target installed). The spike of §3 (points 1–3) is not run. Step 3 can be written and
+  read there, not proven: either it is done on those systems, or it is written, said to
+  be unproven in §9, and tried there before a release. The Linux-only parts (the helper,
+  `notes_web::ladybird`) are behind `cfg(target_os = "linux")` and were never compiled
+  for the other two: the first build there is their check.
+- **A browser that is kept between requests** (the `wry` view of step 3) meets a case
+  Linux does not have: two different addresses that end at the same page, one after the
+  other, are taken for "still the page before" by `notes-web`'s host and refused. To
+  settle with step 3 (e.g. an empty page loaded between two requests).
+- **Pictures**: the trait has `shoot` and the host its `Shooting` state; pictures go
+  through unscaled, `image` is not yet a dependency of `notes-web` (step 4). The agent's
+  side (the `screenshot` argument, `Given`, `vision`) is not begun.
+- **The docs still say there is no web access** (`docs/features/agent.md`, `PRIVACY.md`,
+  README): steps 9 and 12. `TUIGAP.md` is current.
+- **Limits found on the way, for the docs**: Ladybird's driver ends on an assertion where
+  its socket's path is longer than 107 bytes (the helper refuses to start it then);
+  DuckDuckGo's ad results come through as links to `duckduckgo.com/y.js?…` until step 2b;
+  pages are asked for in the app's language (`Settings.json` in the helper's profile).
+
+**How the steps were done, and are to be done on** (the user's rules of 2026-12-16)
+
+- One step, then its review by another model, then the findings back to the implementer,
+  until the reviewer approves; only then one commit, and the next step. A finding that
+  is far-fetched (a case no real use meets) is declined by whoever leads, with a line
+  why; one that restores a weakened test or names a real defect is taken.
+- Every failing test and every warning belongs to whoever works on the tree: there are
+  no "failures that were there before".
+- The gate of a commit: `cargo fmt --all`, then `cargo clippy --workspace --all-targets
+  --locked -- -D warnings` (AGENTS.md). The tests run **once** per check (`cargo test
+  --workspace --locked --no-fail-fast`); a run is repeated only for a test that was seen
+  to fail by chance.
+- The tests with a real browser are ignored ones (`cargo test -p notes-web -- --ignored`,
+  `-p notes-web-runner`, and `a_page_through_ladybird_in_the_loop` of the terminal); they
+  need the network. After them nothing may be left: no process of Ladybird or the helper,
+  nothing in `$XDG_RUNTIME_DIR/webdriver` and `…/notes-vault`, no new file in
+  `~/Downloads`, no core dump.
+
 ## 1. Verdict
 
 **Feasible on Windows and macOS** (where the window has a web view), with moderate work and

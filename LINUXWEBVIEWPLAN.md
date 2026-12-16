@@ -24,6 +24,14 @@ Written for whoever implements it. [AGENTS.md](AGENTS.md) holds for all of it.
 - Chrome/Chromium over its DevTools protocol was measured too and works, but is the worse
   choice for this (§2). It is not built. The `Browser` trait leaves room for it.
 
+**Where the work stands (paused 2026-12-16):** steps 0, 1.1, 1.2, 1.3 and 2 of §5 are
+done and committed — the agent's web tools work on Ladybird in the window and the
+terminal, text only. **Next is step 2a (Obscura), then 2b, then 3.** The whole row with
+its commits, what to know before going on, and how the steps are reviewed and committed,
+is in [WEBSCRAPEPLAN.md §0](WEBSCRAPEPLAN.md). The notes under each done step of §5 say
+what was found and decided while it was built; §4 is the design as it was planned, and
+where a step's note differs, the note holds.
+
 ## 1. Where we stand
 
 - The window is eframe on winit. A release is a `tar.gz` of three programs
@@ -36,7 +44,7 @@ Written for whoever implements it. [AGENTS.md](AGENTS.md) holds for all of it.
 - The machine of the spikes (Omarchy, Hyprland on Wayland, screen 2560×1600 at scale 2,
   Apple M1, 8 cores): `ladybird-bin` 2026.50.0 from Omarchy's own package repository
   (286 MiB, marked alpha), `google-chrome-stable` 159, no `chromium`.
-- Neither this plan nor WEBSCRAPEPLAN is implemented yet. How the two fit is in §8.
+- How this plan and WEBSCRAPEPLAN fit is in §8; how far both are built, in WEBSCRAPEPLAN §0.
 
 ## 2. Why Ladybird, and not Chrome
 
