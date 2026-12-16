@@ -1,260 +1,284 @@
-# A web view on Linux — evaluation and plan
+# The web on Linux — evaluation and plan
 
 Today the Linux window has no web view: the [web viewer](docs/features/web-viewer.md) hands
 pages to the browser, an HTML file is shown as source, and the agent's web tools of
-[WEBSCRAPEPLAN.md](WEBSCRAPEPLAN.md) have nothing to run on. This plan says why, what the
-options are, and how to add one **without making the window heavier or slower**.
+[WEBSCRAPEPLAN.md](WEBSCRAPEPLAN.md) have nothing to run on. This plan says what Linux gets
+and how, **without making the window heavier or slower**.
 
 **Target: Omarchy (Arch, Hyprland) on Wayland.** That is the main system the app is used
-on. Wayland is not a case to fall back from: a way that works on X11 only is no way. X11
-must keep working as it does now, and gets what Wayland gets where that costs nothing.
+on. Wayland is not a case to fall back from. X11 gets the same, nothing is written for it
+alone.
 
 Written for whoever implements it. [AGENTS.md](AGENTS.md) holds for all of it.
 
-**Not run yet.** Everything below is from reading the code, `wry` and what is known of the
-programs; nothing was built or measured. Step 0 measures, on Omarchy. Where a point is not
-known for sure it says so and step 0 has a line for it.
+**Decided, after the spikes of step 0 (run 2026-12-16, results in §7):**
 
-**What is sure and what is not.** The agent's web tools on Linux (steps 1–2) are a small,
-sure piece of work. A page *in a tab* (step 4) is a small remote desktop inside the app: it
-is built only if step 0 passes the bars of §3, and its first version is narrower than the
-tabs of Windows and macOS. If it fails, web tabs on Linux stay as they are today.
+- **The agent's web tools on Linux run on [Ladybird](https://ladybird.org), started unseen
+  and driven through its own WebDriver program.** In the window and in the terminal.
+- **A small helper program of ours, `notes-vault-web`, stands between the app and
+  Ladybird** (§4.2): it makes the calls and ends Ladybird, also when the app is killed.
+- **Ladybird is optional.** The user installs it to have the tools; without it the app is
+  as today and says in one line what is missing. The README says so.
+- **No web pages in a tab on Linux, and no rendered HTML files.** Neither Ladybird nor an
+  unseen Chrome can feed a tab well enough (§3). Both stay as they are today.
+- Chrome/Chromium over its DevTools protocol was measured too and works, but is the worse
+  choice for this (§2). It is not built. The `Browser` trait leaves room for it.
 
 ## 1. Where we stand
 
 - The window is eframe on winit. A release is a `tar.gz` of three programs
-  (`packaging/release-linux.sh`) that need few system libraries: ALSA, Wayland, xkbcommon,
-  fontconfig, the GPU's. **No GTK.**
-- `wry` is a dependency on macOS and Windows only (`Cargo.toml`). On Linux `wry` is
-  WebKitGTK 4.1 on GTK 3, in the process of the app. Its own documentation: a child view
-  inside a foreign window (what `sync_webviews` uses) is **X11 only**; on Wayland the view
-  must sit in a GTK window, which a winit window is not.
+  (`packaging/release-linux.sh`) that need few system libraries. **No GTK.**
+- `wry` is a dependency on macOS and Windows only. On Linux it would be WebKitGTK on GTK 3
+  in the process of the app, and its child view inside a foreign window is X11 only.
 - Wayland has no protocol by which one client places another's surface inside its own
-  window. So on Wayland **no engine of another program can be put into a tab as a native
-  view**. A page in a tab can only be *drawn by the app itself* from pictures an engine
-  renders unseen (§3).
-- **What an Omarchy install has differs from one to the next.** The machine this was
-  checked on (2026-12-16, Hyprland on Wayland): no `chromium`, but `google-chrome-stable`
-  159; `gtk3`, `gtk4`; and `webkit2gtk-4.1` (159 MiB) only because another app (`aether`)
-  pulled it in. `wpewebkit` (154 MiB) is not there. So: **no one browser name and no web
-  engine library can be counted on**; a Chromium-family browser of some name is the likely
-  case, and its absence must cost the feature and nothing more.
-- Neither this plan nor WEBSCRAPEPLAN is implemented: there is no `notes_core::web` and no
-  `src/webscrape.rs` yet. How the two fit together is in §8.
+  window. A page in a tab could only be *drawn by the app* from pictures an engine renders
+  unseen.
+- The machine of the spikes (Omarchy, Hyprland on Wayland, screen 2560×1600 at scale 2,
+  Apple M1, 8 cores): `ladybird-bin` 2026.50.0 from Omarchy's own package repository
+  (286 MiB, marked alpha), `google-chrome-stable` 159, no `chromium`.
+- Neither this plan nor WEBSCRAPEPLAN is implemented yet. How the two fit is in §8.
 
-## 2. Options
+## 2. Why Ladybird, and not Chrome
 
-| | Option | Wayland | Cost to the window | Cost to the user | Verdict |
-| --- | --- | --- | --- | --- | --- |
-| A | `wry` in the process, as on Windows | no | GTK 3 and WebKitGTK linked into `notes-vault`: it would not start without them; their load at every start | up to 159 MiB | **No** |
-| B | **A Chromium-family browser that is installed**, started unseen and driven over its DevTools protocol (CDP) | yes | none: no library, no new program of ours | none where one is installed | **Yes** |
-| C | A helper program of ours holding WebKitGTK (as `notes-vault-script` holds Monty) | yes, unseen | none | up to 159 MiB, plus a fourth binary; GTK 3 is in maintenance | Only if B fails step 0. It solves nothing of §3: the page is still pictures and forwarded input |
-| D | The same with WPE WebKit (made for drawing into buffers) | yes | none | 154 MiB; no Rust bindings to count on | No |
-| E | Chromium Embedded (CEF), shipped with the app | yes | none in a helper | 150 MB and more in the release | No |
-| F | Servo | — | large, no stable embedding API | — | No |
-| G | Plain HTTP fetch, HTML → Markdown in Rust | n/a | none | none | Scraping only, no scripts, no pictures. Not planned; possible later on the same `web::Host` where no browser is found |
+Both were driven unseen through the same work: load a page, run a script in it, take a
+picture. All numbers are from §7.
 
-**B is the way.** Why it fits "lean and fast":
+| | Ladybird 2026.50 (WebDriver) | Chrome 159 (DevTools protocol over a pipe) |
+| --- | --- | --- |
+| Search engines, as the browser is | **DuckDuckGo, Brave, Startpage, Bing, Wikipedia give results**; Google a bot wall | **DuckDuckGo, Brave, Startpage and Google refuse it** ("bots…", captcha, access denied), Bing gives no text; only Wikipedia works. It names itself `HeadlessChrome` |
+| Other sites (12 tried) | 10 give their text; `nytimes.com` empty, `stackoverflow.com` stuck in Cloudflare's check | 9 give their text; the same two fail, and Reddit asks to "prove your humanity" |
+| Start | browser up in 45–80 ms | protocol up in 100 ms |
+| Memory with a page | 415–970 MiB | 430–715 MiB |
+| Memory between requests | **7 MiB** once the session is ended (and nothing once the driver is ended too) | 270–290 MiB while the browser runs; nothing if it is ended each time |
+| Calls home by itself | **none** (40 s idle: not one name looked up) | Google at every start (`www.google.com`, `accounts.google.com`, `www.gstatic.com`), with every switch tried; 11 instead of 30 requests in 75 s is the best reached |
+| Extra baggage at start | none | three extensions of its own and a Google new-tab page unless switched off; the user's `chrome-flags.conf` is read |
+| `alert` and the like | dismissed by itself | the page stands still until the app answers |
+| Client of ours | HTTP with JSON to `127.0.0.1`: `ureq` and `serde_json`, which the build has | two pipes on the child's descriptors 3 and 4: `libc` and `unsafe` (`pre_exec`) |
+| Holding a page to the address rules | **Not possible**: no way to see or stop a request (§4.4) | Possible: every request can be checked and refused |
+| Ends with a killed app | **No**, not by itself: the helper of §4.2 does it (`libc`, two `unsafe` calls) | Yes, within 1.5 s (its pipe closes) |
+| Availability | few systems have it; Omarchy's repository does. Alpha | most systems have some Chromium |
 
-- `notes-vault` gains no library at run time and `Cargo.lock` gains no crate. The client is
-  our own code: start the browser, write and read JSON messages on two pipes (`serde_json`,
-  which is there). What it does need: `libc` as a direct dependency of the new crate (it is
-  in the lock file, `notes-tui` uses it) and a few lines of `unsafe` (`pre_exec`), because
-  `std::process::Command` cannot hand a child the file descriptors 3 and 4.
-- The pipe, not a debugging port: no websocket code, and no port on `localhost` that any
-  other program of the machine could drive the browser through.
-- Nothing runs until a page is wanted; the browser process ends after 10 idle minutes and
-  with the app. Its memory and its crashes are its own.
-- It needs no display at all, so the **terminal over SSH** can have the agent's web tools
-  too (the browser is then the one of the machine the terminal runs on).
-- The same protocol calls serve everything: `Page.navigate`, `Page.loadEventFired`,
-  `Runtime.evaluate` (the extractor), `Page.captureScreenshot` (the very call the Windows
-  side of WEBSCRAPEPLAN uses), `Page.startScreencast` and `Input.dispatch…Event` (§3).
+Ladybird wins where it counts for this feature: **web search works**, it is simpler to
+drive, it is quiet and it costs nothing at rest. Its two weak points are handled in §4.2
+and §4.4. That it is an alpha means the feature can break with a new version of it: the
+app checks at start and a failure costs the feature, never the app (§6).
 
-Its price: it depends on a Chromium-family browser being installed. Looked for in this
-order: a path set in the settings, then on `PATH`: `chromium`, `chromium-browser`,
-`google-chrome-stable`, `google-chrome`, `brave`, `brave-browser`, `microsoft-edge-stable`,
-`vivaldi-stable`, `vivaldi`. None found: the feature says so in a line and the app is as
-today. Not supported, and said so in the docs: a browser from Flatpak or Snap (its launcher
-does not pass the two pipes on), and Firefox (another protocol, WebDriver BiDi).
+Not taken, as before: `wry`/WebKitGTK in the process (GTK into the window, X11 only), a
+helper of ours on WebKitGTK or WPE (150 MiB of libraries, a fourth binary), CEF (150 MB in
+the release), Servo (no stable embedding), a plain HTTP fetch (no scripts, no pictures;
+possible later on the same `web::Host`).
 
-## 3. A page in a tab on Wayland
+## 3. Web tabs: not on Linux
 
-The only way is a **screencast**: the unseen browser sends a picture whenever the page
-changes (`Page.startScreencast`, each frame answered with `Page.screencastFrameAck`); the
-window draws it as a texture in the tab and sends pointer, wheel, key and text events back
-(`Input.dispatchMouseEvent`, `…KeyEvent`, `Input.insertText`).
+A tab would have to be drawn from pictures of the unseen browser, with pointer and keys
+sent back. The bars were: from wheel to picture at most 50 ms in the middle and 100 ms at
+worst on a heavy page, at the real pixels of a tab; a typed letter shown within 50 ms.
 
-What it gives beyond Windows and macOS: the page is drawn *by egui*, so menus and dialogs
-lie over it and it works in a tab moved to its own window.
+- **Ladybird** has no stream of pictures. Asking for one screenshot after the other gives
+  **2–4 pictures a second, 380–610 ms from wheel to picture**. No.
+- **Chrome's screencast** sends pictures at half the pixels on a scale-2 screen. Forced to
+  real pixels (`--force-device-scale-factor=2`) a text page passes (10–20 ms), a heavy page
+  does not: **75–150 ms, 2–4 pictures a second**, a typed letter 55–65 ms, with the GPU
+  and without. At half the pixels it passes (12–44 ms) but is blurred while it moves. A
+  `<select>` list is not in the pictures at all.
 
-What it costs — each of these is work of ours, none comes with the protocol:
+So the web viewer and HTML files stay as they are on Linux, and `web-viewer.md` keeps
+saying so. Worth another look when Ladybird offers pictures as a stream or can be embedded;
+its `--headless=terminal` mode was not looked into.
 
-| Point | State |
-| --- | --- |
-| Delay: a frame is encoded (JPEG), sent as base64 in JSON, decoded, uploaded as a texture | To measure. At scale 2 a tab is some 5 megapixels a frame |
-| Sharpness: JPEG frames blur text | Plan: JPEG while the page moves, one PNG (`Page.captureScreenshot`) once it stands still for 150 ms |
-| Rendering speed: an unseen Chromium often draws without the GPU | To measure, with and without `--enable-gpu` / `--use-angle=vulkan` |
-| Keys: egui's key names → DOM `key`, `code` and key code | A table of ours; text goes through `Input.insertText` |
-| Cursor shape | The protocol reports none. Asked for with `Runtime.evaluate` at the pointer's place, at most 10 times a second |
-| `<select>` lists | Believed not to be in the frames of an unseen browser (step 0 checks). If so: the list is read with a script and shown as an egui menu |
-| Context menu | The page's own is not shown. An egui menu of ours: Copy, Copy link, Open in browser, Back, Reload |
-| `alert`, `confirm`, `prompt`, "leave this page?" | The page **stands still** until `Page.handleJavaScriptDialog` answers. Shown as dialogs of the app |
-| Clipboard | Copy: the selection is read by script and put on the app's clipboard. Paste: `Input.insertText` |
-| IME, dead keys | Composed text arrives finished through `Input.insertText`; the composition itself is not shown in the page |
-
-**First version, if built** — said in the docs as its limits: no file upload and no
-download (refused, with a line); permission prompts (camera, place, notifications) denied;
-no picture-in-picture, no full screen; sound plays; video plays as fast as the frames come
-and is not promised to be smooth; no browser extensions.
-
-**The bars of step 0.3.** S is built only if, on the Omarchy machine, at the size of a tab
-of half a 4K screen at scale 2: from wheel to picture at most 50 ms in the middle and no
-more than 100 ms at worst on a heavy page; text at rest as sharp as in the browser; typing
-into a form shows each letter within 50 ms. Not passed: **no web tabs on Linux**, the docs
-keep saying so, and §7 says what was measured.
-
-Dropped from the earlier draft: a window of the browser beside the app (`chromium
---app=<url>`). It gives hardly more than "the page opens in your browser" gives today, and
-less in one way (none of the user's sign-ins).
+(Proven on the way, should it be wanted later: a vault's HTML file can be shown by Chrome
+from a made-up `https` address with every request answered by the app — pictures and
+styles of the vault came, nothing of the web, nothing above the vault, no script ran.)
 
 ## 4. The parts
 
-### 4.1 A crate of its own: `crates/notes-web`
+### 4.1 Two crates, as the scripts have them
 
-The terminal must use it, so nothing of it may live in `src/`. It holds what both frontends
-and all systems share, and the Linux browser:
+- **`crates/notes-web`** (a library, all systems): what WEBSCRAPEPLAN §5.2 and §5.3
+  describe — the `Browser` trait (`load`, `eval`, `shoot`, `poll`), the host with the state
+  machine of a request, `extract.js` — and `proto`, the messages between the app and the
+  helper. On Linux also the module **`ladybird`**: the `Browser` that starts the helper
+  and speaks to it. Depends on `notes-core`, `serde_json`, `image`.
+- **`crates/notes-web-runner`** (the program **`notes-vault-web`**, Linux only; a dependency
+  of nothing, as `notes-script-runner` is): depends on `notes-web` for `proto`, on `ureq`,
+  `serde_json` and `libc`. All are in the build; `Cargo.lock` gains no crate.
 
-- What WEBSCRAPEPLAN §5.2 and §5.3 describe: the **`Browser`** trait (`load`, `eval`,
-  `shoot`, `poll`), the host with the **state machine** of a request, and **`extract.js`**.
-  The `wry` browsers of Windows and macOS are in `src/` and implement the trait.
-- **`cdp`** (`cfg(target_os = "linux")`) — find the browser; start it; the pipe protocol
-  (JSON messages ending with a NUL byte; the child reads from its descriptor 3 and writes
-  to 4); sessions (`Target.createTarget`, `Target.attachToTarget` with `flatten`, the
-  `sessionId` on every message). One thread starts the browser and reads from it for as
-  long as it lives, and wakes the frontend as the script runner does (`wake: fn()`).
-  Nothing waits for the browser on the app's thread.
-- **`Browser` over CDP.**
+The app's side is what `notes-script/src/run.rs` does for a script: start the program from
+the folder the app is in, a thread that reads its lines into a channel, `wake: fn()`.
+Nothing waits on the app's thread, and neither the window nor the terminal links `ureq`
+for this.
 
-Depends on `notes-core`, `serde_json`, and on unix `libc`. No other crate.
+### 4.2 The helper `notes-vault-web`
 
-### 4.2 Starting and ending the browser
+Ladybird cannot run inside a process of ours (it ships no library); it is always its own
+five programs. The helper is their keeper. **One helper for one request**: the `ladybird`
+module starts it at `load` and ends it when the request is done or given up.
 
-```
-<browser> --headless=new --remote-debugging-pipe --user-data-dir=<dir>
-          --no-first-run --no-default-browser-check --disable-background-networking
-          --disable-component-update --disable-sync --disable-default-apps --disable-extensions
-```
+- **Lines.** JSON, a message a line, on its stdin and stdout (`proto`). In: `Start { driver,
+  width, height }`, `Load { url }`, `Eval { script }`, `Shoot { whole }`, `End`. Out: one
+  answer per message — `Loaded { url }` (the address the page ended at), `Value { json }`,
+  `Shot { png }` (base64), `Failed { text }`. It holds no rules and no state machine: those
+  stay in `notes-web`, shared with Windows and macOS.
+- **Starting Ladybird.** At `Start` the helper makes itself the leader of a new session
+  (`setsid`), then:
 
-- The switches in the second and third line are there for privacy: a browser started on an
-  empty profile otherwise asks its maker's servers for updates and settings by itself. The
-  sandbox stays on (never `--no-sandbox`).
-- **Ending.** The browser quits by itself when the pipe closes, which the kernel does when
-  the app ends in any way: that is the main way. `PR_SET_PDEATHSIG` is set as well; it
-  fires when the *thread* that started the child ends, so the reader thread starts it and
-  lives as long as the browser. A profile folder left behind is cleared at the next start.
-- **Profile.** `<dir>` is a temp folder of the app, deleted at the end. Every request of
-  the agent runs in a browser context of its own (`Target.createBrowserContext`, disposed
-  after the request): none of the user's sign-ins, nothing kept — what `with_incognito` is
-  on the other systems. If web tabs are built (step 4), `<dir>` becomes a kept folder in
-  the app's data folder so that sign-ins of the tabs last as they do on the other systems;
-  the agent's contexts stay apart from it.
+  ```
+  ladybird-driver --headless --listen-address 127.0.0.1 --port <free> --profiles-directory <temp>
+  ```
 
-### 4.3 Rules of a page of the agent
+  then `POST /session` (`unhandledPromptBehavior: dismiss`, page-load and script time
+  limits) and `POST /window/rect`. Driver and browser are up in under 100 ms, which is why
+  nothing is kept running between requests: no memory, no open port, no idle timer. The
+  profile is a temp folder (`<runtime dir>/notes-vault/web-<pid of the helper>`), deleted
+  at the end: none of the user's sign-ins, nothing kept.
+- **Ending Ladybird.** At `End`, at a failure, and **when its stdin closes**: `DELETE
+  /session/<id>`, then every process of its session is ended (`/proc/<pid>/stat` names the
+  session; `SIGTERM`, after 500 ms `SIGKILL`), the folder deleted, and it exits. A thread
+  of the helper does nothing but read stdin, so this happens also while a call to the
+  driver waits. The kernel closes that pipe when the app ends in any way, killed too.
+  Ladybird's programs do not end by themselves then, and a death signal reaches the
+  driver only (§7); ending by session reached all five in the spike.
+- **A time limit** of the state machine is kept by the app ending the helper: it closes
+  the pipe, and kills the helper if it is not gone after a second.
+- **A killed helper** (the one case left) leaves Ladybird behind. So at `Start` the helper
+  first looks for `web-<pid>` folders whose helper lives no more, ends every `ladybird`
+  process whose command line names such a folder, and deletes them. A folder of a helper
+  that lives (the terminal beside the window) is left alone.
+- **Found**: a path set in the settings, else `ladybird-driver` on `PATH`, else beside the
+  program that `ladybird` on `PATH` leads to (Omarchy: `/usr/bin/ladybird` →
+  `/opt/ladybird/bin/`, where `ladybird-driver` is). Done by `notes-web`, which hands the
+  path to the helper; where there is none, or no `notes-vault-web` beside the app, the
+  host is not installed.
+- **`unsafe`**: two calls of `libc` in the helper (`setsid`, `kill`), each with its reason
+  in a comment. None in the app.
+- **The port** is open on `127.0.0.1` only, and only while a request runs. WebDriver has no
+  password: another program of the same machine could drive that browser for those
+  seconds. It holds nothing of the user. Said in the docs.
 
-- `Fetch.enable` for all requests: each address through `allowed_url`, the others failed
-  (`Fetch.failRequest`); this covers redirects and what the page itself asks for. If step 0
-  finds a page slowed by it, documents and redirects only, as on the other systems.
-- Downloads denied (`Browser.setDownloadBehavior`); new windows closed as they open
-  (`Target.setDiscoverTargets`); every JavaScript dialog dismissed at once
-  (`Page.javascriptDialogOpening` → `Page.handleJavaScriptDialog`), else the page hangs
-  until the time limit.
-- Screenshots: `Page.captureScreenshot`; `Full` as the Windows side does it
-  (`captureBeyondViewport`, the clip from `Page.getLayoutMetrics`, height capped).
+### 4.3 A request, in calls
 
-### 4.4 Web tabs (only after step 0.3 passed)
+What the helper does for each message: `Load` — `POST /url`, then `GET /url` (the address
+after redirects). `Eval` — `POST /execute/sync` with the script as `return (…)()`; a result
+of 1 MB came back in 66 ms. `Shoot` — `GET /screenshot` for the view,
+`GET /element/<html>/screenshot` for the whole page (16 800 px high came in 190 ms; cut to
+the height cap in `notes-web`, with `image`).
 
-The Linux arm of `sync_webviews` in `src/panes.rs`: one page target per web tab,
-`Emulation.setDeviceMetricsOverride` to the tab's size and scale, frames decoded on a
-thread (`image`, which is there) into an egui texture, input forwarded only while the tab
-has the pointer or the focus, and the points of the table in §3. `PAGES` becomes a function:
-true where a browser was found.
+The waiting of 800 ms and the time limits are the state machine's (WEBSCRAPEPLAN §5.2); a
+limit hit ends the helper and with it driver and browser.
 
-### 4.5 HTML files of the vault (with 4.4)
+### 4.4 The address rules, and what cannot be kept
 
-`html_view` shows a file with scripts off and with the files of the vault only. Not
-`file://`: whether requests for files can be held back is not sure, and the policy header
-would be lost. Instead as today's `nvfile:` scheme works: the tab is sent to a made-up
-`https` address that is never asked of the network, and **every** request of that target is
-answered by the app (`Fetch.fulfillRequest`) with what `page_file` gives and the
-`Content-Security-Policy` of `PAGE_POLICY`, or with 404; `Emulation.setScriptExecutionDisabled`
-on top. `page_file` and `PAGE_POLICY` move from `src/panes.rs` into `notes-core` so that
-both ways use one copy (`PAGE_POLICY` gains the made-up origin beside `nvfile:`).
+- `allowed_url` on the address **before** it is loaded, and on the address the page **ended
+  at**. Where that one is refused, the tool gives an error and **no text and no picture of
+  the page reach the model**.
+- **Not kept on Linux:** a redirect on the way, and what a page loads by itself, cannot be
+  seen or stopped. Measured: a page of the web read `http://127.0.0.1:<port>/` with
+  `fetch` (the local server allowed it) and an `<img>` reached it. Ladybird's proxy
+  settings were tried as a fence (a PAC file, a proxy of ours) and do not work in this
+  version. This is what any page can do in the user's own browser; the difference to
+  Windows and macOS is the redirect. It is a stated limit (docs, PRIVACY.md), and the
+  agent's asking rules stay the guard: every address the user did not give is asked for.
+- Popups are blocked by Ladybird itself. What it does with a download was not tried: step 1.
 
-### 4.6 Settings, packaging
+### 4.5 Settings, packaging, docs
 
-- **Browser for web pages** (a path; empty: found by itself), on Linux, in the window and
-  in the terminal. Beside it the line that says which browser was found, or that none was.
-- Nothing new to ship. `install.sh` says in a line when no browser is found.
+- **Ladybird for the web tools** (a path; empty: found by itself), on Linux, in the window
+  and in the terminal, with a line that says where it was found or that it is missing and
+  how to get it.
+- **A fourth program in the Linux release**: `notes-vault-web` beside the other three
+  (`BINS` in `packaging/release-linux.sh`, `packaging/install-linux.sh`,
+  `packaging/linux/install.sh`). Small: no egui, no terminal code. `install.sh` says in a
+  line when Ladybird is not found.
+- **README**: the agent's web tools need Ladybird on Linux (Omarchy: the package
+  `ladybird-bin`); without it everything else works.
 
 ## 5. Steps
 
 Each: implement, tests of what changed, clippy gate, one commit on `main`.
 
-0. **Spikes on Omarchy**, thrown away; answers into §7.
-   1. Unseen browser over the pipe, started as in §4.2 (also: does this version still take
-      `--headless=new`): cold start to a loaded page (aim: under a second on a warm disk),
-      its memory, that it is gone when the app is killed with `SIGKILL`, and what it sends
-      to the network by itself with the switches of §4.2.
-   2. Extractor result and `Page.captureScreenshot` on a client-rendered page; `Fetch` on
-      all requests against a heavy page (the cost); a page that calls `alert` at once.
-   3. The screencast against the bars of §3, with and without the GPU switches; a
-      `<select>`; a video. **Decides whether step 4 exists.**
-   4. A vault's HTML file answered through `Fetch.fulfillRequest` from a made-up origin:
-      pictures and styles of the vault come, nothing else does, no script runs.
+0. **Spikes** — done, §7.
 1. **The agent's tools in the window**, text only (pictures: WEBSCRAPEPLAN step 4). Needs
    WEBSCRAPEPLAN steps 1–2 (core, agent) and comes *before* its step 3, as the first real
-   browser: here load, script and screenshot are plain protocol calls and need none of the
-   proofs Windows and macOS need. `notes-web`
-   with the trait, the state machine, `extract.js`, `cdp`, the browser over it; the setting;
-   the line when none is found. Tests in the default run: the state machine on a fake
-   `Browser`; the pipe protocol and the client against a fake browser (a test program that
-   answers from a script, also: it dies mid-answer, it never answers); the real browser in
-   ignored tests.
+   browser. A commit each:
+   1. `notes-web`: the trait, the state machine, `extract.js`, `proto`. Tests: the state
+      machine on a fake `Browser` (time limits, queue, failure texts, an address it ended
+      at that is refused).
+   2. `notes-web-runner`: the helper. Tests in the default run, against a **fake driver**
+      (a test program that answers WebDriver from a script and starts children of its own
+      in other process groups): each message and its answer; the driver dies mid-answer;
+      it never answers; **stdin closed → no process of the session is left**; a folder of
+      a dead helper is cleared with its processes, one of a living helper is not.
+   3. The `ladybird` module, the host installed in the window, the setting, the line when
+      Ladybird or the helper is missing, packaging. To settle here: a download address; a
+      page that never finishes loading. The real Ladybird in ignored tests, also: the app
+      killed with `SIGKILL` mid-request leaves nothing.
 2. **Terminal**: `notes-vault-tui` installs the same host, pumped from its loop; its
-   settings row for the browser. The gap in TUIGAP.md shrinks to "no pictures shown".
-3. **Docs**: `agent.md`, `web-viewer.md` (which browsers are found, the setting, what is
-   not supported), README, TUIGAP.md, PRIVACY.md (a browser of the system is started
-   unseen on an empty profile, with its own calls home switched off; pages the agent opens
-   are loaded by it).
-4. **Web tabs and HTML files** (§4.4, §4.5) — only if 0.3 passed. In this order, a commit
-   each: frames and pointer; keys and text; dialogs, `<select>`, context menu, clipboard,
-   cursor; the kept profile; HTML files; `web-viewer.md` with the table of systems and the
-   limits of §3, README with a new screenshot.
+   settings row. The gap in TUIGAP.md shrinks to "no pictures shown".
+3. **Docs**: `agent.md` (Linux needs Ladybird; the limit of §4.4), `web-viewer.md` (Linux
+   unchanged, one line why), README, TUIGAP.md, PRIVACY.md (Ladybird is started unseen on
+   an empty profile for each request and ended after it; pages the agent opens are loaded
+   by it; what it cannot be held to).
 
-Steps 1–3 are the plan that is sure. Rough size: step 1 some 800 lines with its tests,
-step 2 small. Step 4 is several times step 1 and is the one that may not happen.
+Rough size: step 1 some 800 lines with its tests, step 2 small.
 
 ## 6. What keeps it lean — checks for every step
 
 - `ldd notes-vault` and `ldd notes-vault-tui` list the same libraries as before: assert it
-  in `release-linux.sh`. `Cargo.lock` gains no crate for this.
-- No browser process exists until a page is asked for; none after 10 idle minutes; none
-  left behind when the app ends or is killed.
+  in `release-linux.sh`. `Cargo.lock` gains no crate for this. The window and the terminal
+  gain no code that speaks to a browser: only the start of a program and its lines.
+- No helper, no process of Ladybird and no open port exist outside a request; none is left
+  behind when the app ends or is killed.
 - The window never waits for the browser on its own thread.
-- A missing, old, hanging or crashing browser costs the feature, never the app: every call
-  has a time limit, and a browser that died is started anew at the next request.
-- With tabs: no frame is asked for while no web tab is shown; a tab that is not shown stops
-  its screencast; frames are decoded off the app's thread.
+- A missing, changed, hanging or crashing Ladybird — or helper — costs the feature, never
+  the app: every request has a time limit and starts anew, in a process of its own.
 
-## 7. Left open
+## 7. What the spikes found (2026-12-16)
 
-(Filled in by step 0: the measurements, whether step 4 exists, `Fetch` on all requests or
-on documents only.)
+Throwaway scripts, not kept. Sizes are proportional memory (PSS) of all processes.
 
-- If B fails step 0.1 or 0.2: option C, a helper `notes-vault-web` on WebKitGTK, spoken to
-  in JSON lines as the script runner is. For the agent's tools only.
-- X11: all of this works there unchanged, so nothing is written for X11 alone.
+**Ladybird 2026.50.0**
+
+- Driver answers after 7 ms, session (browser up) after 45–80 ms. `example.com` loaded in
+  0.3 s, Wikipedia "Germany" in 1.5 s, The Verge in 3.1 s.
+- Idle on a blank page 119 MiB in 5 processes; with a page 415–970 MiB; processes of
+  visited sites are kept (445 MiB back on a blank page after 18 sites) until the session
+  ends: then 7 MiB, the driver alone.
+- Script 2–60 ms; screenshot of the view 25–260 ms; whole page as an element screenshot.
+- 40 s idle with a DNS server of ours: no name asked for.
+- Sites: text from Wikipedia, react.dev (client-rendered), The Verge, Spiegel, YouTube
+  results, GitHub, MDN, Hacker News, docs.rs, Reddit; not from nytimes.com (empty) and
+  stackoverflow.com (Cloudflare's check). Once a page was still the one before when the
+  next was asked for: the state machine must check the address it ended at.
+- Search: DuckDuckGo (the script-free page), Brave, Startpage, Bing and Wikipedia give
+  results; Google a bot wall.
+- `alert` at once: dismissed by the driver, the page goes on.
+- WebDriver sets the window's size but no device pixel ratio.
+- Killed app: all five programs live on; with a death signal four of five. Under a keeper
+  that starts a session and ends all of it when the app's pipe closes: none, 2 s after
+  (tried as a shell line with `setsid` and `pkill -s`; the helper of §4.2 does the same
+  itself and is not yet run).
+- Private addresses: reachable from a page; PAC (as `data:`, over `http`, from a file) is
+  taken but then nothing loads at all; a manual proxy must be an HTTPS one for `https`.
+
+**Chrome 159, unseen (`--headless=new --remote-debugging-pipe`)**
+
+- Protocol up after about 100 ms, `example.com` loaded 250–500 ms after start. Quits
+  115 ms after the pipe closes, and with a killed app, death signal or not.
+- 395 MiB in 18 processes as planned at first; 270–295 MiB in 12–14 with
+  `--disable-component-extensions-with-background-pages` and `about:blank` as its start
+  page. With a heavy page 520–715 MiB, back to 290 MiB when its browser context is
+  disposed.
+- Calls home: see §2. `/usr/bin/google-chrome-stable` is a script that adds the user's
+  `~/.config/chrome-flags.conf`.
+- Extractor and pictures work on client-rendered pages; 1 MB of script result in 32 ms.
+- `alert`: the page stands still (a script call got no answer) until answered.
+- Checking every request (`Fetch`): no cost that can be measured (Wikipedia, The Verge,
+  Spiegel: within the noise of loading); requests to `127.0.0.1`, `localhost` and
+  `192.168.…` were refused, and a redirect is seen again before it is followed.
+- Screencast: §3. Video (h264) 25 pictures a second, a 60 Hz animation 60.
+- HTML file of a vault from a made-up address: §3.
+- Not run: the search engines with `Headless` taken out of its user agent — the permission
+  system of the session refused the test, and it is not needed any more.
 
 ## 8. How it sits with WEBSCRAPEPLAN.md
 

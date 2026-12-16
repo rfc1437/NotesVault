@@ -12,8 +12,9 @@ core/UI split through an interface of the core, a palette entry per command, TUI
 
 **Feasible on Windows and macOS** (where the window has a web view), with moderate work and
 two points to prove first (§3). **Feasible on Linux, in the window and in the terminal,**
-where a Chromium-family browser is installed: it is started unseen and driven over its
-DevTools protocol, which is [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md). That is the
+where [Ladybird](https://ladybird.org) is installed: it is started unseen and driven
+through its WebDriver program, which is [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md) (its
+spikes are run; search engines answer it, which they do not an unseen Chrome). That is the
 simplest of the three and is built **first** (§6). **Not available** on iPhone (no agent
 there) and in a terminal on Windows or macOS.
 
@@ -72,8 +73,9 @@ model ──web_search / web_fetch──▶ notes-agent (Agent::call)
                     load → settle → extract.js → screenshot → Page
                                     │ trait Browser
                  ┌──────────────────┴───────────────────┐
-     src/webscrape.rs (window, Windows          notes-web `cdp` (Linux, window and
-     and macOS): one unseen wry view            terminal): an installed browser, unseen
+     src/webscrape.rs (window, Windows          notes-web `ladybird` (Linux, window and
+     and macOS): one unseen wry view            terminal) ── lines ──▶ notes-vault-web,
+                                                a helper per request ──▶ Ladybird, unseen
                                     │
         Agent::watch takes the ticket ──▶ tool result: Markdown (+ image)
 ```
@@ -96,7 +98,7 @@ pub trait Host: std::any::Any {
 
 - `Core::web: Option<Box<dyn Host>>`, installed by a frontend that has a browser to give:
   the window on Windows and macOS (its web view), the window and the terminal on Linux
-  where a browser was found (LINUXWEBVIEWPLAN). `None` elsewhere.
+  where Ladybird was found (LINUXWEBVIEWPLAN). `None` elsewhere.
 - **Engines.** `pub struct Engine { name, url }`, `url` with `{}` for the query
   (percent-encoded). Defaults, in this order: DuckDuckGo `https://html.duckduckgo.com/html/?q={}`
   (the script-free page: stable to scrape), Brave `https://search.brave.com/search?q={}`,
@@ -118,8 +120,9 @@ pub trait Host: std::any::Any {
 
 ### 5.2 The shared part: `crates/notes-web` (new)
 
-The terminal uses it too, so none of it lives in `src/`. Depends on `notes-core` and
-`serde_json` (and on Linux `libc`, for LINUXWEBVIEWPLAN's `cdp`).
+The terminal uses it too, so none of it lives in `src/`. Depends on `notes-core`,
+`serde_json` and `image`. (What speaks to Ladybird on Linux is a program of its own,
+`crates/notes-web-runner`: LINUXWEBVIEWPLAN §4.1.)
 
 - **`trait Browser { load, eval, shoot, poll }`**: calls that never wait, and a `poll` that
   hands out what happened since. It fits a `wry` view (callbacks on the main thread) and
@@ -135,7 +138,8 @@ The terminal uses it too, so none of it lives in `src/`. Depends on `notes-core`
 - **Pictures**: what a browser shot is scaled down to at most 1280 px wide with the `image`
   crate and encoded as PNG; where it is still over 1 MB, JPEG at 80. (`image` becomes a
   dependency of this crate; it is in the build.)
-- The browser is dropped after 10 minutes idle and with the vault.
+- The browser is dropped after 10 minutes idle and with the vault (Linux: after every
+  request, as starting it costs under 100 ms).
 
 ### 5.2a Window, Windows and macOS: `src/webscrape.rs` (new, `cfg(any(macos, windows))`)
 
@@ -162,8 +166,10 @@ the view). While a request runs: `ctx.request_repaint_after(100 ms)`.
 
 ### 5.2b Linux, window and terminal
 
-The `Browser` over the DevTools protocol of an installed browser, in `notes-web` itself:
-LINUXWEBVIEWPLAN §4.1–4.3. The same host on it; the window installs it in `App::new`, the
+The `Browser` on Ladybird, in `notes-web` itself; it starts the helper `notes-vault-web`
+for each request, which drives Ladybird's WebDriver and ends it: LINUXWEBVIEWPLAN §4. Of the
+address rules it keeps less than the `wry` view: the address asked for and the one the page
+ended at are checked, a redirect on the way is not (its §4.4). The same host on it; the window installs it in `App::new`, the
 terminal at its start.
 
 ### 5.3 The extractor: `crates/notes-web/src/extract.js` (new, `include_str!`)
@@ -229,7 +235,7 @@ One synchronous function (WebView2 does not await promises), wrapped in `try/cat
 ### 5.6 Commands and settings UI
 
 - `Command::AgentWeb(bool)` + palette **Agent: Toggle web access** (window and terminal;
-  where there is no host it says why: no browser found on Linux, or that web access needs
+  where there is no host it says why: Ladybird not found on Linux, or that web access needs
   the window in a terminal on Windows or macOS — see §7).
 - Settings → AI agent: **Web access** switch, **Search engine** (pick the default),
   the engine list (add, edit, remove, reset), **The model reads pictures**.
@@ -255,7 +261,7 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
 3. Windows and macOS: `webscrape.rs`, the `wry` browser on the trait that is there. Tests:
    ignored tests on the real view (the state machine has its own since `notes-web`).
 4. Screenshots: `shoot` of all three browsers (the two capture modules; Linux:
-   `Page.captureScreenshot`), scaling, `Given`, `vision`, the two wire forms,
+   WebDriver's screenshot of the view or of the `html` element), scaling, `Given`, `vision`, the two wire forms,
    history trimming, `shot` in `ToolUse` and its thumbnail. Tests: trimming, estimate,
    store round trip; live tests per §3.4.
 5. Terminal: the settings rows (engine list and switch are shared settings) and the
@@ -273,10 +279,10 @@ macOS; step 4 is not needed for either.
   §8. `docs/features/web-viewer.md`: the engine setting.
 - `PRIVACY.md`: with web access on, the agent sends search queries to the chosen engine
   and loads the pages it opens, in a private view without your sign-ins; what it reads goes
-  to your model endpoint. Off by default. (On Linux the view is a browser of the system,
-  started unseen: the words for it are LINUXWEBVIEWPLAN step 3.)
+  to your model endpoint. Off by default. (On Linux the view is Ladybird, started unseen
+  for each request: the words for it are LINUXWEBVIEWPLAN step 3.)
 - `README.md` feature list; `TUIGAP.md` (Agent: the web tools work in the terminal on Linux
-  with an installed browser; pictures are not shown; no web tools in a terminal on Windows
+  with Ladybird installed; pictures are not shown; no web tools in a terminal on Windows
   or macOS); `IPHONEGAP.md` unchanged (no agent there).
 
 ## 8. Limits to state, not to solve
@@ -289,10 +295,14 @@ macOS; step 4 is not needed for either.
   address, the address rules, hidden text skipped, the wrapper line, and git push staying
   session-bound. That is mitigation, not proof; the docs say it plainly.
 - No clicking, typing or scrolling in a page: one address in, one page out.
-- On Linux the tools need an installed Chromium-family browser (not one from Flatpak or
-  Snap, not Firefox): LINUXWEBVIEWPLAN §2. A plain HTTP fetch where none is found (no
-  scripts, no pictures) is possible later on the same `web::Host`; not part of this plan.
-- Web pages *in a tab* of the Linux window are another matter and not sure:
+- On Linux the tools need Ladybird installed, and a page there cannot be held to the
+  address rules on its way (redirects, what it loads by itself): LINUXWEBVIEWPLAN §2 and
+  §4.4. A plain HTTP fetch where it is not found (no scripts, no pictures) is possible
+  later on the same `web::Host`; not part of this plan.
+- Some sites turn an unseen browser away (of those tried: Google's search, nytimes.com,
+  stackoverflow.com behind Cloudflare's check). Of the default engines DuckDuckGo, Brave,
+  Startpage, Bing and Wikipedia answered Ladybird; Google did not.
+- Web pages *in a tab* of the Linux window: measured and not built,
   [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md) §3.
 
 ## 9. Left open
