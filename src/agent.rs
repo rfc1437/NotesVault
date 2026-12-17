@@ -1393,6 +1393,77 @@ mod tests {
         (dir, app)
     }
 
+    /// An answer with a table wider than the sidebar leaves the sidebar where it is: the
+    /// notes are not drawn over its left, and the text after the table wraps in the window.
+    #[test]
+    fn a_wide_table_in_an_answer_stays_in_the_sidebar() {
+        let (_dir, mut app) = vault("wide-table", &[("A.md", "a")]);
+        configured(&mut app);
+        let head = (0..12).map(|i| format!("| H{i} ")).collect::<String>() + "|";
+        let rule = "|---".repeat(12) + "|";
+        let after = "After the table comes a paragraph that is long enough to be wrapped in \
+            the sidebar, and it is not to run out of the window at the right of it.";
+        agent(&mut app).session.items.push(Item::Text(format!(
+            "Before the table.\n\n{head}\n{rule}\n{head}\n\n{after}"
+        )));
+        (app.right, app.right_view) = (true, RightView::Agent);
+        let (ctx, width) = (egui::Context::default(), 800.0);
+        let bg = md::pal(app.dark).bg;
+        // (some frames: a panel grows to what was drawn in it the frame before)
+        for n in 0..6 {
+            let mut frame = eframe::Frame::_new_kittest();
+            let input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(width, 700.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            out.textures_delta.clear();
+            if n < 5 {
+                continue;
+            }
+            let text = |starts: &str| {
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(starts) => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+            };
+            // (the notes: the tallest of what is filled with their background)
+            let notes = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == bg => Some(r.rect),
+                    _ => None,
+                })
+                .max_by(|a, b| a.height().total_cmp(&b.height()))
+                .expect("the notes are drawn");
+            let before = text("Before the table").expect("the answer is drawn");
+            let after = text("After the table").expect("the answer is drawn");
+            assert!(
+                notes.right() <= before.left(),
+                "the notes end at {}, the sidebar's text begins at {}",
+                notes.right(),
+                before.left()
+            );
+            assert!(
+                after.right() <= width,
+                "wrapped in the window: {}",
+                after.right()
+            );
+            assert!(
+                width - notes.right() <= 300.0,
+                "the table did not widen the sidebar: {}",
+                width - notes.right()
+            );
+        }
+    }
+
     /// What the end of the field completes: a command at its start, a mention anywhere.
     #[test]
     fn the_field_completes_commands_and_mentions() {

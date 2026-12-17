@@ -381,7 +381,21 @@ impl eframe::App for App {
                 .size_range(180.0..=520.0)
                 .frame(egui::Frame::new().fill(p.side).inner_margin(10.0))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    // What is shown is drawn in the room the panel has and takes that room,
+                    // however wide it comes out: a panel told of more than its widest is
+                    // put further right than it is drawn, and the notes are then drawn over
+                    // its left (its icons among that).
+                    let room = ui.max_rect();
+                    let mut held = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(room)
+                            .layout(egui::Layout::top_down(Align::Min)),
+                    );
+                    held.set_clip_rect(room.expand(4.0).intersect(ui.clip_rect()));
+                    ui.allocate_rect(room, Sense::hover());
+                    let ui = &mut held;
+                    // (wrapped: in a panel narrower than the row, all of them stay in reach)
+                    ui.horizontal_wrapped(|ui| {
                         // (the Git icon carries a dot where commits wait to be pulled, in the chip's colour)
                         let waits = match self.chip() {
                             Some(git::Chip::Behind(_, clash)) => {

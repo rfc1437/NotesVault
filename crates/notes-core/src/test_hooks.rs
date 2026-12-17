@@ -122,9 +122,14 @@ fn own_folder() -> &'static Path {
 /// The folder `dir` made, and only where nothing is there yet (`AlreadyExists` else); its
 /// owner's alone.
 fn make_own(dir: &Path) -> std::io::Result<()> {
-    let mut make = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    let make = {
+        let mut make = fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make
+    };
+    #[cfg(not(unix))]
+    let make = fs::DirBuilder::new();
     make.create(dir)
 }
 
@@ -257,6 +262,10 @@ pub fn remove_tree(dir: &Path) -> std::io::Result<()> {
         #[cfg(not(unix))]
         if meta.permissions().readonly() {
             let mut perms = meta.permissions();
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "not built for Unix, where this would make the file writable for all"
+            )]
             perms.set_readonly(false);
             let _ = fs::set_permissions(at, perms);
         }

@@ -1138,20 +1138,28 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     .show(ui, |ui| {
                         let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
                         let colw = ((ui.available_width() - 18.0 * cols) / cols).clamp(60.0, 240.0);
-                        egui::Grid::new(("table", li))
-                            .spacing([18.0, 8.0])
-                            .min_col_width(colw)
+                        // (a table wider than the room it has is scrolled sideways in it:
+                        // it does not widen what it is in)
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("table scroll", li))
                             .show(ui, |ui| {
-                                for (r, row) in rows.iter().enumerate() {
-                                    for c in row {
-                                        let drawn = hit_count();
-                                        ui.scope(|ui| inline(ui, c, size * 0.95, r == 0, rx, out));
-                                        if let Some(w) = written(c) {
-                                            rebase_hits(drawn, c, w);
+                                egui::Grid::new(("table", li))
+                                    .spacing([18.0, 8.0])
+                                    .min_col_width(colw)
+                                    .show(ui, |ui| {
+                                        for (r, row) in rows.iter().enumerate() {
+                                            for c in row {
+                                                let drawn = hit_count();
+                                                ui.scope(|ui| {
+                                                    inline(ui, c, size * 0.95, r == 0, rx, out)
+                                                });
+                                                if let Some(w) = written(c) {
+                                                    rebase_hits(drawn, c, w);
+                                                }
+                                            }
+                                            ui.end_row();
                                         }
-                                    }
-                                    ui.end_row();
-                                }
+                                    });
                             });
                     });
                 ui.add_space(4.0);
