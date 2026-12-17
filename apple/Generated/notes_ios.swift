@@ -11539,6 +11539,10 @@ public enum Command: Equatable, Hashable {
     )
     case gitFetch
     /**
+     * Check the remote for what waits to be pulled, in the background.
+     */
+    case gitCheck
+    /**
      * Fetch, and merge the upstream.
      */
     case gitPull
@@ -11752,38 +11756,40 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         
         case 46: return .gitFetch
         
-        case 47: return .gitPull
+        case 47: return .gitCheck
         
-        case 48: return .gitPush
+        case 48: return .gitPull
         
-        case 49: return .gitCancel
+        case 49: return .gitPush
         
-        case 50: return .gitMerge
+        case 50: return .gitCancel
         
-        case 51: return .gitResolve(rel: try FfiConverterOptionString.read(from: &buf), anyway: try FfiConverterBool.read(from: &buf)
+        case 51: return .gitMerge
+        
+        case 52: return .gitResolve(rel: try FfiConverterOptionString.read(from: &buf), anyway: try FfiConverterBool.read(from: &buf)
         )
         
-        case 52: return .gitAbortMerge(expect: try FfiConverterOptionTypeGitStanding.read(from: &buf)
+        case 53: return .gitAbortMerge(expect: try FfiConverterOptionTypeGitStanding.read(from: &buf)
         )
         
-        case 53: return .gitSignIn(host: try FfiConverterOptionString.read(from: &buf), user: try FfiConverterString.read(from: &buf), secret: try FfiConverterTypePassword.read(from: &buf)
+        case 54: return .gitSignIn(host: try FfiConverterOptionString.read(from: &buf), user: try FfiConverterString.read(from: &buf), secret: try FfiConverterTypePassword.read(from: &buf)
         )
         
-        case 54: return .gitSignOut(host: try FfiConverterOptionString.read(from: &buf)
+        case 55: return .gitSignOut(host: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 55: return .vaultSignIn(dir: try FfiConverterString.read(from: &buf), user: try FfiConverterString.read(from: &buf), secret: try FfiConverterTypePassword.read(from: &buf)
+        case 56: return .vaultSignIn(dir: try FfiConverterString.read(from: &buf), user: try FfiConverterString.read(from: &buf), secret: try FfiConverterTypePassword.read(from: &buf)
         )
         
-        case 56: return .vaultSignOut(dir: try FfiConverterString.read(from: &buf)
+        case 57: return .vaultSignOut(dir: try FfiConverterString.read(from: &buf)
         )
         
-        case 57: return .gitLogMore
+        case 58: return .gitLogMore
         
-        case 58: return .gitChanges(rel: try FfiConverterOptionString.read(from: &buf)
+        case 59: return .gitChanges(rel: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 59: return .showDiff(rel: try FfiConverterString.read(from: &buf), rev: try FfiConverterOptionString.read(from: &buf), newTab: try FfiConverterBool.read(from: &buf)
+        case 60: return .showDiff(rel: try FfiConverterString.read(from: &buf), rev: try FfiConverterOptionString.read(from: &buf), newTab: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -12033,68 +12039,72 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
             writeInt(&buf, Int32(46))
         
         
-        case .gitPull:
+        case .gitCheck:
             writeInt(&buf, Int32(47))
         
         
-        case .gitPush:
+        case .gitPull:
             writeInt(&buf, Int32(48))
         
         
-        case .gitCancel:
+        case .gitPush:
             writeInt(&buf, Int32(49))
         
         
-        case .gitMerge:
+        case .gitCancel:
             writeInt(&buf, Int32(50))
         
         
-        case let .gitResolve(rel,anyway):
+        case .gitMerge:
             writeInt(&buf, Int32(51))
+        
+        
+        case let .gitResolve(rel,anyway):
+            writeInt(&buf, Int32(52))
             FfiConverterOptionString.write(rel, into: &buf)
             FfiConverterBool.write(anyway, into: &buf)
             
         
         case let .gitAbortMerge(expect):
-            writeInt(&buf, Int32(52))
+            writeInt(&buf, Int32(53))
             FfiConverterOptionTypeGitStanding.write(expect, into: &buf)
             
         
         case let .gitSignIn(host,user,secret):
-            writeInt(&buf, Int32(53))
+            writeInt(&buf, Int32(54))
             FfiConverterOptionString.write(host, into: &buf)
             FfiConverterString.write(user, into: &buf)
             FfiConverterTypePassword.write(secret, into: &buf)
             
         
         case let .gitSignOut(host):
-            writeInt(&buf, Int32(54))
+            writeInt(&buf, Int32(55))
             FfiConverterOptionString.write(host, into: &buf)
             
         
         case let .vaultSignIn(dir,user,secret):
-            writeInt(&buf, Int32(55))
+            writeInt(&buf, Int32(56))
             FfiConverterString.write(dir, into: &buf)
             FfiConverterString.write(user, into: &buf)
             FfiConverterTypePassword.write(secret, into: &buf)
             
         
         case let .vaultSignOut(dir):
-            writeInt(&buf, Int32(56))
+            writeInt(&buf, Int32(57))
             FfiConverterString.write(dir, into: &buf)
             
         
         case .gitLogMore:
-            writeInt(&buf, Int32(57))
+            writeInt(&buf, Int32(58))
         
         
         case let .gitChanges(rel):
-            writeInt(&buf, Int32(58))
+            writeInt(&buf, Int32(59))
             FfiConverterOptionString.write(rel, into: &buf)
             
         
         case let .showDiff(rel,rev,newTab):
-            writeInt(&buf, Int32(59))
+            writeInt(&buf, Int32(60))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterOptionString.write(rev, into: &buf)
             FfiConverterBool.write(newTab, into: &buf)
