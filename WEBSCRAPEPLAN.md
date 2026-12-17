@@ -23,7 +23,7 @@ Ladybird or Obscura.** Nothing else is begun: no step is half done in the tree.
 | 5 | Linux 1.3: Ladybird in the window, the setting, packaging | done, `f37da8f` |
 | 6 | Linux 2 with this plan's step 5: the terminal | done, `4d29d52` |
 | 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | done, `cae4123` |
-| 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | done, `…` |
+| 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | done, `76b01c0` |
 | 9 | Linux 3: the Linux docs | **next** |
 | 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | open |
 | 11 | This plan, step 4: screenshots, `vision`, pictures in a result | open |
