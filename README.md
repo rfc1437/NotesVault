@@ -102,7 +102,7 @@ names the pages with the details.
   Before it changes anything it asks, by the kind of change: editing notes, writing scripts,
   moving and trashing files are each allowed on their own, once, for a session or for good.
 - It can search the web and read pages, with web access switched on: in the window on
-  macOS and Windows with the system's web view, on Linux with
+  macOS with the system's web view (on Windows written so, never built or run), on Linux with
   [Ladybird or Obscura installed](docs/features/agent.md#the-web) (on Arch and Omarchy
   `ladybird-bin`, or `obscura-browser-bin` from the AUR; without one everything else works).
   It asks first in every session. For a model that reads pictures it can also take a
@@ -111,6 +111,8 @@ names the pages with the details.
 - The vault brings its own instructions (`AGENTS.md`) and skills (`Skills/`). `@` mentions a
   note, `/` lists commands; a session can be saved as a note. The API key is kept in the
   system's password store. In the terminal it is a tab with a prompt (see `TUIGAP.md`).
+
+![The agent in the sidebar, after it searched the web and read a page](docs/images/agent-web.png)
 
 **Git** ([git](docs/features/git.md))
 - A vault in a git repository shows what changed since the last commit: new, changed and
@@ -335,6 +337,7 @@ cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`sho
 cargo run -- --screenshot shots/git.png --view git       # git scenes (git, git-diff, git-diff-split, git-history, settings-git): the sample vault is made a repository first
 cargo run -- --screenshot shots/incoming.png --view git-incoming   # what waits on the remote (git-incoming: tree, chip and Git panel; git-incoming-diff: the same with what a pull would bring to a note in a tab; git-notice: the notice): with a local remote that is ahead, and a clash
 cargo run -- --screenshot shots/prefs.png --view vault-prefs   # the preferences of a vault, on the vault screen
+cargo run -- --screenshot shots/agent.png --view agent-web   # the agent in the sidebar, with a session that searched the web (no endpoint is asked)
 cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 ```
 

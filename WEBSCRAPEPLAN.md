@@ -11,9 +11,42 @@ core/UI split through an interface of the core, a palette entry per command, TUI
 ## 0. Where the work stands (2026-12-17) — read this first
 
 The steps of this plan and of [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md) are one row of
-work. **On Linux the feature works in the window and the terminal, on Ladybird or
-Obscura; on macOS in the window, on WebKit** (step 3); step 4 adds pictures of pages for
-a model that reads them. **Windows is written and was never built.**
+work, and **every step is done**. **On Linux the feature works in the window and the
+terminal, on Ladybird or Obscura; on macOS in the window, on WebKit**; on all of them a
+model that reads pictures can have a picture of a page. **Windows is written and was
+never built.** The docs say what each system has (step 12).
+
+**The finished state (2026-12-17)**
+
+- **Done and tried, as far as the tests drive it** (Linux on aarch64, Omarchy; the ignored
+  tests with real browsers, green again after step 3 with nothing changed): pictures by
+  `web_pictures`, which drives the shared host and the helper directly, both browsers;
+  text, searches, time limits and a killed app by `crates/notes-web/tests/ladybird.rs`,
+  which builds a core with the installed host, both browsers (its download test,
+  `a_download_gives_no_page_and_keeps_nothing`, Ladybird alone); the terminal's
+  loop by `a_page_through_ladybird_in_the_loop`, Ladybird and text only. **Not driven end to
+  end:** the window with a real request, and the terminal with pictures or Obscura. macOS 26
+  in a window of the test program (`tests/webscrape.rs`, §9 step 3), not in the app.
+- **Never verified:** **Windows** — never compiled, never run (spike §3.1 too); the docs
+  say so wherever it is named. **The real app with a live model request**: no endpoint
+  was spoken to (the live tests read the endpoint from opencode's settings in the home
+  folder, which is not read), so a turn with a web tool, and pictures in either wire form,
+  are tested with the stub endpoint only; on macOS the app itself never ran a request.
+  **The AUR binary of Obscura** (`obscura-browser-bin`): the docs name it, only a build from
+  its sources (`v0.2.9`) was tried. macOS 11 (the oldest the app runs on) was not tried.
+- **Review findings declined by whoever leads** (the rule below: a case no real use meets),
+  both of step 4, round 2, and the reason given was only that rule: a setting switched
+  off while a turn runs; the text of a page still given where the page moves to a refused
+  address while its picture is taken (the picture is not given, §9 step 4). Accepted as limits and written in the docs: Windows frames not
+  held to the address rules, and a page's sound on Windows and macOS 11 (§9 step 3); on
+  Linux the way between the first address and the last not checked (LINUXWEBVIEWPLAN §4.4).
+- **Open for the user to decide:** a build and a try on Windows before it is called
+  supported (and, with it, frames held to the rules, its sound); whether pages on macOS and
+  Windows are to be asked in the app's language (WebKit and WebView2 take the system's;
+  `wry` has no switch); a plain HTTP fetch on Linux where no browser is installed (§8);
+  whether names should be looked up so that a public name leading to an address of the
+  user's network is refused (now only addresses written as such are); the two declined
+  findings above.
 
 **The order was changed (2026-12-17, by whoever leads):** step 4 before step 3, as Windows
 and macOS could not be built where the work is done; step 4 builds all of the shared part,
@@ -32,7 +65,7 @@ so that step 3 has only to give the picture there. A Mac is at hand since, for s
 | 9 | Linux 3: the Linux docs | done, `4f23986` |
 | 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | done, `6b28274` (§9): built and run on macOS; Windows written, never compiled nor run |
 | 11 | This plan, step 4: screenshots, `vision`, pictures in a result | done for Linux and the shared part, `425647e` (§9) |
-| 12 | This plan, step 6: the docs (§7), with the scene for the screenshot | **next** |
+| 12 | This plan, step 6: the docs (§7), with the scene for the screenshot (`--view agent-web`, `docs/images/agent-web.png`) | done, hash open |
 
 (Beside the row: `36e1394` formatted the whole workspace, and `69e9f3c`
 makes the tests leave nothing in `/tmp`.)
@@ -418,11 +451,13 @@ macOS; step 4 is not needed for either.
   `web::NO_BROWSER`, or `web::NO_WINDOW` in a terminal on Windows and macOS); the
   window's switch is greyed then, with the same text. Reading on with `offset` serves the
   page held where the address is the one asked or the one the page ended at. An address
-  "a result contained" is one in the text of a web tool's result below its first line
-  (that line names the page itself, so an address the model made stays one to ask for).
+  "a result contained" is one in the text of a web tool's result below its second line
+  (the first says it is data, the second names the page itself, so an address the model
+  made stays one to ask for).
   The destination of a Markdown link (between `](` and its closing parenthesis, a title
   left out) and an address in `<…>` count as written; in prose a trailing full stop or `!`
-  is cut. The first line of a result holds at most 300 bytes of the address and 200 of
+  is cut. (Since step 12 the line that it is data stands first, before the title the page
+  chose; it stood second before.) The line that names the page holds at most 300 bytes of the address and 200 of
   the title, each no more than an eighth of what a tool may give, and the lines given
   leave room for it: at the smallest bound (1 kB) the line that it is data and the note
   on how to read on still fit.

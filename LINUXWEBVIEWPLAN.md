@@ -25,9 +25,14 @@ Written for whoever implements it. [AGENTS.md](AGENTS.md) holds for all of it.
 - Chrome/Chromium over its DevTools protocol was measured too and works, but is the worse
   choice for this (§2). It is not built. The `Browser` trait leaves room for it.
 
-**Where the work stands:** every step of §5 is done and committed — the agent's web tools
-work on Ladybird or Obscura in the window and the terminal, text only, and the docs say
-so. What is left is WEBSCRAPEPLAN's (Windows and macOS, pictures, the general docs). The whole row with
+**Where the work stands:** every step of §5 is done and committed, and so is the rest of
+WEBSCRAPEPLAN — the agent's web tools work on Ladybird or Obscura in the window and the
+terminal, with pictures of pages for a model that reads them, and the docs say so (macOS
+works in the window; Windows is written, never built). Never verified here: a live model
+request through the real app (the window with a real request, the terminal with pictures
+or Obscura were not driven end to end), and the AUR binary of Obscura (only a build from its
+sources was tried). What was declined, accepted as a limit, and is open for the user to
+decide is in WEBSCRAPEPLAN §0, "The finished state". The whole row with
 its commits, what to know before going on, and how the steps are reviewed and committed,
 is in [WEBSCRAPEPLAN.md §0](WEBSCRAPEPLAN.md). The notes under each done step of §5 say
 what was found and decided while it was built; §4 is the design as it was planned, and

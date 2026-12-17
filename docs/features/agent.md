@@ -129,9 +129,10 @@ edited and sent again.
 | `glob`, `search`, `read` | Lists files, finds lines in notes, reads a note or text file. A workbook (`xlsx`, `xls`, `ods`) is read as Markdown, a table per sheet, and a document (`docx`) or presentation (`pptx`) as Markdown too. Never asked for |
 | `edit` | Replaces a text in a note or text file, or makes a new file. Not in a workbook, a document or a presentation: those are read only |
 | `run_python` | Runs Python it writes in the [sandbox of the scripts](scripts.md), with the same `vault` module: properties, tags, tasks, bases, canvases, renaming, moving, trashing |
+| `web_search`, `web_fetch` | Searches the web, and reads a page as Markdown; `web_fetch` can also give a picture of the page, to a model that reads pictures. Only with **Web access** on: see [The web](#the-web) |
 
-These reach nothing outside the vault, and the sandbox has no network. Only the
-[web tools](#the-web), where you switch them on, reach the web. Folders whose name
+The tools above the web's reach nothing outside the vault, and the sandbox has no network.
+Only the [web tools](#the-web), where you switch them on, reach the web. Folders whose name
 starts with a dot (`.obsidian`, `.trash`) are not read.
 
 ### Git
@@ -203,9 +204,12 @@ allow file is ignored: those are asked for in every session.
 
 ### The web
 
-**In the window on macOS and Windows, and in the window and the terminal on Linux.** A
-terminal on macOS or Windows has no browser to give the agent. (On Windows the web tools
-are written but have not been tried yet.)
+**Where it works:** on Linux in the window and the terminal, with a browser you install
+(below); on macOS in the window, with the system's web view. On Windows the web tools are
+written but have never been built or run: they are not known to work there. A terminal on
+macOS or Windows has no browser to give the agent.
+
+![The agent searched the web and read a page for a note](../images/agent-web.png)
 
 With **Web access** on (off at first) the agent has two more tools:
 
@@ -214,10 +218,44 @@ With **Web access** on (off at first) the agent has two more tools:
 | `web_search` | Searches with a search engine and gives the page of results as Markdown: titles, links and snippets |
 | `web_fetch` | Opens a page of the web (`http` or `https`) and gives its text as Markdown. A long page is given in parts. With **The model reads pictures** on, also a picture of the page where the model asks for one: of what a window shows, or of the whole page |
 
-It asks you first in every session, and for every address that neither you nor a result gave
-it. It searches with **Search engine** (DuckDuckGo at first; the [web viewer](web-viewer.md)
+It searches with **Search engine** (DuckDuckGo at first; the [web viewer](web-viewer.md)
 searches with it too) unless the model names another engine of the list, which **Search
-engines** edits. DuckDuckGo's ads are left out of its results.
+engines** edits: DuckDuckGo, Brave, Startpage, Bing, Google and Wikipedia at first, and any
+you add. DuckDuckGo's ads are left out of its results. **Agent: Toggle web access** switches
+it on and off from the palette.
+
+**What is sent where.** What the model searches for goes to the search engine; a page it
+opens is loaded from its site. The text that comes back (and a picture) goes to your
+endpoint like a note the agent reads. None of your sign-ins or cookies go along.
+
+**Asked for every session.** Searching the web and opening web pages are two
+[kinds](#before-it-changes-anything) you allow once or for the session, never always: a
+page can tell the model to put text of the vault into the next address it opens, and an
+"always" would let that go unasked for good. An address that neither you (in a message of
+the session) nor a result of the web tools gave is asked for every time, also where the kind
+is allowed: the question shows the whole address and says that the agent made it.
+
+**The address rules.** These are refused, before a page is loaded and where it ended:
+
+- anything but `http` and `https`; more than 2000 characters; a space, a backslash or a
+  control character; a user name or password in the address;
+- a host with letters outside ASCII (it is written in its `xn--` form), and a host that is a
+  number but no plain IPv4 address (`127.1`, `0x7f.0.0.1`);
+- this computer and its network: `localhost`, names ending in `.localhost` or `.local`;
+  IPv4 loopback, private (`10.`, `172.16–31.`, `192.168.`), link-local, `100.64/10`, `0/8`,
+  broadcast and multicast; IPv6 loopback, unspecified, multicast, `fc00::/7`, `fe80::/10`,
+  and those IPv4 addresses written as IPv6.
+
+A search engine you added yourself on this computer or its network (a SearXNG) is the one
+exception: its own searches go through, and may end at the same scheme, host and port. Names are not
+looked up: a public name that leads to an address of your network is not caught.
+
+**A page is data, not orders.** Text of a page can try to steer the model (prompt
+injection). The guards: the questions above, the address rules, text hidden in the common
+ways (`hidden`, `aria-hidden`, `display: none`, `visibility: hidden`) is left out — not
+all ways: text made transparent, tiny or moved off the screen is read — and every result
+starts with a line that tells the model it is data, before the page's address and title.
+That makes it harder, not impossible: read what the agent asks to do after it read a page.
 
 **On macOS and Windows** the pages are loaded by the system's web view (WebKit on macOS,
 WebView2 on Windows), in a view of the window that is never shown: one for every search
@@ -226,8 +264,9 @@ cookies, nor those of the web viewer, and nothing it is given stays after the re
 writes no cookies, storage or cache to disk. A page is granted nothing it asks for (camera,
 microphone, place, notifications) and plays no sound (on macOS 11 and on Windows it may). Every address it goes to on the way
 (a redirect, a link, a script; on macOS its frames too) is held to the rules of the
-addresses: where the page itself is sent to one it may not go to, the request ends at once
-and says so; a frame of that kind is left empty. What a page loads by itself (pictures,
+addresses: where the page is sent to one it may not go to before it has begun to load (a
+redirect), the request ends at once and says so; a way a script or a link takes after that
+is not followed, and the page stays as it is; a frame of that kind is left empty. What a page loads by itself (pictures,
 scripts, its own requests) is not checked, and on Windows neither are its frames. A
 download gives no page and is not saved.
 
@@ -288,6 +327,24 @@ is read as a page. A page has 20 seconds to load (Obscura gives up after 12).
 - Some sites turn an unseen browser away; Google's search does. With Obscura, Bing gives no
   results either.
 
+**What it cannot do anywhere:**
+
+- A page behind a sign-in, a cookie wall or a captcha gives what a visitor without an
+  account sees; a search engine may answer with a captcha. The model gets the text that came
+  and can try another engine.
+- PDF files and other downloads give no text, with one exception: Obscura reads a
+  download that is text, HTML or XML as a page.
+- One address in, one page out: no clicking, typing or scrolling in a page.
+
+**What differs by system**, most important first:
+
+| | Linux | macOS | Windows (never built or run) |
+| --- | --- | --- | --- |
+| Checked on the way (redirects, links, scripts) | no: before and where it ended | yes, frames too | yes, not its frames |
+| A page's sound | not tried (both run headless) | silent; on macOS 11 it may play | may play |
+| Language the pages are asked in | Ladybird: the app's; Obscura: English | the system's | the system's |
+| Pictures | both browsers | yes | written |
+
 ## Before it changes anything
 
 The agent asks first, in the panel, showing what it wants to do: the lines an edit takes out
@@ -307,12 +364,15 @@ and puts in, or the Python it wants to run.
 - Python that renames or moves files · Python that trashes or merges files
 - git: committing and marking conflicts as resolved (`git_commit`, `git_resolve`)
 - git: fetch, pull and push (`git_fetch`, `git_pull`, `git_push`)
+- the web: searching the web · opening web pages (`web_search`, `web_fetch`)
 
 So allowing Python to write notes does not allow it to trash them, or to write scripts.
 
-Two things are held tighter. **Fetch, pull and push** can be allowed for a session at most,
-never always: a push shows your commits to others and cannot be taken back, so every new
-session asks again. **Aborting a merge** is asked for every single time, whatever you
+Two things are held tighter. **Fetch, pull and push**, and **the web**, can be allowed for a
+session at most, never always: a push shows your commits to others and cannot be taken
+back, and a page can tell the model to send text of the vault to an address; so every new
+session asks again. An address the agent made itself is asked for each time
+([The web](#the-web)). **Aborting a merge** is asked for every single time, whatever you
 allowed, and the question says what is lost: the files the merge changed go back to the last
 commit, with what was edited in them since. For these the answers that do not apply are
 not offered.
@@ -379,13 +439,15 @@ and trusted like it: open a vault from someone else as you would run their scrip
 | Agent: Save session as note | Writes the session into a note of the vault |
 | Agent: Insert last answer into note | Adds the last answer to the note shown |
 | Agent: Settings | Opens the settings on the agent's page |
+| Agent: Toggle web access | Switches the [web tools](#the-web) on or off; says why where there is no browser for them |
 
 ## Limits
 
 - Editing a message replaces what came after it: the earlier course of the conversation is
   not kept beside the new one.
-- [The web](#the-web) is not there in a terminal on macOS and Windows; on Windows it is
-  untried.
+- [The web](#the-web) is not there in a terminal on macOS and Windows. On Windows it was
+  never built or run. A page is no more than what an anonymous visitor sees, and text of a
+  page can try to steer the model.
 - A picture of a page is at most 1280 pixels wide, 8000 tall (a longer page is cut, and the
   model is told) and 1 MB (PNG, else JPEG, made narrower until it fits). Endpoints scale a
   tall picture down further, so the text of a whole page may be too small for the model to

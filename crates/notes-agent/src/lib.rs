@@ -1844,8 +1844,10 @@ impl Agent {
 
     /// Whether the address `url` (as `allowed_url` takes it) is one the user typed in this
     /// session, or a result of the web's tools in it held: one the model did not make up.
-    /// (Not the address a result says it is of, in its first line: what was opened once
-    /// unknown is asked for again.)
+    /// Only the numbered text of a result counts, not its head: the lines in brackets before
+    /// it (that it is data, the address and title of the page, why there is no picture),
+    /// in the order of every version that saved a session. So the address a result says it
+    /// is of, once opened unknown, is asked for again.
     fn known(&self, url: &str) -> bool {
         self.session.items.iter().any(|item| {
             let text = match item {
@@ -1854,7 +1856,14 @@ impl Agent {
                     name,
                     result: Some(Ok(text)),
                     ..
-                }) if tools::is_web(name) => text.split_once('\n').map_or("", |(_, rest)| rest),
+                }) if tools::is_web(name) => {
+                    let head: usize = text
+                        .split_inclusive('\n')
+                        .take_while(|line| line.starts_with('['))
+                        .map(str::len)
+                        .sum();
+                    &text[head..]
+                }
                 _ => return false,
             };
             tools::links(text).iter().any(|link| link == url)

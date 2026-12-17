@@ -111,7 +111,8 @@ The same in the window and the terminal, unless said otherwise.
   model reads pictures** switched on (off at first), the agent may also ask for a picture of
   a page it opens, which goes to the endpoint as well. It asks you
   first in every session, and for every address that neither you nor a result gave it.
-  On macOS and Windows the pages are loaded by the system's web view (WebKit, WebView2), in
+  On macOS and Windows (where it is written, never built or run) the pages are loaded by
+  the system's web view (WebKit, WebView2), in
   a view of the window that is never shown, one for every search and page and closed after:
   it sends none of your sign-ins or cookies, nor the web viewer's, and keeps nothing — no
   cookies, storage or cache on disk, no download; a page is granted no camera, microphone,

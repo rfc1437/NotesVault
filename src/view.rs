@@ -569,137 +569,7 @@ impl eframe::App for App {
         // what waits to be pulled, in a notice at the top right of the note area
         self.incoming_ui(&ctx, main, &p, &mut acts);
 
-        // ---- floating status bar ----
-        // In the corner of the notes area, not of the window: over a sidebar it would lie on
-        // what stands at that sidebar's foot (the agent's field and its Send button), and
-        // take the clicks meant for it. Not while the settings are shown, for the same reason.
-        if let Tab::Note(rel) = &tab
-            && !self.settings
-            && let Some(n) = self.core.vault.note(rel)
-        {
-            let (words, chars) = notes_core::md::counts(&n.text);
-            let back = self.core.vault.backlinks(rel).len();
-            egui::Area::new(Id::unique("status"))
-                .pivot(Align2::RIGHT_BOTTOM)
-                .fixed_pos(main.right_bottom())
-                .order(egui::Order::Foreground)
-                .show(&ctx, |ui| {
-                    egui::Frame::new()
-                        .fill(p.side)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(CornerRadius {
-                            nw: 8,
-                            ne: 0,
-                            sw: 0,
-                            se: 0,
-                        })
-                        .inner_margin(egui::Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
-                                // what waits to be pulled, first: a click shows the Git panel
-                                if let Some(git::Chip::Behind(n, clash)) = self.chip() {
-                                    if link_label(
-                                        ui,
-                                        RichText::new(format!("↓{n}"))
-                                            .size(12.5)
-                                            .color(git::behind_colour(clash, &p)),
-                                    )
-                                    .on_hover_text(crate::i18n::tr("Show changes"))
-                                    .clicked()
-                                    {
-                                        acts.push(Act::RightView(RightView::Git));
-                                    }
-                                    ui.add_space(8.0);
-                                }
-                                if link_label(ui, s(format!("{back} backlinks"))).clicked() {
-                                    acts.push(Act::ToggleRight);
-                                }
-                                ui.add_space(8.0);
-                                let icon = match mode {
-                                    Mode::Live => "pencil",
-                                    Mode::Source => "terminal",
-                                    Mode::Reading => "book",
-                                };
-                                let tip = "Switch view: Live Preview → Source mode → Reading view";
-                                if icon_btn(ui, icon, crate::i18n::tr(tip), false, &p) {
-                                    acts.push(Act::SetMode(match mode {
-                                        Mode::Live => Mode::Source,
-                                        Mode::Source => Mode::Reading,
-                                        Mode::Reading => Mode::Live,
-                                    }));
-                                }
-                                ui.add_space(8.0);
-                                ui.label(s(format!("{} words", thousands(words))));
-                                ui.add_space(6.0);
-                                ui.label(s(format!("{} characters", thousands(chars))));
-                            });
-                        });
-                });
-        }
-
-        // ---- the scripts that run, wherever the user is: seen, shown and stopped from here ----
-        // (not the one whose output tab is shown: it says so itself)
-        let busy: Vec<(PathBuf, bool)> = notes_script::running(&self.core)
-            .into_iter()
-            .filter(|(rel, _)| tab != Tab::Output(rel.clone()))
-            .collect();
-        if !busy.is_empty() && !self.settings {
-            // above the status bar of a note
-            let up = if matches!(&tab, Tab::Note(rel) if self.core.vault.note(rel).is_some()) {
-                30.0
-            } else {
-                0.0
-            };
-            egui::Area::new(Id::unique("scripts running"))
-                .pivot(Align2::RIGHT_BOTTOM)
-                .fixed_pos(main.right_bottom() - Vec2::new(0.0, up))
-                .order(egui::Order::Foreground)
-                .show(&ctx, |ui| {
-                    egui::Frame::new()
-                        .fill(p.side)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(CornerRadius {
-                            nw: 8,
-                            ne: 0,
-                            sw: 0,
-                            se: 0,
-                        })
-                        .inner_margin(egui::Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            for (rel, waits) in busy {
-                                ui.horizontal(|ui| {
-                                    if !waits {
-                                        ui.add(egui::Spinner::new().size(12.0));
-                                    }
-                                    let text =
-                                        RichText::new(notes_script::running_text(&rel, waits))
-                                            .size(12.5)
-                                            .color(if waits { p.accent } else { p.muted });
-                                    if ui
-                                        .add(egui::Label::new(text).sense(Sense::click()))
-                                        .on_hover_text(crate::i18n::tr("Show the output"))
-                                        .clicked()
-                                    {
-                                        acts.push(Act::Cmd(Command::Show {
-                                            tab: Tab::Output(rel.clone()),
-                                            new_tab: true,
-                                        }));
-                                    }
-                                    if icon_btn(
-                                        ui,
-                                        "pause",
-                                        crate::i18n::tr("Stop the script"),
-                                        false,
-                                        &p,
-                                    ) {
-                                        acts.push(Act::Cmd(Command::StopScript(Some(rel))));
-                                    }
-                                });
-                            }
-                        });
-                });
-        }
+        self.floating_bars(&ctx, main, &tab, mode, &p, &mut acts);
 
         // the file being dragged in the tree follows the pointer
         if let (Some(src), Some(pos)) = (
@@ -1819,9 +1689,208 @@ pub(crate) fn narrow_window(width: f32, monitor: Option<Vec2>) -> bool {
     width < 800.0 || monitor.is_some_and(|m| width <= m.x / 2.0 + 1.0)
 }
 
+impl App {
+    /// The bars that float in the bottom right corner of the notes area `main`: the status
+    /// bar of a note, and above it the scripts that run. Each lies within `main`, cut at its
+    /// left edge where the area is narrower.
+    pub(crate) fn floating_bars(
+        &mut self,
+        ctx: &egui::Context,
+        main: Rect,
+        tab: &Tab,
+        mode: Mode,
+        p: &Pal,
+        acts: &mut Vec<Act>,
+    ) {
+        // ---- floating status bar ----
+        // In the corner of the notes area, not of the window: over a sidebar it would lie on
+        // what stands at that sidebar's foot (the agent's field and its Send button), and
+        // take the clicks meant for it. Not while the settings are shown, for the same reason.
+        if let Tab::Note(rel) = tab
+            && !self.settings
+            && let Some(n) = self.core.vault.note(rel)
+        {
+            let (words, chars) = notes_core::md::counts(&n.text);
+            let back = self.core.vault.backlinks(rel).len();
+            egui::Area::new(Id::unique("status"))
+                .pivot(Align2::RIGHT_BOTTOM)
+                .fixed_pos(main.right_bottom())
+                .order(egui::Order::Foreground)
+                // (the area itself, not only what it draws: a part cut off must take no
+                // click meant for a sidebar)
+                .constrain_to(main)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(p.side)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius {
+                            nw: 8,
+                            ne: 0,
+                            sw: 0,
+                            se: 0,
+                        })
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
+                                // what waits to be pulled, first: a click shows the Git panel
+                                if let Some(git::Chip::Behind(n, clash)) = self.chip() {
+                                    if link_label(
+                                        ui,
+                                        RichText::new(format!("↓{n}"))
+                                            .size(12.5)
+                                            .color(git::behind_colour(clash, p)),
+                                    )
+                                    .on_hover_text(crate::i18n::tr("Show changes"))
+                                    .clicked()
+                                    {
+                                        acts.push(Act::RightView(RightView::Git));
+                                    }
+                                    ui.add_space(8.0);
+                                }
+                                if link_label(ui, s(format!("{back} backlinks"))).clicked() {
+                                    acts.push(Act::ToggleRight);
+                                }
+                                ui.add_space(8.0);
+                                let icon = match mode {
+                                    Mode::Live => "pencil",
+                                    Mode::Source => "terminal",
+                                    Mode::Reading => "book",
+                                };
+                                let tip = "Switch view: Live Preview → Source mode → Reading view";
+                                if icon_btn(ui, icon, crate::i18n::tr(tip), false, p) {
+                                    acts.push(Act::SetMode(match mode {
+                                        Mode::Live => Mode::Source,
+                                        Mode::Source => Mode::Reading,
+                                        Mode::Reading => Mode::Live,
+                                    }));
+                                }
+                                ui.add_space(8.0);
+                                ui.label(s(format!("{} words", thousands(words))));
+                                ui.add_space(6.0);
+                                ui.label(s(format!("{} characters", thousands(chars))));
+                            });
+                        });
+                });
+        }
+
+        // ---- the scripts that run, wherever the user is: seen, shown and stopped from here ----
+        // (not the one whose output tab is shown: it says so itself)
+        let busy: Vec<(PathBuf, bool)> = notes_script::running(&self.core)
+            .into_iter()
+            .filter(|(rel, _)| *tab != Tab::Output(rel.clone()))
+            .collect();
+        if !busy.is_empty() && !self.settings {
+            // above the status bar of a note
+            let up = if matches!(tab, Tab::Note(rel) if self.core.vault.note(rel).is_some()) {
+                30.0
+            } else {
+                0.0
+            };
+            egui::Area::new(Id::unique("scripts running"))
+                .pivot(Align2::RIGHT_BOTTOM)
+                .fixed_pos(main.right_bottom() - Vec2::new(0.0, up))
+                .order(egui::Order::Foreground)
+                // (the area itself, not only what it draws: a part cut off must take no
+                // click meant for a sidebar)
+                .constrain_to(main)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(p.side)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius {
+                            nw: 8,
+                            ne: 0,
+                            sw: 0,
+                            se: 0,
+                        })
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            for (rel, waits) in busy {
+                                ui.horizontal(|ui| {
+                                    if !waits {
+                                        ui.add(egui::Spinner::new().size(12.0));
+                                    }
+                                    let text =
+                                        RichText::new(notes_script::running_text(&rel, waits))
+                                            .size(12.5)
+                                            .color(if waits { p.accent } else { p.muted });
+                                    if ui
+                                        .add(egui::Label::new(text).sense(Sense::click()))
+                                        .on_hover_text(crate::i18n::tr("Show the output"))
+                                        .clicked()
+                                    {
+                                        acts.push(Act::Cmd(Command::Show {
+                                            tab: Tab::Output(rel.clone()),
+                                            new_tab: true,
+                                        }));
+                                    }
+                                    if icon_btn(
+                                        ui,
+                                        "pause",
+                                        crate::i18n::tr("Stop the script"),
+                                        false,
+                                        p,
+                                    ) {
+                                        acts.push(Act::Cmd(Command::StopScript(Some(rel))));
+                                    }
+                                });
+                            }
+                        });
+                });
+        }
+    }
+}
+
 #[cfg(test)]
 mod vault_action_tests {
     use super::*;
+
+    /// The status bar of a note takes no click outside the notes area, also where that is
+    /// narrower than the bar: what lies beside the area (a sidebar's button) gets it.
+    #[test]
+    fn the_status_bar_takes_no_click_beside_a_narrow_notes_area() {
+        let (_vault, mut app) =
+            extras::review_tests::Vault::open("narrow-status", &[("A.md", b"some words")]);
+        app.open(PathBuf::from("A.md"), false);
+        let tab = app.tab();
+        let (ctx, p) = (egui::Context::default(), pal(true));
+        let main = Rect::from_min_max(Pos2::new(300.0, 0.0), Pos2::new(400.0, 600.0));
+        // (a button of a sidebar, where a bar as wide as its text would reach)
+        let beside = Rect::from_min_max(Pos2::new(200.0, 570.0), Pos2::new(290.0, 600.0));
+        let at = beside.center();
+        let mut clicked = false;
+        let mut frame = |events: Vec<egui::Event>, clicked: &mut bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                *clicked |= ui.put(beside, egui::Button::new("Send")).clicked();
+                app.floating_bars(ui.ctx(), main, &tab, Mode::Live, &p, &mut vec![]);
+            });
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(vec![], &mut clicked);
+        }
+        let bar = ctx
+            .memory(|m| m.area_rect(Id::unique("status")))
+            .expect("the bar is shown");
+        assert!(bar.contains(at), "the bar reaches over {at:?}: {bar:?}");
+        frame(vec![egui::Event::PointerMoved(at)], &mut clicked);
+        for pressed in [true, false] {
+            let event = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![event], &mut clicked);
+        }
+        assert!(clicked, "the click beside the notes area went to the bar");
+    }
 
     #[test]
     fn switch_drops_a_rename_already_queued_by_the_old_editor() {

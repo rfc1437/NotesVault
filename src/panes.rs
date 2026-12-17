@@ -634,40 +634,6 @@ impl App {
             if icon_btn(ui, "forward", crate::i18n::tr("Navigate forward"), false, p) {
                 acts.push(Act::Forward);
             }
-            ui.add_space(12.0);
-            if let Some(cur) = self.current() {
-                for f in cur.parent().into_iter().flat_map(|p| p.components()) {
-                    ui.label(
-                        RichText::new(f.as_os_str().to_string_lossy())
-                            .size(14.5)
-                            .color(p.muted),
-                    );
-                    ui.label(RichText::new(" / ").size(14.5).color(p.faint));
-                }
-                // (a script by its whole name, as its tab has it)
-                let name = if matches!(tab, Tab::Script(_)) {
-                    cur.file_name()
-                } else {
-                    cur.file_stem()
-                };
-                ui.label(RichText::new(name.unwrap_or_default().to_string_lossy()).size(14.5));
-            } else if let Tab::Diff { rel, .. } = &tab {
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        crate::i18n::tr("Changes of"),
-                        rel_str(rel)
-                    ))
-                    .size(14.5)
-                    .color(p.muted),
-                );
-            } else if let Tab::Output(rel) = &tab {
-                ui.label(
-                    RichText::new(format!("{} {}", crate::i18n::tr("Output of"), rel_str(rel)))
-                        .size(14.5)
-                        .color(p.muted),
-                );
-            }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
                 if let Some(cur) = self.current() {
@@ -821,6 +787,44 @@ impl App {
                         }
                     }
                 }
+                // (the path in the room the buttons leave, cut where it is longer: it never
+                // runs under them)
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    let mut job = egui::text::LayoutJob::default();
+                    let mut part = |text: &str, colour: Color32| {
+                        job.append(
+                            text,
+                            0.0,
+                            egui::TextFormat::simple(egui::FontId::proportional(14.5), colour),
+                        )
+                    };
+                    if let Some(cur) = self.current() {
+                        for f in cur.parent().into_iter().flat_map(|p| p.components()) {
+                            part(&f.as_os_str().to_string_lossy(), p.muted);
+                            part(" / ", p.faint);
+                        }
+                        // (a script by its whole name, as its tab has it)
+                        let name = if matches!(tab, Tab::Script(_)) {
+                            cur.file_name()
+                        } else {
+                            cur.file_stem()
+                        };
+                        part(&name.unwrap_or_default().to_string_lossy(), p.text);
+                    } else if let Tab::Diff { rel, .. } = &tab {
+                        let what = format!("{} {}", crate::i18n::tr("Changes of"), rel_str(rel));
+                        part(&what, p.muted);
+                    } else if let Tab::Output(rel) = &tab {
+                        part(
+                            &format!("{} {}", crate::i18n::tr("Output of"), rel_str(rel)),
+                            p.muted,
+                        );
+                    }
+                    // (one line, cut at its end; none where not even a few letters fit)
+                    if !job.is_empty() && ui.available_width() >= 40.0 {
+                        ui.add(egui::Label::new(job).truncate());
+                    }
+                });
             });
         });
 
@@ -1418,6 +1422,57 @@ fn browser_address(typed: &str, url: &str, engine: &notes_core::web::Engine) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In a narrow pane the path above a note is cut in the room its buttons leave, and
+    /// never runs under them (it did: the reading view's icon stood over the note's name).
+    #[test]
+    fn the_path_above_a_note_leaves_room_for_its_buttons() {
+        let name = "A rather long name of a note.md";
+        let (_vault, mut app) =
+            crate::extras::review_tests::Vault::open("narrow-path", &[(name, b"text")]);
+        app.open(PathBuf::from(name), false);
+        let (ctx, p) = (egui::Context::default(), crate::md::pal(true));
+        let width = 260.0;
+        // (the pointer on the button of the reading view, the second from the right: its
+        // background is drawn then, as large as the button)
+        let on_book = Pos2::new(width - 10.0 - 28.0 - 14.0, 20.0);
+        let (mut name_at, mut book) = (None, None);
+        for events in [
+            vec![],
+            vec![],
+            vec![egui::Event::PointerMoved(on_book)],
+            vec![],
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.main_area(ui, &mut vec![], &p));
+            out.textures_delta.clear();
+            name_at = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("A rather") => {
+                    Some((t.galley.elided, t.visual_bounding_rect()))
+                }
+                _ => None,
+            });
+            book = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.size() == Vec2::splat(28.0) && r.rect.contains(on_book) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            });
+        }
+        let (cut, rect) = name_at.expect("the name is shown");
+        let book = book.expect("the button of the reading view, hovered");
+        assert!(cut, "the name is cut");
+        assert!(
+            rect.max.x <= book.min.x,
+            "{rect:?} runs under the button at {book:?}"
+        );
+    }
 
     /// A page gets the files of the vault and no others, and its address follows the file.
     #[test]

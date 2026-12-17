@@ -1111,6 +1111,7 @@ impl App {
                 self.open(PathBuf::from("Projects/Website relaunch.md"), false);
             }
             "settings" => self.settings = true,
+            "agent-web" => self.shot_agent_web(),
             "palette" => self.palette = Some((PKind::Commands, String::new(), 6)),
             "vaults" => {
                 self.core.vaults =
@@ -2813,7 +2814,7 @@ fn main() -> eframe::Result {
             println!("notes-vault {}", env!("CARGO_PKG_VERSION"));
         } else {
             println!(
-                "{APP_TITLE}: Markdown notes in a folder (the vault).\n\nUsage: notes-vault [notesvault://…]\n       notes-vault --tui [VAULT_DIR]   the app in the terminal (as notes-vault-tui; --tui --help for more)\n       notes-vault --screenshot FILE.png [--view canvas|graph|reading|source]   the sample vault as a picture\n\n  -h, --help     print this help and exit\n  -V, --version  print the version and exit"
+                "{APP_TITLE}: Markdown notes in a folder (the vault).\n\nUsage: notes-vault [notesvault://…]\n       notes-vault --tui [VAULT_DIR]   the app in the terminal (as notes-vault-tui; --tui --help for more)\n       notes-vault --screenshot FILE.png [--view canvas|graph|reading|source|agent-web|…]   the sample vault as a picture\n\n  -h, --help     print this help and exit\n  -V, --version  print the version and exit"
             );
         }
         return Ok(());
@@ -2928,6 +2929,34 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    // (and a data folder of its own beside it, so that nothing reads or writes the user's:
+    // the agent's sessions, what is always allowed; named before anything asks for it)
+    // (made anew, as the sample vault is: a folder that stands there already is not this
+    // run's, and is neither used nor removed)
+    let shot_data = fixture
+        .as_ref()
+        .map(|d| PathBuf::from(format!("{}-data", d.display())));
+    if let Some(data) = &shot_data {
+        let new = fs::DirBuilder::new();
+        // (only your user may read it, where the system has such modes)
+        #[cfg(unix)]
+        let new = {
+            let mut new = new;
+            std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+            new
+        };
+        if let Err(e) = new.create(data) {
+            eprintln!(
+                "--screenshot: no data folder of its own at {} ({e})",
+                data.display()
+            );
+            if let Some(d) = &fixture {
+                let _ = fs::remove_dir_all(d);
+            }
+            std::process::exit(1);
+        }
+        settings::name_data_dir(data.clone());
+    }
     let made = fixture.clone();
     let ran = eframe::run_native(
         APP_ID,
@@ -3002,6 +3031,9 @@ fn main() -> eframe::Result {
     );
     if let Some(d) = made {
         let _ = fs::remove_dir_all(d);
+        if let Some(data) = shot_data {
+            let _ = fs::remove_dir_all(data);
+        }
         let _ = fs::remove_dir_all(git::shot_side());
     }
     ran
