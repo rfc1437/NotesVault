@@ -80,8 +80,8 @@ The same in the window and the terminal, unless said otherwise.
   is replaced.
 - The name and e-mail address of your git commits come from git's settings; where none are
   set, the app asks and keeps them in the vault's git settings.
-- The agent's sessions, with what its tools read, are kept in the app's data folder until
-  you delete them.
+- The agent's sessions, with what its tools read and the pictures of web pages it was given,
+  are kept in the app's data folder until you delete them.
 
 **What leaves your device, and when.** Only for what you set up or open:
 
@@ -107,7 +107,9 @@ The same in the window and the terminal, unless said otherwise.
   - **Test connection** and **List models** send nothing of the vault.
 - **The agent's web tools (Linux only, for now)**, with **Web access** switched on (off at
   first): what it searches for goes to the search engine, and the pages it opens are loaded
-  from their sites; what comes back goes to the endpoint like a note it reads. It asks you
+  from their sites; what comes back goes to the endpoint like a note it reads. With **The
+  model reads pictures** switched on (off at first), the agent may also ask for a picture of
+  a page it opens, which goes to the endpoint as well. It asks you
   first in every session, and for every address that neither you nor a result gave it.
   The pages are loaded by Ladybird or Obscura, a browser you installed. For every search
   and page it is started unseen, with nothing stored, in an empty folder of its own, and

@@ -8,11 +8,15 @@ Written for whoever implements it, step by step. [AGENTS.md](AGENTS.md) holds fo
 core/UI split through an interface of the core, a palette entry per command, TUI parity
 (gaps into [TUIGAP.md](TUIGAP.md)), README and `docs/` current, the clippy gate.
 
-## 0. Where the work stands (paused 2026-12-16) — read this first
+## 0. Where the work stands (2026-12-17) — read this first
 
 The steps of this plan and of [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md) are one row of
-work. **On Linux the feature works, text only, in the window and the terminal, on
-Ladybird or Obscura.** Nothing else is begun: no step is half done in the tree.
+work. **On Linux the feature works in the window and the terminal, on Ladybird or
+Obscura**; step 4 adds pictures of pages for a model that reads them.
+
+**The order was changed (2026-12-17, by whoever leads):** step 4 before step 3, as Windows
+and macOS could not be built where the work is done; step 4 builds all of the shared part,
+so that step 3 has only to give the picture there. A Mac is at hand since, for step 3.
 
 | # | Step | State |
 | --- | --- | --- |
@@ -25,8 +29,8 @@ Ladybird or Obscura.** Nothing else is begun: no step is half done in the tree.
 | 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | done, `cae4123` |
 | 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | done, `76b01c0` |
 | 9 | Linux 3: the Linux docs | done, `4f23986` |
-| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | **next** |
-| 11 | This plan, step 4: screenshots, `vision`, pictures in a result | open |
+| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | open: after step 4, on the Mac (it could not be built here) |
+| 11 | This plan, step 4: screenshots, `vision`, pictures in a result | **in work** (Linux and the shared part; §9) |
 | 12 | This plan, step 6: the docs (§7), with the scene for the screenshot | open |
 
 (Beside the row: `36e1394` formatted the whole workspace, and `69e9f3c`
@@ -49,9 +53,10 @@ makes the tests leave nothing in `/tmp`.)
   Linux does not have: two different addresses that end at the same page, one after the
   other, are taken for "still the page before" by `notes-web`'s host and refused. To
   settle with step 3 (e.g. an empty page loaded between two requests).
-- **Pictures**: the trait has `shoot` and the host its `Shooting` state; pictures go
-  through unscaled, `image` is not yet a dependency of `notes-web` (step 4). The agent's
-  side (the `screenshot` argument, `Given`, `vision`) is not begun.
+- **Pictures** (step 4): taken on Linux by both browsers, brought within bounds by
+  `notes_web::picture::fit`, given to the agent with `Page::shot`; the agent's side
+  (`screenshot`, `vision`, the two wire forms, trimming) is built for all systems. Step 3
+  has only to make `shoot` of the `wry` view give a PNG (or any form `image` reads).
 - **The docs say what Linux has** (step 9: `docs/features/agent.md` § The web,
   `PRIVACY.md`, README, `web-viewer.md`); the rest of the web tools' docs is step 12
   (LINUXWEBVIEWPLAN step 3 lists what it left).
@@ -423,3 +428,46 @@ macOS; step 4 is not needed for either.
   on how to read on still fit.
   Renaming the default engine keeps it the default (`with_engine` gives the new name
   along, `Pref::WebEngines(list, default)`).
+- **Decided in step 4 (pictures).**
+  - **Bounds** (`notes_core::web::SHOT_*`): 1280 px wide (scaled down), 8000 px tall (cut;
+    the model is told, also where a whole page reached the browser's cap of 8000 and may go
+    on), 1 MB (PNG where it fits, else JPEG at quality 80, made ¾ narrower until it fits,
+    none below 320 px). Done on a thread of its own (`Step::Scaling`, 10 s). The endpoints
+    scale a tall picture down further (Anthropic to about 1568 px on its long side), so a
+    whole page is a picture of its layout more than of its text: stated in the docs.
+  - **Ladybird's whole page** was the `html` element's picture, which WebDriver cuts to the
+    window (a whole page came back 1280 × 800). The helper now makes the window as tall as
+    the page (`scrollHeight`, at most `WHOLE_MAX` = `SHOT_HEIGHT`) for the picture and gives
+    it its size back after.
+  - **Tried for real** (`web_pictures`, ignored; Wikipedia's article on Rust, a debug
+    build): Ladybird window 1280 × 800 PNG 373 kB in 2.3 s, whole page 960 × 6000 JPEG
+    766 kB in 4.7 s; Obscura window 1280 × 800 PNG 239 kB in 6.3 s, whole page 960 × 6000
+    JPEG 646 kB in 13.9 s (its second run for the picture). All within the time limits,
+    which were not changed. Unoptimised, `image` took more than the 10 s of `SCALING` for a
+    whole page: `image` and its PNG and deflate crates are optimised in the dev profile too
+    (`Cargo.toml`), rather than the limit raised.
+  - **Why there is no picture** stands in the head of `web_fetch`'s result (`[No picture of
+    the page: …]`), where no range of lines leaves it out: the model does not read pictures
+    (the argument is not in its schema then, and one asked for anyway is not taken), the
+    browser failed, or a limit was reached. A taken one is named there with its size.
+  - **Wire forms** as §5.5: Anthropic in the tool's result; OpenAI's text in the result and
+    `[Screenshot of <url>]` with the picture in the user's part of the same message, after
+    the results. `vision` is off at first; an import from opencode sets it where the
+    model's `modalities.input` holds `image`.
+  - **Kept**: the newest two pictures in the conversation (`provider::drop_old_pictures`,
+    in the turn and the session alike); the session file holds those in base64 as the model
+    has them. For the window, each picture given is a file beside the session's
+    (`agent-sessions/<vault>/<id>-shots/<n>.png|jpg`), deleted with it; a number is never
+    given twice in a session (the window caches a picture by its file), and a message sent
+    again deletes the files of what it replaced. With `vision` off no picture is sent, also
+    none of an earlier turn or a resumed session (`provider::without_pictures`: the
+    results stay, a line stands in each picture's place).
+  - **The address of the picture** (review round 1): the helper reads the address before
+    and after the picture (Ladybird) or takes it of the run that took it (Obscura, whose
+    second run must end where the first did); the host holds it to `allowed_end` (refused
+    as a whole where it is not opened) and gives no picture where it is not the page the
+    text was read of. `Event::Shot` carries `Taken { url, bytes }`; step 3's view does too.
+  - **Estimate**: a picture counts 1500 tokens (`PICTURE_TOKENS`), not its base64; one
+    dropped from the conversation is taken out of it again.
+  - **Not tried**: a live model with pictures (the live tests read the endpoint from
+    opencode's settings in the home folder, which is not read).

@@ -129,13 +129,9 @@ pub fn clean(command: &mut Command) {
 mod tests {
     use super::*;
     use notes_core::test_hooks::TestDir;
-    use std::os::unix::fs::PermissionsExt;
 
     fn program(dir: &Path, name: &str, script: &str) -> PathBuf {
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+        notes_core::test_hooks::program(&dir.join(name), script)
     }
 
     /// Found by the setting (the program, or its folder), else on `PATH`; where the setting

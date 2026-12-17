@@ -26,9 +26,11 @@ pub enum AgentAct {
     Write,
     /// answer what it asks: its question before a change, or what its code asks
     Answer,
-    /// the settings: the other kind of endpoint, the next reasoning effort
+    /// the settings: the other kind of endpoint, the next reasoning effort, whether the
+    /// model reads pictures (the other way round)
     Kind,
     Effort,
+    Vision,
     /// ask the model to call a tool, with the settings as they are
     Test,
     /// a kind of change is always allowed no longer
@@ -141,6 +143,7 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         (AgentField::Context.name(), e.context().to_string(), act(AgentAct::Ask(AgentField::Context))),
         (AgentField::CompactAt.name(), e.compact_at().to_string(), act(AgentAct::Ask(AgentField::CompactAt))),
         ("Agent: Reasoning effort", effort_name(e.effort).to_string(), act(AgentAct::Effort)),
+        ("Agent: The model reads pictures", tr(if e.vision { "on" } else { "off" }).to_string(), act(AgentAct::Vision)),
         ("Agent: Test connection", tested, act(AgentAct::Test)),
     ];
     // (the web, as the window's page of the agent has it, before what is always allowed)
@@ -539,6 +542,16 @@ impl App {
                     Effort::ALL[(Effort::ALL.iter().position(|x| *x == e.effort).unwrap_or(0) + 1)
                         % Effort::ALL.len()];
                 self.agent_save(Endpoint { effort: next, ..e }, None);
+            }
+            AgentAct::Vision => {
+                let e = endpoint(self);
+                self.agent_save(
+                    Endpoint {
+                        vision: !e.vision,
+                        ..e
+                    },
+                    None,
+                );
             }
             AgentAct::Test => {
                 let e = endpoint(self);

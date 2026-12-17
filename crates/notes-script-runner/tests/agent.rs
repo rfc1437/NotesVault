@@ -77,6 +77,7 @@ impl App {
             context_size: None,
             effort: Effort::Default,
             compact_at: None,
+            vision: false,
         };
         agent_mut(&mut core)
             .unwrap()

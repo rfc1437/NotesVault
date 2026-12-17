@@ -14,14 +14,15 @@ const LISTENING: Duration = Duration::from_secs(5);
 const CALL: Duration = Duration::from_secs(60);
 /// The most an answer may hold: a picture of a whole page, in base64.
 const ANSWER_MAX: u64 = 256 << 20;
-/// The key of an element in WebDriver's answers.
-const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
 
 /// The started browser: its driver, and the session opened on it.
 pub struct Ladybird {
     agent: ureq::Agent,
     /// `http://127.0.0.1:<port>/session/<id>`
     session: String,
+    /// the size of its window
+    width: u32,
+    height: u32,
     /// (kept, so that it is a child of this program until the end)
     _driver: Child,
 }
@@ -107,6 +108,8 @@ impl Ladybird {
         Ok(Ladybird {
             agent: asking,
             session,
+            width,
+            height,
             _driver: driver,
         })
     }
@@ -147,26 +150,61 @@ impl Ladybird {
         })
     }
 
-    /// A picture of what the window shows, or of the whole page (the picture of its
-    /// `html` element).
+    /// A picture of what the window shows, or of the whole page, down to
+    /// `notes_web::WHOLE_MAX`: the window is made as tall as the page for it, and given its
+    /// size back after. (The picture of the `html` element is cut to the window: it is
+    /// what WebDriver takes of an element, in Ladybird as in the others.)
+    ///
+    /// The address the page stands at is read before and after: a page that went on to
+    /// another meanwhile (by itself, or as the window grew) gives no picture, and one that
+    /// stayed gives its address with it, for the app to hold to its rules.
     pub fn shoot(&mut self, whole: bool) -> Result<FromHelper, String> {
-        let png = if whole {
-            let html = self.call(
-                "POST",
-                "/element",
-                Some(json!({"using": "css selector", "value": "html"})),
+        let before = self.address()?;
+        let png = self.take(whole)?;
+        if self.address()? != before {
+            return Err("The page went on to another address while its picture was taken.".into());
+        }
+        Ok(FromHelper::Shot { png, url: before })
+    }
+
+    /// The address the page stands at now.
+    fn address(&self) -> Result<String, String> {
+        match self.call("GET", "/url", None)? {
+            Value::String(url) => Ok(url),
+            _ => Err("Ladybird gave no address of the page.".into()),
+        }
+    }
+
+    /// The picture (PNG in base64) of the window, or of the whole page.
+    fn take(&mut self, whole: bool) -> Result<String, String> {
+        let tall = if whole {
+            let page = self.run(
+                "return Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)",
             )?;
-            let html = html
-                .get(ELEMENT)
-                .and_then(Value::as_str)
-                .ok_or("Ladybird found no page to take a picture of.")?
-                .to_string();
-            self.call("GET", &format!("/element/{html}/screenshot"), None)?
+            let page = page
+                .as_u64()
+                .map_or(0, |h| h.min(u64::from(u32::MAX)) as u32);
+            page.min(notes_web::WHOLE_MAX).max(self.height)
         } else {
-            self.call("GET", "/screenshot", None)?
+            self.height
         };
-        match png {
-            Value::String(png) => Ok(FromHelper::Shot { png }),
+        if tall == self.height {
+            return self.picture();
+        }
+        let size = |height: u32| Some(json!({"width": self.width, "height": height}));
+        self.call("POST", "/window/rect", size(tall))?;
+        let taken = self.picture();
+        // (the next picture of this page is of the window again)
+        let back = self.call("POST", "/window/rect", size(self.height));
+        let taken = taken?;
+        back?;
+        Ok(taken)
+    }
+
+    /// The picture of what the window shows, PNG in base64.
+    fn picture(&self) -> Result<String, String> {
+        match self.call("GET", "/screenshot", None)? {
+            Value::String(png) => Ok(png),
             _ => Err("Ladybird gave no picture.".into()),
         }
     }

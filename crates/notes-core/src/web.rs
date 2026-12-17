@@ -85,9 +85,31 @@ pub struct Page {
     pub title: String,
     /// its text, as Markdown
     pub markdown: String,
-    /// its picture as PNG or JPEG, where one was asked for and could be taken
-    pub shot: Option<Vec<u8>>,
+    /// its picture, where one was asked for (`Request::screenshot`): the picture, or why
+    /// there is none
+    pub shot: Option<Result<Picture, String>>,
 }
+
+/// A picture of a page, as it goes to the model: within `SHOT_WIDTH` × `SHOT_HEIGHT` and
+/// `SHOT_BYTES`, as PNG or JPEG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub bytes: Vec<u8>,
+    /// `image/png` or `image/jpeg`
+    pub mime: &'static str,
+    pub width: u32,
+    pub height: u32,
+    /// what the model is to know of it beside: that the page was taller than it shows
+    pub note: Option<String>,
+}
+
+/// How wide a picture of a page is at most, in pixels: one that is wider is scaled down.
+pub const SHOT_WIDTH: u32 = 1280;
+/// How tall it is at most: a whole page that is taller is cut there (WEBSCRAPEPLAN §5.2).
+pub const SHOT_HEIGHT: u32 = 8000;
+/// How many bytes it has at most: PNG where that fits, else JPEG, made smaller until it
+/// fits.
+pub const SHOT_BYTES: usize = 1_000_000;
 
 /// What loads pages for the core, installed by the frontend (`Core::web`). Nothing here
 /// waits: a page is asked for, and taken once it is there, in a frame after the frontend

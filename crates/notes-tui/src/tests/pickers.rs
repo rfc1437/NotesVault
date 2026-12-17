@@ -305,7 +305,9 @@ fn switching_vaults_brings_their_tabs_back() {
         matches!(&app.overlay, Some(Overlay::Prompt(p)) if p.error.is_some()),
         "nothing typed"
     );
-    let gone = d.0.join("nowhere");
+    // (a long path, as a user's may be: what happened is read all the same, before it)
+    let gone =
+        d.0.join(format!("nowhere {}", "with a long name ".repeat(5)));
     typ(&mut app, &gone.to_string_lossy());
     typ(&mut app, "<Enter>");
     let Some(Overlay::Prompt(p)) = &app.overlay else {
@@ -318,7 +320,7 @@ fn switching_vaults_brings_their_tabs_back() {
         "{:?}",
         p.error
     );
-    assert!(app.msg.is_none() && screen(&app).contains("could not be opened"));
+    assert!(app.msg.is_none() && screen(&app).contains("could not be opened as a vault"));
     assert_eq!(app.core.vault.root.as_deref(), Some(d.vault().as_path()));
     typ(&mut app, "<C-u>");
     typ(&mut app, &other.to_string_lossy());

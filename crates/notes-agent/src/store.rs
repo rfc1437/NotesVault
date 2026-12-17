@@ -70,6 +70,59 @@ fn file(vault: &Path, id: &str) -> Option<PathBuf> {
         .flatten()
 }
 
+/// The folder of the pictures of web pages the session `id` gave its model, beside its
+/// file (`<id>-shots`): gone with it.
+fn shots(vault: &Path, id: &str) -> Option<PathBuf> {
+    let file = file(vault, id)?;
+    Some(file.with_file_name(format!("{id}-shots")))
+}
+
+/// Keep `picture`, which a tool of the session `id` gave, to be shown: the name it is kept
+/// by (`shot`). A name is never given twice in a session — a frontend may hold a picture by
+/// its file in a cache: the folder notes the last number given (`given`).
+pub(crate) fn keep_shot(
+    vault: &Path,
+    id: &str,
+    picture: &notes_core::web::Picture,
+) -> std::io::Result<String> {
+    let dir = shots(vault, id)
+        .ok_or_else(|| std::io::Error::other("the session has no name to keep it by"))?;
+    std::fs::create_dir_all(&dir)?;
+    let ext = if picture.mime == "image/jpeg" {
+        "jpg"
+    } else {
+        "png"
+    };
+    let given = dir.join("given");
+    let last = std::fs::read_to_string(&given)
+        .ok()
+        .and_then(|n| n.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let n = last + 1;
+    notes_core::fs::write_replacing(&given, n.to_string().as_bytes())?;
+    let name = format!("{n}.{ext}");
+    notes_core::fs::write_replacing(&dir.join(&name), &picture.bytes)?;
+    Ok(name)
+}
+
+/// The picture kept as `name` for the session `id` is kept no longer (the tool that gave
+/// it was taken out of the session).
+pub(crate) fn drop_shot(vault: &Path, id: &str, name: &str) {
+    if let Some(file) = shot(vault, id, name) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The file of the picture kept as `name` for the session `id`: none where the name is no
+/// name `keep_shot` gives.
+pub(crate) fn shot(vault: &Path, id: &str, name: &str) -> Option<PathBuf> {
+    let (at, ext) = name.split_once('.')?;
+    let ours =
+        !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()) && ["png", "jpg"].contains(&ext);
+    ours.then(|| shots(vault, id).map(|d| d.join(name)))
+        .flatten()
+}
+
 /// A name for a new session: the time it starts at, which also sorts them.
 pub(crate) fn new_id() -> String {
     notes_core::clock::now()
@@ -105,13 +158,17 @@ pub(crate) fn save(vault: &Path, session: &Saved) -> std::io::Result<()> {
     notes_core::fs::write_replacing(&path, text.as_bytes())
 }
 
-/// The session `id` is kept no longer.
+/// The session `id` is kept no longer, nor the pictures it gave its model.
 pub fn delete(vault: &Path, id: &str) -> std::io::Result<()> {
-    match file(vault, id).map(std::fs::remove_file) {
-        // (one that was never kept is not kept either)
-        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+    // (one that was never kept is not kept either)
+    let gone = |done: std::io::Result<()>| match done {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
+    };
+    if let Some(dir) = shots(vault, id) {
+        gone(std::fs::remove_dir_all(dir))?;
     }
+    file(vault, id).map_or(Ok(()), |f| gone(std::fs::remove_file(f)))
 }
 
 /// The session `id` is called `title` from now on.

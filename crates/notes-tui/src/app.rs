@@ -2672,6 +2672,7 @@ impl App {
                         Act::Agent(
                             crate::agent::AgentAct::Kind
                             | crate::agent::AgentAct::Effort
+                            | crate::agent::AgentAct::Vision
                             | crate::agent::AgentAct::Test
                             | crate::agent::AgentAct::Revoke(_),
                         ),

@@ -272,8 +272,8 @@ whether that is a limit of a terminal or something not built yet.
   half of the list's rows hold it, else ending in `…`. What a prompt says under its line
   (what to type, why an answer was refused) is scrolled with PgUp PgDn where it is longer
   than the box, which shows a scroll bar then.
-  Pictures of a page, once the agent takes them (WEBSCRAPEPLAN step 4), are not shown in
-  the terminal.
+  Pictures of a page the agent was given (**The model reads pictures**) are not shown in
+  the terminal: the tool's result says that one came with it, and its size.
 - **Different.** The agent is not a view of the right sidebar, which is too narrow to read
   a conversation in: it is a tab. A message is typed on one line, in a prompt, not in a
   field of several lines under the session; `@` and `/` are typed out, not completed. The

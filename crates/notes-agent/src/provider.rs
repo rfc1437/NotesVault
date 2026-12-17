@@ -4,8 +4,9 @@
 use crate::config::{Effort, Endpoint, Kind};
 use crate::http::Ureq;
 use rig_core::DynModel;
-use rig_core::completion::{CompletionRequest, options};
+use rig_core::completion::{CompletionRequest, Message, options};
 use rig_core::error::ProviderError;
+use rig_core::message::{DocumentSourceKind, ToolResultContent, UserContent};
 use rig_core::operation::Completion;
 use rig_core::providers::{anthropic, openai};
 use std::time::Duration;
@@ -170,6 +171,79 @@ pub(crate) fn tokens(text: &str) -> u64 {
     (text.chars().count() as u64).div_ceil(3)
 }
 
+/// How many tokens a picture counts in the estimate (`size`): about what the endpoints
+/// make of one that is scaled to `notes_core::web::SHOT_WIDTH` and cut down for them.
+pub(crate) const PICTURE_TOKENS: u64 = 1500;
+
+/// About how many tokens `messages` are, sent: their JSON by length (`tokens`), each
+/// picture by `PICTURE_TOKENS` rather than by its bytes in base64.
+pub(crate) fn size<'a>(messages: impl IntoIterator<Item = &'a Message>) -> u64 {
+    let (mut text, mut pictures, mut encoded) = (0, 0, 0);
+    for message in messages {
+        text += tokens(&serde_json::to_string(message).unwrap_or_default());
+        for image in message.images() {
+            pictures += 1;
+            if let DocumentSourceKind::Base64(data) = &image.data {
+                encoded += tokens(data);
+            }
+        }
+    }
+    text.saturating_sub(encoded) + pictures * PICTURE_TOKENS
+}
+
+/// How many pictures of pages the conversation holds at most: the newest. Each older one is
+/// replaced by `PICTURE_DROPPED` (`drop_old_pictures`).
+pub(crate) const KEPT_PICTURES: usize = 2;
+pub(crate) const PICTURE_DROPPED: &str = "[Screenshot dropped to save room.]";
+
+/// `history` with no more than the newest `KEPT_PICTURES` pictures in it: an older one is
+/// replaced by the text `PICTURE_DROPPED`, where it was (in a tool's result, or in a message
+/// of the user's after the results).
+pub(crate) fn drop_old_pictures(history: &mut [Message]) {
+    replace_pictures(history, KEPT_PICTURES, PICTURE_DROPPED);
+}
+
+/// What stands in place of a picture in a conversation sent to a model that is not set to
+/// read pictures (`Endpoint::vision` off): none leaves then, also none of an earlier turn,
+/// or of a session kept from when it was on.
+pub(crate) const PICTURE_LEFT_OUT: &str =
+    "[Screenshot left out: the model is not set to read pictures.]";
+
+/// `history` as it is sent to a model that reads no pictures: each replaced by
+/// `PICTURE_LEFT_OUT`, the results of the tools and their calls as they are.
+pub(crate) fn without_pictures(history: &[Message]) -> Vec<Message> {
+    let mut sent = history.to_vec();
+    replace_pictures(&mut sent, 0, PICTURE_LEFT_OUT);
+    sent
+}
+
+/// The pictures of `history` but the newest `keep` replaced by the text `with`.
+fn replace_pictures(history: &mut [Message], keep: usize, with: &str) {
+    let mut seen = 0;
+    let mut kept = || {
+        seen += 1;
+        seen <= keep
+    };
+    for message in history.iter_mut().rev() {
+        let Message::User { content } = message else {
+            continue;
+        };
+        for part in content.iter_mut().rev() {
+            match part {
+                UserContent::Image(_) if !kept() => *part = UserContent::text(with),
+                UserContent::ToolResult(result) => {
+                    for given in result.content.iter_mut().rev() {
+                        if matches!(given, ToolResultContent::Image(_)) && !kept() {
+                            *given = ToolResultContent::text(with);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 pub(crate) fn failure(e: &ProviderError) -> Failure {
     // an answer that is an error: its status, and what it says went wrong, in its own words
     let report = e.report();
@@ -329,6 +403,63 @@ mod tests {
     #[test]
     fn tokens_are_estimated_by_length() {
         assert_eq!((tokens(""), tokens("abc"), tokens("abcd")), (0, 1, 2));
+    }
+
+    /// The conversation keeps the newest two pictures: an older one is replaced by a line
+    /// that says so, in a tool's result (Anthropic's form) as in a message of the user's
+    /// (OpenAI's). A picture counts `PICTURE_TOKENS` in the estimate, however long it is
+    /// in base64.
+    #[test]
+    fn the_newest_two_pictures_are_kept_and_each_counts_the_same() {
+        use rig_core::message::{ImageMediaType, ToolResult};
+        let result_of = |id: &str, data: String| Message::User {
+            content: vec![UserContent::ToolResult(ToolResult {
+                call: rig_core::message::CallId::from_wire(id),
+                name: rig_core::message::ToolName::new("web_fetch").unwrap(),
+                content: vec![
+                    ToolResultContent::text("[a page]"),
+                    ToolResultContent::image_base64(data, Some(ImageMediaType::PNG), None),
+                ],
+                is_error: false,
+            })],
+        };
+        let data = "A".repeat(30_000);
+        let result = |id: &str| result_of(id, data.clone());
+        let after = Message::User {
+            content: vec![
+                UserContent::text("[Screenshot of https://example.org/]"),
+                UserContent::image_base64(data.clone(), Some(ImageMediaType::JPEG), None),
+            ],
+        };
+        let mut history = vec![
+            Message::user("Look."),
+            result("a"),
+            after.clone(),
+            result("b"),
+            after,
+        ];
+        let text = size(&history[..1]);
+        assert_eq!(size(&history[..2]), size(&[result("x")]) + text);
+        // (the same, but for 30000 bytes of the picture in base64 rather than 3)
+        let small = size(&[result_of("x", "AAA".into())]);
+        assert!(size(&[result("x")]).abs_diff(small) <= 1);
+        assert!(
+            small > PICTURE_TOKENS && small < PICTURE_TOKENS + 100,
+            "{small}"
+        );
+        drop_old_pictures(&mut history);
+        let images = |m: &Message| m.images().count();
+        assert_eq!(
+            history.iter().map(images).collect::<Vec<_>>(),
+            [0, 0, 0, 1, 1]
+        );
+        let all = serde_json::to_string(&history).unwrap();
+        assert_eq!(all.matches(PICTURE_DROPPED).count(), 2);
+        assert!(all.contains("[Screenshot of https://example.org/]"));
+        // (kept as it is, once trimmed)
+        let before = history.clone();
+        drop_old_pictures(&mut history);
+        assert_eq!(history, before);
     }
 
     /// A request the endpoint was too busy for is sent again after a wait that grows, a few

@@ -184,6 +184,10 @@ fn taken(config: &Value, auth: Option<&str>, provider: &str, model: &str) -> Opt
             context_size,
             effort: Effort::Default,
             compact_at: None,
+            // (what the settings say the model takes in: pictures among it)
+            vision: set_up["modalities"]["input"]
+                .as_array()
+                .is_some_and(|input| input.iter().any(|i| i == "image")),
         },
         key,
         provider: provider.to_string(),
@@ -250,7 +254,7 @@ mod tests {
     "local": {
       "npm": "@ai-sdk/openai-compatible",
       "options": { "baseURL": "http://example.invalid:4000/v1", "apiKey": "sk-local", /* more */ },
-      "models": { "big/model-a": { "limit": { "context": 262144, "output": 32768 }, }, },
+      "models": { "big/model-a": { "limit": { "context": 262144, "output": 32768 }, "modalities": { "input": ["text", "image"], "output": ["text"] }, }, },
     },
     "claude": { "npm": "@ai-sdk/anthropic", "options": { "baseURL": "https://example.invalid" } },
     "keyed": { "options": { "baseURL": "http://example.invalid/v1", "apiKey": "{env:NV_TEST_NO_SUCH_KEY}" } },
@@ -290,7 +294,9 @@ mod tests {
                     model: "big/model-a".into(),
                     context_size: Some(262144),
                     effort: Effort::Default,
-                    compact_at: None
+                    compact_at: None,
+                    // (its settings say it takes pictures)
+                    vision: true,
                 },
                 key: "sk-local".into(),
                 provider: "local".into(),
@@ -310,9 +316,10 @@ mod tests {
                 claude.endpoint.kind,
                 claude.endpoint.model.as_str(),
                 claude.endpoint.context_size,
-                claude.key.as_str()
+                claude.key.as_str(),
+                claude.endpoint.vision
             ),
-            (Kind::Anthropic, "opus", None, "sk-kept")
+            (Kind::Anthropic, "opus", None, "sk-kept", false)
         );
         // (a key named by a variable that is not set is none; a login that is no key is none either)
         assert_eq!(

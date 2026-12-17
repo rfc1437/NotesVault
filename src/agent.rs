@@ -580,6 +580,10 @@ impl App {
                                     if row.inner.clicked() && !st.open.remove(&i) {
                                         st.open.insert(i);
                                     }
+                                    // the picture of a page the model was given, small, under its line
+                                    if let Some(shot) = agent.shot(tool) {
+                                        ui.add(egui::Image::new(crate::md::file_uri(&shot)).max_size(egui::vec2(240.0, 160.0)).corner_radius(4.0)).on_hover_text(tr("The picture of the page the model was given"));
+                                    }
                                     if open {
                                         egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                                             ui.set_width(ui.available_width());
@@ -1002,6 +1006,9 @@ impl App {
                         ui.selectable_value(&mut form.endpoint.effort, e, name(e));
                     }
                 });
+            });
+            row(ui, tr("The model reads pictures"), tr("On: the agent may ask for a picture of a web page it opens, which goes to the endpoint with the page's text. Only for a model that takes pictures."), &mut |ui| {
+                ui.add(egui::Checkbox::without_text(&mut form.endpoint.vision));
             });
             let tested = match &agent.tested {
                 Tested::None => String::new(),
@@ -1629,6 +1636,7 @@ mod tests {
                 .unwrap()
                 .clone(),
             result: Some(Ok("    1\t# Plan\n".into())),
+            shot: None,
         }));
         assert!(app.agent_ui.open.is_empty());
         assert!(click(&mut app, "read Plan.md").0);

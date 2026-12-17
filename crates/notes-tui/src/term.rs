@@ -350,7 +350,7 @@ pub(crate) fn begin<T>(
         Some(d) if !d.is_dir() => {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("“{}” is no folder", d.display()),
+                format!("Not a folder: “{}”", d.display()),
             ));
         }
         // (a whole path as it is spelled: Windows would take a `..` out of it by the text alone)
@@ -387,7 +387,10 @@ pub(crate) fn begin<T>(
             eprintln!("{w}");
         }
         return Err(io::Error::other(why.unwrap_or_else(|| {
-            format!("“{}” could not be opened as a vault", d.display())
+            format!(
+                "The folder could not be opened as a vault: “{}”",
+                d.display()
+            )
         })));
     }
     app.take_in(
@@ -1399,13 +1402,13 @@ mod tests {
             .err()
             .expect("no folder");
         assert!(
-            e.kind() == io::ErrorKind::NotFound && e.to_string().contains("is no folder"),
+            e.kind() == io::ErrorKind::NotFound && e.to_string().starts_with("Not a folder: “"),
             "{e}"
         );
         let e = start(Some(a.join("Welcome.md")), || {})
             .err()
             .expect("a file");
-        assert!(e.to_string().contains("is no folder"), "{e}");
+        assert!(e.to_string().starts_with("Not a folder: “"), "{e}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2052,15 +2055,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_request_of_the_web_runs_to_its_end_in_the_loop() {
-        use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
         let (d, mut app) = app("loop-web", &[("A.md", "a\n")], 80, 24);
-        let program = |name: &str, script: &str| {
-            let path = d.0.join(name);
-            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
+        let program =
+            |name: &str, script: &str| notes_core::test_hooks::program(&d.0.join(name), script);
         let log = d.0.join("helper.log");
         let helper = program(
             "notes-vault-web",

@@ -29,6 +29,7 @@ Open **Settings → AI agent** (or run **Agent: Settings**).
 | Context size | How many tokens the model's context holds (32 000 where empty). The app goes by it for what the panel shows as used. It is never sent. Picking a model from the list fills it in where the endpoint tells it |
 | Summarise after | How many tokens a conversation may fill before its older turns are [summarised](#long-conversations). Four fifths of the context size where empty |
 | Reasoning effort | **Default** sends nothing about it. **Low**, **Medium**, **High** and **Extra high** ask the model to reason that much, in the way the kind of endpoint takes it. Which levels a server knows is the server's: one it does not know it refuses, and the session says so (some know *Extra high* and no *High*) |
+| The model reads pictures | Off at first. On: the agent may ask for a [picture of a web page](#the-web) it opens, which goes to the endpoint with the page's text. Only for a model that takes pictures. **Import from opencode** switches it on where opencode's settings say the model takes images |
 | Test connection | Asks the model to call a tool, with the settings as they stand: it tells whether the address answers, the key and the model are accepted, and the model can call tools, which the agent needs |
 | Always allowed in this vault | The kinds of change you allowed for good (see below), each with **Take back** |
 | Web access, and the rows under it | Whether the agent may search the web and open pages, with which browser and which search engines: see [The web](#the-web) |
@@ -202,15 +203,14 @@ allow file is ignored: those are asked for in every session.
 
 ### The web
 
-**On Linux, for now, as text only.** On Windows and macOS the agent has no web access
-yet.
+**On Linux, for now.** On Windows and macOS the agent has no web access yet.
 
 With **Web access** on (off at first) the agent has two more tools:
 
 | Tool | Does |
 | --- | --- |
 | `web_search` | Searches with a search engine and gives the page of results as Markdown: titles, links and snippets |
-| `web_fetch` | Opens a page of the web (`http` or `https`) and gives its text as Markdown. A long page is given in parts |
+| `web_fetch` | Opens a page of the web (`http` or `https`) and gives its text as Markdown. A long page is given in parts. With **The model reads pictures** on, also a picture of the page where the model asks for one: of what a window shows, or of the whole page |
 
 It asks you first in every session, and for every address that neither you nor a result gave
 it. It searches with **Search engine** (DuckDuckGo at first; the [web viewer](web-viewer.md)
@@ -238,6 +238,13 @@ started unseen, with nothing stored, in an empty folder of its own, and ended wi
 once the text is read. The browser keeps nothing from one request to the next: no sign-ins,
 cookies or history, yours or its own. What the tools gave the agent is part of the session,
 and is kept with it like the rest of the conversation ([Sessions](#sessions)).
+
+**Pictures of a page**, with **The model reads pictures** on: the model may ask `web_fetch`
+for one, and gets it with the text. It goes to the endpoint like the text. The window shows
+it small under the tool's line; it is kept beside the session in the app's data folder and
+deleted with it. **Save session as note** names it, without putting it in the note. Where a picture was
+asked for and cannot be given (the setting is off, the browser could not take it in time),
+the tool's result tells the model why.
 
 Ladybird gives the agent no text for a download: it saves the file in its own temporary
 folder, which is deleted with it at the end of the request. Obscura saves
@@ -363,8 +370,13 @@ and trusted like it: open a vault from someone else as you would run their scrip
 
 - Editing a message replaces what came after it: the earlier course of the conversation is
   not kept beside the new one.
-- [The web](#the-web) is there on Linux alone for now, and as text only: no pictures of a
-  page.
+- [The web](#the-web) is there on Linux alone for now.
+- A picture of a page is at most 1280 pixels wide, 8000 tall (a longer page is cut, and the
+  model is told) and 1 MB (PNG, else JPEG, made narrower until it fits). Endpoints scale a
+  tall picture down further, so the text of a whole page may be too small for the model to
+  read; a picture of the window keeps it legible. The newest two pictures stay in the
+  conversation; older ones, and all of them when it is summarised, are replaced by a line
+  that says so.
 - What a tool gives at once is cut (48 KB, 2000 lines of a file, 2000 rows of a sheet): the
   agent is told, and reads on from there. **Settings → Files & links** sets these
   [limits](text-and-data-files.md#limits); 0 turns one off.

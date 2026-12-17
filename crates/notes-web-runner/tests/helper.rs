@@ -58,6 +58,11 @@ mod linux {
             the_driver_dies_mid_answer,
         ),
         (
+            "a_page_that_moves_as_it_is_shot_gives_no_picture",
+            false,
+            a_page_that_moves_as_it_is_shot_gives_no_picture,
+        ),
+        (
             "a_driver_that_never_answers_ends_with_stdin",
             false,
             a_driver_that_never_answers_ends_with_stdin,
@@ -211,10 +216,20 @@ mod linux {
                 json: "\"{\\\"title\\\":\\\"T\\\"}\"".into()
             }
         );
+        // (a whole page: the window made as tall as the page, down to the cap, and given its
+        // size back after)
         helper.say(&ToHelper::Shoot { whole: false });
-        assert_eq!(helper.answer().png(), Some(b"view".to_vec()));
+        let shot = helper.answer();
+        assert_eq!(shot.png(), Some(b"view 800".to_vec()));
+        // (with the address the page stood at)
+        assert!(
+            matches!(&shot, FromHelper::Shot { url, .. } if url == "https://example.org/a#after"),
+            "{shot:?}"
+        );
         helper.say(&ToHelper::Shoot { whole: true });
-        assert_eq!(helper.answer().png(), Some(b"whole".to_vec()));
+        assert_eq!(helper.answer().png(), Some(b"view 8000".to_vec()));
+        helper.say(&ToHelper::Shoot { whole: false });
+        assert_eq!(helper.answer().png(), Some(b"view 800".to_vec()));
         helper.say(&ToHelper::End);
         assert!(helper.ended().success());
         helper.nothing_left();
@@ -228,7 +243,7 @@ mod linux {
             "GET /session/s1/url",
             "return (\\n(function () { return 1; })() // the end\\n);",
             "GET /session/s1/screenshot",
-            "GET /session/s1/element/html-1/screenshot",
+            "POST /session/s1/window/rect {\"height\":8000,\"width\":1280}\nGET /session/s1/screenshot\nPOST /session/s1/window/rect {\"height\":800,\"width\":1280}",
             "DELETE /session/s1",
             "flags ok",
             "home ok",
@@ -312,6 +327,29 @@ mod linux {
             failed(&mut helper),
             "The script failed on the page: javascript error: boom"
         );
+    }
+
+    /// A page that goes on to another address by itself while its picture is taken gives
+    /// none, and says so: the helper reads the address before and after. It ends with it,
+    /// as with anything it could not do (the app keeps the text it read).
+    fn a_page_that_moves_as_it_is_shot_gives_no_picture() {
+        let mut helper = Helper::new("moves", "moves-at-shot");
+        helper.start();
+        helper.say(&ToHelper::Load {
+            url: "https://example.org/a".into(),
+            local: false,
+        });
+        assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
+        helper.say(&ToHelper::Shoot { whole: true });
+        assert_eq!(
+            helper.answer(),
+            FromHelper::Failed {
+                text: "The page went on to another address while its picture was taken.".into()
+            }
+        );
+        assert!(!helper.ended().success());
+        helper.nothing_left();
+        assert!(helper.log().contains("DELETE /session/s1"));
     }
 
     /// The driver dies in the middle of its answer: said, and all of it ends.
@@ -1617,7 +1655,7 @@ mod linux {
             std::thread::sleep(Duration::from_millis(50));
         }
         let server = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-        let mut at = String::new();
+        let (mut at, mut height) = (String::new(), 800);
         for stream in server.incoming() {
             let Ok(mut stream) = stream else { continue };
             let Some((method, path, body)) = request(&mut stream) else {
@@ -1631,7 +1669,9 @@ mod linux {
                     ok(serde_json::json!({"sessionId": "s1", "capabilities": {}}))
                 }
                 ("POST", "/session/s1/window/rect") => {
-                    ok(serde_json::json!({"width": 1280, "height": 800}))
+                    let rect: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    height = rect["height"].as_u64().unwrap();
+                    ok(serde_json::json!({"width": 1280, "height": height}))
                 }
                 ("POST", "/session/s1/url") => {
                     if what == "die-at-url" {
@@ -1664,17 +1704,23 @@ mod linux {
                             500,
                             serde_json::json!({"value": {"error": "javascript error", "message": "boom", "stacktrace": ""}}),
                         )
+                    } else if body.contains("scrollHeight") {
+                        // (a page taller than the picture of a whole page may be)
+                        ok(20_000.into())
                     } else if body.contains("document.title") {
                         ok("Can’t reach unreachable.test".into())
                     } else {
                         ok("{\"title\":\"T\"}".into())
                     }
                 }
-                ("GET", "/session/s1/screenshot") => ok(b64(b"view").into()),
-                ("POST", "/session/s1/element") => {
-                    ok(serde_json::json!({"element-6066-11e4-a52e-4f735466cecf": "html-1"}))
+                // (what the window shows, as tall as it is; a page that goes on to
+                // another address by itself as its picture is taken)
+                ("GET", "/session/s1/screenshot") => {
+                    if what == "moves-at-shot" {
+                        at = "https://example.org/elsewhere".into();
+                    }
+                    ok(b64(format!("view {height}").as_bytes()).into())
                 }
-                ("GET", "/session/s1/element/html-1/screenshot") => ok(b64(b"whole").into()),
                 ("DELETE", "/session/s1") => {
                     let _ = std::fs::remove_file(&socket);
                     ok(serde_json::Value::Null)
@@ -1720,8 +1766,8 @@ mod linux {
     }
 
     fn b64(bytes: &[u8]) -> String {
-        match FromHelper::shot(bytes) {
-            FromHelper::Shot { png } => png,
+        match FromHelper::shot(bytes, "") {
+            FromHelper::Shot { png, .. } => png,
             _ => unreachable!(),
         }
     }

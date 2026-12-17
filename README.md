@@ -101,10 +101,12 @@ names the pages with the details.
 - It finds and reads notes, edits them, and runs Python in the scripts' sandbox for the rest.
   Before it changes anything it asks, by the kind of change: editing notes, writing scripts,
   moving and trashing files are each allowed on their own, once, for a session or for good.
-- On Linux it can search the web and read pages as text, with web access switched on and
+- On Linux it can search the web and read pages, with web access switched on and
   [Ladybird or Obscura installed](docs/features/agent.md#the-web) (on Arch and Omarchy
   `ladybird-bin`, or `obscura-browser-bin` from the AUR); without one everything else works.
-  It asks first in every session. Not yet on Windows and macOS.
+  It asks first in every session. For a model that reads pictures it can also take a
+  [picture of a page](docs/features/agent.md#the-web), with **The model reads pictures**
+  switched on. Not yet on Windows and macOS.
 - The vault brings its own instructions (`AGENTS.md`) and skills (`Skills/`). `@` mentions a
   note, `/` lists commands; a session can be saved as a note. The API key is kept in the
   system's password store. In the terminal it is a tab with a prompt (see `TUIGAP.md`).

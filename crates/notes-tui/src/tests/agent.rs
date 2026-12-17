@@ -99,6 +99,7 @@ fn the_agent_is_set_up_in_the_settings_list() {
     typ(&mut app, "<C-u>64000<Enter><Esc>");
     app.apply(Act::Agent(AgentAct::Kind));
     app.apply(Act::Agent(AgentAct::Effort));
+    app.apply(Act::Agent(AgentAct::Vision));
     let want = Endpoint {
         kind: Kind::Anthropic,
         base_url: "http://127.0.0.1:9/v1".into(),
@@ -106,12 +107,24 @@ fn the_agent_is_set_up_in_the_settings_list() {
         context_size: Some(64000),
         effort: Effort::Low,
         compact_at: None,
+        vision: true,
     };
     assert_eq!(agent(&app.core).unwrap().endpoint(), &want);
     assert_eq!(
         app.core.stored.agent,
-        json!({"kind": "anthropic", "base_url": "http://127.0.0.1:9/v1", "model": "a-model", "context_size": 64000, "effort": "low"})
+        json!({"kind": "anthropic", "base_url": "http://127.0.0.1:9/v1", "model": "a-model", "context_size": 64000, "effort": "low", "vision": true})
     );
+    // (the row says so, and turns it off again)
+    typ(&mut app, ":open settings<Enter>agent: the model reads");
+    let s = screen(&app);
+    assert!(s.contains("Agent: The model reads pictures"), "{s}");
+    typ(&mut app, "<Enter>");
+    assert!(
+        !agent(&app.core).unwrap().endpoint().vision,
+        "{}",
+        screen(&app)
+    );
+    typ(&mut app, "<Esc>");
     let s = screen(&app);
     assert!(!s.contains("The agent is not set up"), "{s}");
 }

@@ -233,7 +233,7 @@ fn time_limits_end_a_request_with_what_went_wrong() {
     let page = host.take(c).unwrap().unwrap();
     assert_eq!(
         (page.markdown.as_str(), page.shot),
-        ("Text.\n\n[No picture of the page could be taken.]", None)
+        ("Text.", Some(Err("it was not taken in time".into())))
     );
     // and taken
     let d = host.ask(Request {
@@ -251,14 +251,93 @@ fn time_limits_end_a_request_with_what_went_wrong() {
     host.pump(t0 + SETTLING);
     say(&seen, value("D", "https://example.org/d", "Text."));
     host.pump(t0 + SETTLING);
-    say(&seen, Event::Shot(Ok(vec![1, 2, 3])));
-    host.pump(t0 + SETTLING + ms(1));
-    let page = host.take(d).unwrap().unwrap();
+    // (a picture of 2560 × 100: scaled to the width, on a thread of its own, while the
+    // host wants to be pumped often)
+    let mut png = std::io::Cursor::new(vec![]);
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        2560,
+        100,
+        image::Rgb([200, 100, 0]),
+    ))
+    .write_to(&mut png, image::ImageFormat::Png)
+    .unwrap();
+    say(&seen, shot("https://example.org/d", png.into_inner()));
+    assert_eq!(host.pump(t0 + SETTLING + ms(1)), Some(ms(20)));
+    let page = until_given(&mut host, d);
+    assert_eq!(page.markdown, "Text.");
+    let picture = page.shot.unwrap().unwrap();
     assert_eq!(
-        (page.markdown.as_str(), page.shot),
-        ("Text.", Some(vec![1, 2, 3]))
+        (picture.mime, picture.width, picture.height, picture.note),
+        ("image/png", 1280, 50, None)
     );
-    assert_eq!(seen.borrow().shots, [true, false]);
+    // what is no picture says why
+    let e = host.ask(Request {
+        screenshot: Shot::View,
+        ..Request::page("https://example.org/e")
+    });
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/e".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(&seen, value("E", "https://example.org/e", "Text."));
+    host.pump(t0 + SETTLING);
+    say(&seen, shot("https://example.org/e", vec![1, 2, 3]));
+    let page = until_given(&mut host, e);
+    let why = page.shot.unwrap().unwrap_err();
+    assert!(
+        why.starts_with("what the browser gave could not be read"),
+        "{why}"
+    );
+    // and so does a browser that could not take it
+    let f = host.ask(Request {
+        screenshot: Shot::View,
+        ..Request::page("https://example.org/f")
+    });
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/f".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    say(&seen, value("F", "https://example.org/f", "Text."));
+    host.pump(t0 + SETTLING);
+    say(&seen, Event::Shot(Err("no screenshot here".into())));
+    host.pump(t0 + SETTLING);
+    assert_eq!(
+        host.take(f).unwrap().unwrap().shot,
+        Some(Err("no screenshot here".into()))
+    );
+    assert_eq!(seen.borrow().shots, [true, false, false, false]);
+}
+
+/// The browser took the picture `bytes` of the page at `url`.
+fn shot(url: &str, bytes: Vec<u8>) -> Event {
+    Event::Shot(Ok(Taken {
+        url: url.into(),
+        bytes,
+    }))
+}
+
+/// The page of `ticket`, pumped for in real time while its picture is made (a second at
+/// most).
+fn until_given(host: &mut Host<Fake>, ticket: u64) -> Page {
+    let started = Instant::now();
+    loop {
+        host.pump(Instant::now());
+        if let Some(given) = host.take(ticket) {
+            return given.unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "not given");
+        std::thread::sleep(ms(5));
+    }
 }
 
 /// One request at a time: the next starts when the one before is over, a request let go
@@ -534,13 +613,9 @@ fn the_picture_of_a_kept_browser_is_no_way_around_the_addresses() {
     let (mut host, seen) = host(keep, false);
     let t0 = Instant::now();
     let a = up_to_the_picture(&mut host, &seen, t0);
-    say(
-        &seen,
-        Event::Loaded {
-            url: "http://127.0.0.1/".into(),
-        },
-    );
-    say(&seen, Event::Shot(Ok(vec![1])));
+    // (the browser tells the address the picture shows, as the helper does: no `Loaded`
+    // comes after the load)
+    say(&seen, shot("http://127.0.0.1/", vec![1]));
     host.pump(t0 + SETTLING + ms(1));
     let why = host.take(a).unwrap().unwrap_err();
     assert!(
@@ -548,6 +623,20 @@ fn the_picture_of_a_kept_browser_is_no_way_around_the_addresses() {
         "{why}"
     );
     assert!(!host.has_browser());
+    // a picture of another page that would be opened: the text, and no picture
+    let a2 = up_to_the_picture(&mut host, &seen, t0);
+    say(&seen, shot("https://example.org/elsewhere", vec![1]));
+    host.pump(t0 + SETTLING + ms(1));
+    let page = host.take(a2).unwrap().unwrap();
+    assert_eq!(
+        (page.markdown.as_str(), page.shot),
+        (
+            "Text.",
+            Some(Err(
+                "the page went on to another address before its picture was taken".into()
+            ))
+        )
+    );
     // the helper could not take it
     let b = up_to_the_picture(&mut host, &seen, t0);
     say(&seen, Event::Failed("no picture".into()));
@@ -555,7 +644,7 @@ fn the_picture_of_a_kept_browser_is_no_way_around_the_addresses() {
     let page = host.take(b).unwrap().unwrap();
     assert_eq!(
         (page.markdown.as_str(), page.shot),
-        ("Text.\n\n[No picture of the page could be taken.]", None)
+        ("Text.", Some(Err("no picture".into())))
     );
     assert!(!host.has_browser(), "the browser that failed goes");
     // the browser could not take it: it is kept
@@ -565,7 +654,7 @@ fn the_picture_of_a_kept_browser_is_no_way_around_the_addresses() {
     let page = host.take(c).unwrap().unwrap();
     assert_eq!(
         (page.markdown.as_str(), page.shot),
-        ("Text.\n\n[No picture of the page could be taken.]", None)
+        ("Text.", Some(Err("too large".into())))
     );
     assert!(host.has_browser());
     assert_eq!(seen.borrow().made, 3);
@@ -691,13 +780,10 @@ fn web_extract() {
     }
 }
 
-/// What the script gives of the page of `request` (with the rules of its engine), in
-/// `driver` at `program` through the helper: its JSON.
+/// The helper `notes-vault-web`, as it was built beside the tests.
 #[cfg(target_os = "linux")]
-fn helper_read(driver: proto::Driver, program: &std::path::Path, request: &Request) -> String {
-    let url = &request.url;
-    use crate::ladybird::{Chosen, Helper, helper_path};
-    let helper = helper_path()
+fn helper_built() -> std::path::PathBuf {
+    crate::ladybird::helper_path()
         .or_else(|| {
             // (the tests are built below the programs: in a folder above this one)
             let exe = std::env::current_exe().ok()?;
@@ -705,7 +791,93 @@ fn helper_read(driver: proto::Driver, program: &std::path::Path, request: &Reque
                 .map(|dir| dir.join(crate::ladybird::HELPER))
                 .find(|p| p.is_file())
         })
-        .expect("notes-vault-web built: cargo build -p notes-web-runner");
+        .expect("notes-vault-web built: cargo build -p notes-web-runner")
+}
+
+/// A long page of the web, as a picture of what a window shows and as one of all of it, in
+/// each browser through the host as the app asks (`Shot::View`, `Shot::Full`): taken and
+/// brought within the bounds (`notes_core::web::SHOT_*`) within the host's time limits;
+/// the sizes and times are printed. `cargo test -p notes-web -- --ignored web_pictures
+/// --nocapture`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a browser: Ladybird, and notes-vault-web built; the network"]
+fn web_pictures() {
+    use crate::ladybird::{Chosen, Helper};
+    use notes_core::web::{SHOT_BYTES, SHOT_HEIGHT, SHOT_WIDTH};
+    let url = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+    let mut browsers = vec![(
+        proto::Driver::Ladybird,
+        crate::ladybird::find_driver("").expect("Ladybird installed"),
+    )];
+    match crate::obscura::find("") {
+        Ok(obscura) => browsers.push((proto::Driver::Obscura, obscura)),
+        Err(_) => eprintln!("web_pictures: no obscura on PATH, Ladybird alone"),
+    }
+    for (driver, program) in browsers {
+        for shot in [Shot::View, Shot::Full] {
+            let (helper, chosen) = (
+                helper_built(),
+                Chosen {
+                    driver,
+                    program: program.clone(),
+                },
+            );
+            let mut host = Host::new(
+                Box::new(move || {
+                    Ok(Helper::start(
+                        helper.clone(),
+                        chosen.clone(),
+                        notes_core::i18n::web_languages(),
+                        || {},
+                    ))
+                }),
+                Duration::ZERO,
+            );
+            let started = Instant::now();
+            let ticket = host.ask(Request {
+                screenshot: shot,
+                ..Request::page(url)
+            });
+            let page = loop {
+                let again = host.pump(Instant::now());
+                if let Some(given) = host.take(ticket) {
+                    break given.unwrap_or_else(|e| panic!("{driver:?} {shot:?}: {e}"));
+                }
+                assert!(started.elapsed() < Duration::from_secs(60), "no answer");
+                std::thread::sleep(again.unwrap_or(ms(10)).min(ms(10)));
+            };
+            let took = started.elapsed();
+            let picture = page
+                .shot
+                .expect("a picture asked for")
+                .unwrap_or_else(|e| panic!("{driver:?} {shot:?}: no picture: {e}"));
+            eprintln!(
+                "web_pictures: {driver:?} {shot:?}: {} × {} {}, {} bytes, {took:.1?} in all; {}",
+                picture.width,
+                picture.height,
+                picture.mime,
+                picture.bytes.len(),
+                picture.note.as_deref().unwrap_or("whole")
+            );
+            assert!(picture.width <= SHOT_WIDTH && picture.height <= SHOT_HEIGHT);
+            assert!(picture.bytes.len() <= SHOT_BYTES);
+            assert!(!page.markdown.is_empty());
+            if shot == Shot::Full {
+                assert!(picture.height > 2000, "{driver:?}: all of a long page");
+            }
+            drop(host);
+        }
+    }
+}
+
+/// What the script gives of the page of `request` (with the rules of its engine), in
+/// `driver` at `program` through the helper: its JSON.
+#[cfg(target_os = "linux")]
+fn helper_read(driver: proto::Driver, program: &std::path::Path, request: &Request) -> String {
+    let url = &request.url;
+    use crate::ladybird::{Chosen, Helper};
+    let helper = helper_built();
     let chosen = Chosen {
         driver,
         program: program.to_path_buf(),

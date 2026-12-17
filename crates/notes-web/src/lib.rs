@@ -8,14 +8,16 @@
 //! Nothing here waits. A browser is told what to do and says what happened when it is
 //! asked (`Browser::poll`); the frontend pumps the host (`Host::pump`) when it was woken,
 //! and when the host said it wants to be pumped again.
-use notes_core::web::{Page, Request, Shot, allowed_end, allowed_start, unwrap_redirect};
+use notes_core::web::{Page, Picture, Request, Shot, allowed_end, allowed_start, unwrap_redirect};
 use std::collections::VecDeque;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 pub mod ladybird;
 #[cfg(target_os = "linux")]
 pub mod obscura;
+pub mod picture;
 pub mod proto;
 mod rules;
 
@@ -49,9 +51,14 @@ pub const SETTLING: Duration = Duration::from_millis(800);
 pub const EXTRACTING: Duration = Duration::from_secs(5);
 /// How long a picture of it may take.
 pub const SHOOTING: Duration = Duration::from_secs(10);
+/// How long the picture may take to be brought within its bounds (`picture::fit`).
+pub const SCALING: Duration = Duration::from_secs(10);
+/// How often the host wants to be pumped while it does that: its thread wakes nobody.
+const SCALING_LOOK: Duration = Duration::from_millis(20);
 
-/// How tall a picture of a whole page is at most, in pixels (WEBSCRAPEPLAN §5.2).
-pub const WHOLE_MAX: u32 = 8000;
+/// How tall a picture of a whole page is at most, as the browser takes it, in pixels
+/// (WEBSCRAPEPLAN §5.2): the height a picture is cut at (`picture::fit`).
+pub const WHOLE_MAX: u32 = notes_core::web::SHOT_HEIGHT;
 
 /// How much of the Markdown of a page is held at most, in characters, as the script cuts it.
 pub const MARKDOWN_MAX: usize = 400_000;
@@ -78,10 +85,19 @@ pub enum Event {
     Loaded { url: String },
     /// What the script gave: its value as JSON text, or why there is none.
     Value(Result<String, String>),
-    /// The picture: PNG, or why there is none.
-    Shot(Result<Vec<u8>, String>),
+    /// The picture, with the address of the page it shows; or why there is none.
+    Shot(Result<Taken, String>),
     /// What it was doing went wrong as a whole: the page, or the browser itself.
     Failed(String),
+}
+
+/// A picture as the browser took it (PNG, or any form `image` reads), and the address the
+/// page stood at while it was taken: the same before and after (the browser says why there
+/// is none where it went on meanwhile).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub url: String,
+    pub bytes: Vec<u8>,
 }
 
 /// A browser a page is loaded in, for one request at a time. Its calls never wait: each
@@ -110,6 +126,8 @@ enum Step {
     Settling,
     Extracting,
     Shooting,
+    /// the picture is brought within its bounds, on a thread of its own (`Job::scaling`)
+    Scaling,
 }
 
 impl Step {
@@ -120,6 +138,7 @@ impl Step {
             Step::Settling => SETTLING,
             Step::Extracting => EXTRACTING,
             Step::Shooting => SHOOTING,
+            Step::Scaling => SCALING,
         }
     }
 }
@@ -133,6 +152,8 @@ struct Job {
     since: Instant,
     /// the page as far as it was read
     page: Option<Page>,
+    /// what the thread that brings its picture within the bounds gives (`Step::Scaling`)
+    scaling: Option<Receiver<Result<Picture, String>>>,
 }
 
 /// What makes a browser where one is needed, or why there is none.
@@ -204,7 +225,13 @@ impl<B: Browser> Host<B> {
         }
         self.drop_idle(now);
         match (&self.job, self.idle) {
-            (Some(job), _) => Some((job.since + job.step.limit()).saturating_duration_since(now)),
+            (Some(job), _) => {
+                let left = (job.since + job.step.limit()).saturating_duration_since(now);
+                Some(match job.step {
+                    Step::Scaling => left.min(SCALING_LOOK),
+                    _ => left,
+                })
+            }
             (None, Some(since)) if self.browser.is_some() => {
                 Some((since + self.keep).saturating_duration_since(now))
             }
@@ -260,6 +287,7 @@ impl<B: Browser> Host<B> {
                 step: Step::Loading,
                 since: now,
                 page: None,
+                scaling: None,
             });
             return true;
         }
@@ -276,8 +304,8 @@ impl<B: Browser> Host<B> {
             };
             match (job.step, event) {
                 // (a picture that could not be taken leaves the text that was read)
-                (Step::Shooting, Event::Failed(_)) => {
-                    no_picture(job);
+                (Step::Shooting, Event::Failed(why)) => {
+                    no_picture(job, &why);
                     self.browser = None;
                     return self.done();
                 }
@@ -340,17 +368,39 @@ impl<B: Browser> Host<B> {
                         }
                     }
                 }
-                (Step::Shooting, Event::Shot(shot)) => {
-                    match shot {
-                        Ok(png) => {
-                            if let Some(page) = job.page.as_mut() {
-                                page.shot = Some(png);
-                            }
+                (Step::Shooting, Event::Shot(shot)) => match shot {
+                    Ok(Taken { url, bytes: raw }) => {
+                        // (what the picture shows is held to the rules as the text is; and
+                        // it is of the page the text was read of, or there is none)
+                        let url = match allowed_end(&job.request, &url) {
+                            Ok(url) => url,
+                            Err(why) => return self.refused(&why),
+                        };
+                        if job.page.as_ref().is_none_or(|page| page.url != url) {
+                            no_picture(
+                                job,
+                                "the page went on to another address before its picture was taken",
+                            );
+                            return self.done();
                         }
-                        Err(_) => no_picture(job),
+                        let whole = job.request.screenshot == Shot::Full;
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let started = std::thread::Builder::new()
+                            .name("notes-web-picture".into())
+                            .spawn(move || {
+                                let _ = tx.send(picture::fit(&raw, whole));
+                            });
+                        if let Err(e) = started {
+                            no_picture(job, &e.to_string());
+                            return self.done();
+                        }
+                        (job.step, job.since, job.scaling) = (Step::Scaling, now, Some(rx));
                     }
-                    return self.done();
-                }
+                    Err(why) => {
+                        no_picture(job, &why);
+                        return self.done();
+                    }
+                },
                 // (what comes out of turn — a value nobody asked for — is nothing to go by)
                 _ => {}
             }
@@ -358,6 +408,21 @@ impl<B: Browser> Host<B> {
         let Some(job) = self.job.as_mut() else {
             return;
         };
+        if let Some(rx) = &job.scaling {
+            let fitted = match rx.try_recv() {
+                Ok(fitted) => Some(fitted),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err("the picture could not be made smaller".into()))
+                }
+            };
+            if let Some(fitted) = fitted {
+                if let Some(page) = job.page.as_mut() {
+                    page.shot = Some(fitted);
+                }
+                return self.done();
+            }
+        }
         if now < job.since + job.step.limit() {
             return;
         }
@@ -372,9 +437,14 @@ impl<B: Browser> Host<B> {
             Step::Extracting => self.fail("The text of the page could not be read in time.".into()),
             // (the text is given all the same, and said to be without its picture)
             Step::Shooting => {
-                no_picture(job);
+                no_picture(job, "it was not taken in time");
                 // (the browser may still be taking it: it is not asked anything more)
                 self.browser = None;
+                self.done();
+            }
+            // (its thread is let go: it ends by itself, and nobody hears it)
+            Step::Scaling => {
+                no_picture(job, "it was not made small enough in time");
                 self.done();
             }
         }
@@ -430,11 +500,10 @@ fn still(last: &Option<(String, String)>, asked: &str, at: &str) -> bool {
     })
 }
 
-/// The page is given without its picture: said in its last line.
-fn no_picture(job: &mut Job) {
+/// The page is given without its picture, and why (the end of a sentence).
+fn no_picture(job: &mut Job, why: &str) {
     if let Some(page) = job.page.as_mut() {
-        page.markdown
-            .push_str("\n\n[No picture of the page could be taken.]");
+        page.shot = Some(Err(why.to_string()));
     }
 }
 

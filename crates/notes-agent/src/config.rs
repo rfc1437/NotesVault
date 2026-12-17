@@ -64,6 +64,10 @@ pub struct Endpoint {
     /// of the next message; none: `COMPACT_AT` hundredths of the context
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_at: Option<u32>,
+    /// the model reads pictures: `web_fetch` offers it a picture of the page
+    /// (`screenshot`), which goes to the endpoint with the text. Off where not set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vision: bool,
 }
 
 /// How full the model's context may be, in hundredths, before the older turns of a session
@@ -116,6 +120,7 @@ mod tests {
             context_size: Some(200_000),
             effort: Effort::High,
             compact_at: None,
+            vision: false,
         };
         let text = serde_json::to_string(&e).unwrap();
         assert_eq!(
@@ -124,6 +129,17 @@ mod tests {
         );
         assert_eq!(serde_json::from_str::<Endpoint>(&text).unwrap(), e);
         assert_eq!(e.context(), 200_000);
+        // (that the model reads pictures is written where it does)
+        let seeing = Endpoint {
+            vision: true,
+            ..e.clone()
+        };
+        let text = serde_json::to_string(&seeing).unwrap();
+        assert!(
+            text.ends_with(r#","effort":"high","vision":true}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Endpoint>(&text).unwrap(), seeing);
         assert!(
             !Endpoint {
                 base_url: "  ".into(),

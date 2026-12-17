@@ -581,10 +581,11 @@ impl Vault {
         let mut fx = vec![];
         if let Err(e) = fs::read_dir(&folder) {
             fx.push(Effect::Error {
-                msg: format!(
-                    "{} ({e})",
-                    tr("“{}” could not be opened as a vault.")
-                        .replace("{}", &root.display().to_string())
+                // (what happened first, the path last: a long one is cut where it is shown,
+                // and takes nothing of the rest with it)
+                msg: crate::i18n::fill(
+                    tr("The folder could not be opened as a vault ({}): “{}”"),
+                    &[&e.to_string(), &root.display().to_string()],
                 ),
                 file: None,
             });

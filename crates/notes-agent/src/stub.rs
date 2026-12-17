@@ -291,6 +291,11 @@ pub mod openai {
         )
     }
 
+    /// The end of an answer from a server that tells nothing of what it took.
+    pub fn close_uncounted(reason: &str) -> String {
+        format!("{}data: [DONE]\n\n", chunk(json!({}), reason.into()))
+    }
+
     /// An answer that is not streamed: `text`, whole.
     pub fn whole(text: &str) -> Value {
         json!({"id": "chatcmpl-2", "object": "chat.completion", "created": 1, "model": "stub", "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}})

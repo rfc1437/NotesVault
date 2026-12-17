@@ -147,7 +147,7 @@ impl Obscura {
         if let Some(png) = &page.png
             && (!whole || tall <= self.height)
         {
-            return Ok(FromHelper::shot(png));
+            return Ok(FromHelper::shot(png, &page.url));
         }
         let (url, height) = (page.url.clone(), if whole { tall } else { self.height });
         let again = self.fetch(&url, page.local, "null", Some(height), LOADING_AGAIN)?;
@@ -155,7 +155,7 @@ impl Obscura {
             return Err("The page was at another address when its picture was taken.".into());
         }
         let png = again.png.ok_or("Obscura took no picture.")?;
-        Ok(FromHelper::shot(&png))
+        Ok(FromHelper::shot(&png, &again.url))
     }
 
     /// One run of `obscura fetch` on `url`, `script` read on the page, a picture of a window

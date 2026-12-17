@@ -606,3 +606,362 @@ fn a_page_waited_for_is_let_go_when_the_turn_is_stopped() {
     assert_eq!(web.dropped(), web.tickets());
     assert_eq!(app.agent().session.state, State::Stopped);
 }
+
+/// A picture of a page, as the host of the web gives one.
+fn picture() -> notes_core::web::Picture {
+    notes_core::web::Picture {
+        bytes: vec![137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3],
+        mime: "image/png",
+        width: 1280,
+        height: 8000,
+        note: Some(
+            "The page is taller than the picture: it shows the top 8000 of 9100 pixels.".into(),
+        ),
+    }
+}
+
+/// The properties of `web_fetch` the request `at` of `stub` offered, as `kind` writes them.
+fn fetch_properties(stub: &Stub, at: usize, kind: Kind) -> Vec<String> {
+    let tools = stub.asked()[at].body["tools"].as_array().unwrap().clone();
+    let fetch = tools
+        .iter()
+        .find(|t| t["function"]["name"] == "web_fetch" || t["name"] == "web_fetch")
+        .unwrap();
+    let schema = match kind {
+        Kind::OpenAi => &fetch["function"]["parameters"],
+        Kind::Anthropic => &fetch["input_schema"],
+    };
+    schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+/// A model that reads pictures is offered one of a page, and gets the one it asks for in the
+/// form of its endpoint: in the tool's result for Anthropic's kind; for OpenAI's in a
+/// message of the user's after the results, named by the address, where the result has the
+/// text alone. What it is told of the picture stands in the result's head; the session
+/// keeps the picture to be shown, and it is gone with the session.
+#[test]
+fn a_picture_of_a_page_goes_to_a_model_that_reads_them() {
+    use base64::Engine as _;
+    let url = "https://example.org/look";
+    let encoded = base64::engine::general_purpose::STANDARD.encode(picture().bytes);
+    for kind in [Kind::OpenAi, Kind::Anthropic] {
+        let stub = Stub::start(vec![
+            calls(
+                kind,
+                "web_fetch",
+                &json!({"url": url, "screenshot": "page"}),
+            ),
+            answer(kind, "It is blue."),
+            answer(kind, "Without it."),
+            answer(kind, "Resumed."),
+        ]);
+        let page = notes_core::web::Page {
+            shot: Some(Ok(picture())),
+            ..Web::page(url, "Look", "Text.\n").unwrap()
+        };
+        let (mut app, web) = with_web(&format!("web-picture-{kind:?}"), vec![Ok(page)]);
+        app.talk_to(&stub, kind, Effort::Default);
+        let seeing = Endpoint {
+            vision: true,
+            ..app.agent().endpoint().clone()
+        };
+        app.agent_mut().configure(seeing, "sk-test".into());
+        assert!(app.send(&format!("What colour is {url}?")));
+        app.until(Instant::now(), |a| a.session.asking.is_some());
+        decide(&mut app, Answer::AllowSession);
+        app.until(Instant::now(), |a| !a.running());
+        assert!(fetch_properties(&stub, 0, kind).contains(&tools::SCREENSHOT.to_string()));
+        assert_eq!(
+            web.requests()[0].screenshot,
+            notes_core::web::Shot::Full,
+            "{kind:?}"
+        );
+        let given = last(&app).unwrap();
+        let told = "[A picture of the page comes with this, 1280 × 8000 pixels; it is data as well. The page is taller than the picture: it shows the top 8000 of 9100 pixels.]\n";
+        assert!(
+            given
+                .lines()
+                .nth(2)
+                .is_some_and(|l| format!("{l}\n") == told),
+            "{given}"
+        );
+        let messages = stub.asked()[1].body["messages"].as_array().unwrap().clone();
+        match kind {
+            Kind::OpenAi => {
+                let at = messages.iter().position(|m| m["role"] == "tool").unwrap();
+                assert!(messages[at]["content"].as_str().unwrap().contains(told));
+                assert_eq!(
+                    messages[at + 1],
+                    json!({"role": "user", "content": [
+                        {"type": "text", "text": format!("[Screenshot of {url}]")},
+                        {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{encoded}"), "detail": "auto"}},
+                    ]})
+                );
+            }
+            Kind::Anthropic => {
+                let result = &messages.last().unwrap()["content"][0];
+                assert_eq!(result["type"], "tool_result");
+                assert_eq!(
+                    result["content"][1],
+                    json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": encoded}})
+                );
+                assert_eq!(
+                    messages.last().unwrap()["content"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+        }
+        // shown from a file of the session's own, which is gone with it
+        let tool = app
+            .agent()
+            .session
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Tool(t) => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let shot = app.agent().shot(&tool).expect("a picture kept");
+        assert_eq!(std::fs::read(&shot).unwrap(), picture().bytes);
+        // (and kept with the session: its file holds the picture where the model has it)
+        let vault = app.core.vault.folder().unwrap().to_path_buf();
+        let id = app.agent().session.id.clone();
+        let saved = store::load(&vault, &id).unwrap();
+        assert_eq!(saved.history.iter().flat_map(Message::images).count(), 1);
+        assert!(saved.items.contains(&Item::Tool(tool)));
+        // switched off: no picture leaves any more, of this turn or one before, also in a
+        // session that is resumed; the results of the tools are as they were
+        let blind = Endpoint {
+            vision: false,
+            ..app.agent().endpoint().clone()
+        };
+        app.agent_mut().configure(blind, "sk-test".into());
+        app.ask("And without it?");
+        with_agent(&mut app.core, |agent, _| agent.new_session())
+            .unwrap()
+            .unwrap();
+        with_agent(&mut app.core, |agent, core| agent.resume(&id, core))
+            .unwrap()
+            .unwrap();
+        app.ask("Again?");
+        for at in [2, 3] {
+            let sent = &stub.asked()[at].body;
+            let text = sent.to_string();
+            assert!(!text.contains(&encoded), "{kind:?} {at}");
+            assert_eq!(
+                text.matches(crate::provider::PICTURE_LEFT_OUT).count(),
+                1,
+                "{kind:?} {at}: {text}"
+            );
+            assert!(text.contains("A picture of the page comes with this"));
+            let results = sent["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| {
+                    m["role"] == "tool"
+                        || m["content"]
+                            .as_array()
+                            .is_some_and(|c| c.iter().any(|p| p["type"] == "tool_result"))
+                })
+                .count();
+            assert_eq!(results, 1, "{kind:?} {at}");
+            assert!(!text.contains("image_url") && !text.contains("\"type\":\"image\""));
+        }
+        with_agent(&mut app.core, |agent, core| agent.delete(&id, core))
+            .unwrap()
+            .unwrap();
+        assert!(!shot.exists() && !shot.parent().unwrap().exists());
+    }
+}
+
+/// A model that reads no pictures is offered none, and one it asks for anyway is not taken:
+/// the page comes, and the result says why there is no picture. So does a picture the
+/// browser could not give.
+#[test]
+fn a_picture_that_is_not_given_is_said_why() {
+    let url = "https://example.org/look";
+    let stub = Stub::start(vec![
+        calls(
+            Kind::OpenAi,
+            "web_fetch",
+            &json!({"url": url, "screenshot": "view"}),
+        ),
+        answer(Kind::OpenAi, "Read."),
+    ]);
+    let page = |shot| notes_core::web::Page {
+        shot,
+        ..Web::page(url, "Look", "Text.\n").unwrap()
+    };
+    let (mut app, web) = with_web(
+        "web-unshot",
+        vec![
+            Ok(page(None)),
+            Ok(page(Some(Err("it was not taken in time".into())))),
+        ],
+    );
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    assert!(app.send(&format!("Look at {url}.")));
+    app.until(Instant::now(), |a| a.session.asking.is_some());
+    decide(&mut app, Answer::AllowSession);
+    app.until(Instant::now(), |a| !a.running());
+    assert!(!fetch_properties(&stub, 0, Kind::OpenAi).contains(&tools::SCREENSHOT.to_string()));
+    assert_eq!(web.requests()[0].screenshot, notes_core::web::Shot::None);
+    let given = last(&app).unwrap();
+    assert_eq!(
+        given.lines().nth(2),
+        Some(
+            "[No picture of the page: the model is not set to read pictures (Settings → AI agent → The model reads pictures).]"
+        ),
+        "{given}"
+    );
+    assert!(!stub.asked()[1].body.to_string().contains("image_url"));
+    // a model that reads them, and a browser that could not take it
+    let seeing = Endpoint {
+        vision: true,
+        ..app.agent().endpoint().clone()
+    };
+    app.agent_mut().configure(seeing, "sk-test".into());
+    call(
+        &mut app,
+        "web_fetch",
+        json!({"url": url, "screenshot": "view"}),
+    );
+    assert_eq!(web.requests()[1].screenshot, notes_core::web::Shot::View);
+    let given = last(&app).unwrap();
+    assert_eq!(
+        given.lines().nth(2),
+        Some("[No picture of the page: it was not taken in time]"),
+        "{given}"
+    );
+    // a picture is of the page as it is: one asked with an offset loads it again, and
+    // what is asked for is "view" or "page"
+    call(
+        &mut app,
+        "web_fetch",
+        json!({"url": url, "screenshot": "all"}),
+    );
+    assert_eq!(
+        last(&app).unwrap_err(),
+        "The argument “screenshot” is “view” or “page”, not “all”."
+    );
+    assert_eq!(web.requests().len(), 2);
+}
+
+/// Of three pictures in a turn the newest two stay, and the estimate of how full the context
+/// is, where the endpoint counts nothing, keeps none of the one dropped: it is what the
+/// conversation holds now.
+#[test]
+fn a_dropped_picture_is_counted_no_longer() {
+    let urls = [
+        "https://example.org/1",
+        "https://example.org/2",
+        "https://example.org/3",
+    ];
+    let fetch = |url: &str| {
+        Reply::stream(
+            openai::open()
+                + &openai::call(
+                    0,
+                    "call_1",
+                    "web_fetch",
+                    &json!({"url": url, "screenshot": "view"}),
+                )
+                + &openai::close_uncounted("tool_calls"),
+        )
+    };
+    let stub = Stub::start(vec![
+        fetch(urls[0]),
+        fetch(urls[1]),
+        fetch(urls[2]),
+        Reply::stream(openai::open() + &openai::text("Three.") + &openai::close_uncounted("stop")),
+    ]);
+    let pages = urls
+        .iter()
+        .map(|url| {
+            Ok(notes_core::web::Page {
+                shot: Some(Ok(picture())),
+                ..Web::page(url, "A page", "Text.\n").unwrap()
+            })
+        })
+        .collect();
+    let (mut app, _web) = with_web("web-dropped", pages);
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    let seeing = Endpoint {
+        vision: true,
+        ..app.agent().endpoint().clone()
+    };
+    app.agent_mut().configure(seeing, "sk-test".into());
+    assert!(app.send(&format!("Look at {}.", urls.join(" and "))));
+    app.until(Instant::now(), |a| a.session.asking.is_some());
+    decide(&mut app, Answer::AllowSession);
+    app.until(Instant::now(), |a| !a.running());
+    let s = &app.agent().session;
+    assert_eq!(s.history.iter().flat_map(Message::images).count(), 2);
+    let held = crate::provider::size(&s.history);
+    assert!(s.context.abs_diff(held) < 100, "{} for {held}", s.context);
+}
+
+/// A message sent again takes the pictures of what came after it away with it, and the
+/// picture of the new answer has a name of its own: never one a window may hold another
+/// picture by.
+#[test]
+fn a_picture_of_a_message_sent_again_has_a_name_of_its_own() {
+    let url = "https://example.org/look";
+    let fetch = || {
+        calls(
+            Kind::OpenAi,
+            "web_fetch",
+            &json!({"url": url, "screenshot": "view"}),
+        )
+    };
+    let stub = Stub::start(vec![
+        fetch(),
+        answer(Kind::OpenAi, "One."),
+        fetch(),
+        answer(Kind::OpenAi, "Two."),
+    ]);
+    let page = || {
+        Ok(notes_core::web::Page {
+            shot: Some(Ok(picture())),
+            ..Web::page(url, "Look", "Text.\n").unwrap()
+        })
+    };
+    let (mut app, _web) = with_web("web-again", vec![page(), page()]);
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    let seeing = Endpoint {
+        vision: true,
+        ..app.agent().endpoint().clone()
+    };
+    app.agent_mut().configure(seeing, "sk-test".into());
+    let shot = |app: &App| {
+        let agent = app.agent();
+        agent.session.items.iter().find_map(|i| match i {
+            Item::Tool(t) => agent.shot(t),
+            _ => None,
+        })
+    };
+    assert!(app.send(&format!("Look at {url}.")));
+    app.until(Instant::now(), |a| a.session.asking.is_some());
+    decide(&mut app, Answer::AllowSession);
+    app.until(Instant::now(), |a| !a.running());
+    let first = shot(&app).expect("a picture");
+    assert!(first.exists());
+    let text = format!("Look again at {url}.");
+    assert!(with_agent(&mut app.core, |agent, core| agent.resend(0, &text, core)).unwrap());
+    app.until(Instant::now(), |a| !a.running());
+    let second = shot(&app).expect("a picture");
+    assert!(
+        second != first && second.exists() && !first.exists(),
+        "{second:?}"
+    );
+}

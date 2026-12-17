@@ -270,6 +270,10 @@ static DE: &[(&str, &str)] = &[
         "Agent: Zurücknehmen, was immer erlaubt ist",
     ),
     ("Agent: Test connection", "Agent: Verbindung testen"),
+    (
+        "Agent: The model reads pictures",
+        "Agent: Das Modell liest Bilder",
+    ),
     ("Agent: Toggle agent", "Agent: Agent ein-/ausblenden"),
     ("Agent: Toggle web access", "Agent: Webzugang ein/aus"),
     ("Agent: Web access", "Agent: Webzugang"),
@@ -1459,6 +1463,10 @@ static DE: &[(&str, &str)] = &[
     ),
     ("Off", "Aus"),
     ("On", "An"),
+    (
+        "On: the agent may ask for a picture of a web page it opens, which goes to the endpoint with the page's text. Only for a model that takes pictures.",
+        "An: Der Agent darf ein Bild einer Webseite verlangen, die er öffnet; es geht mit dem Text der Seite an den Endpunkt. Nur für ein Modell, das Bilder annimmt.",
+    ),
     ("One column", "Eine Spalte"),
     ("Online Documentation", "Online-Dokumentation"),
     (
@@ -2265,6 +2273,10 @@ static DE: &[(&str, &str)] = &[
         "Die Dateien, die der Merge geändert hat, gehen auf den letzten Commit zurück. Was du seitdem darin bearbeitet hast, um Konflikte zu lösen, geht verloren.",
     ),
     (
+        "The folder could not be opened as a vault ({}): “{}”",
+        "Der Ordner konnte nicht als Tresor geöffnet werden ({}): „{}“",
+    ),
+    (
         "The folder of a vault (~ is the home folder).",
         "Der Ordner eines Tresors (~ ist der Benutzerordner).",
     ),
@@ -2333,6 +2345,7 @@ static DE: &[(&str, &str)] = &[
         "The model gave no summary.",
         "Das Modell hat keine Zusammenfassung geliefert.",
     ),
+    ("The model reads pictures", "Das Modell liest Bilder"),
     (
         "The name and e-mail address could not be written down.",
         "Name und E-Mail-Adresse konnten nicht gespeichert werden.",
@@ -2370,6 +2383,10 @@ static DE: &[(&str, &str)] = &[
     (
         "The pasted picture could not be saved.",
         "Das eingefügte Bild konnte nicht gespeichert werden.",
+    ),
+    (
+        "The picture of the page the model was given",
+        "Das Bild der Seite, das das Modell bekam",
     ),
     (
         "The properties of this note are not valid YAML. They are kept as they are.",
@@ -3299,10 +3316,6 @@ static DE: &[(&str, &str)] = &[
     (
         "“{}” could not be moved.",
         "„{}“ konnte nicht verschoben werden.",
-    ),
-    (
-        "“{}” could not be opened as a vault.",
-        "„{}“ konnte nicht als Tresor geöffnet werden.",
     ),
     (
         "“{}” could not be read, so nothing was changed.",

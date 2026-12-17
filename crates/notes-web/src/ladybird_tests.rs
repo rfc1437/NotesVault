@@ -2,7 +2,6 @@
 //! `notes-vault-web` does and writes what it was told into a log. No Ladybird.
 use super::*;
 use notes_core::web::{Host as _, Request};
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How long a test waits for anything, before it fails.
@@ -29,10 +28,7 @@ fn lb(at: &str) -> Chosen {
 
 /// A program at `dir/name` that runs `script` (sh).
 fn program(dir: &Path, name: &str, script: &str) -> PathBuf {
-    let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    notes_core::test_hooks::program(&dir.join(name), script)
 }
 
 /// A fake helper that answers each message as the real one does, logs each line it is
@@ -49,7 +45,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"load"'*) echo '{{"loaded":{{"url":"https://example.org/x"}}}}' ;;
     *'"eval"'*) echo '{{"value":{{"json":"{{\"title\":\"T\",\"url\":\"https://example.org/x\",\"markdown\":\"Hi.\"}}"}}}}' ;;
-    *'"shoot"'*) echo '{{"shot":{{"png":"aGk="}}}}' ;;
+    *'"shoot"'*) echo '{{"shot":{{"png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC","url":"https://example.org/x"}}}}' ;;
   esac
 done
 echo ended >> '{log}'
@@ -144,10 +140,10 @@ fn a_request_is_one_helper_told_each_step() {
         ..Request::page("https://example.org/x")
     });
     let page = answer(&mut host, ticket).unwrap();
-    assert_eq!(
-        (page.title.as_str(), page.markdown.as_str(), page.shot),
-        ("T", "Hi.", Some(b"hi".to_vec()))
-    );
+    assert_eq!((page.title.as_str(), page.markdown.as_str()), ("T", "Hi."));
+    // (a green pixel, the size it came in)
+    let shot = page.shot.unwrap().unwrap();
+    assert_eq!((shot.mime, shot.width, shot.height), ("image/png", 1, 1));
     assert!(WOKEN.load(Ordering::Relaxed) > woken);
     let pid = pid(&dir);
     assert!(until(|| log(&dir).contains("ended")), "{}", log(&dir));

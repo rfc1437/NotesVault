@@ -75,6 +75,27 @@ workspace = true
 [profile.release]
 opt-level = 3
 
+# The picture of a web page is scaled and encoded within a time limit (`notes_web::SCALING`,
+# `notes-web`'s `picture::fit`): unoptimised, these take longer than that for a whole page
+# (more than 10 s for 1280 × 8000 pixels, against about 1 s optimised). Optimised in a build
+# for development as well, so that such a build behaves as a release does.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.adler2]
+opt-level = 3
+
 [build-dependencies]
 winresource = "0.1.34"
 

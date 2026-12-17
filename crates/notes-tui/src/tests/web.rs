@@ -249,13 +249,11 @@ fn the_engines_are_added_edited_removed_and_reset() {
 #[cfg(target_os = "linux")]
 #[test]
 fn where_ladybird_is_is_typed() {
-    use std::os::unix::fs::PermissionsExt;
     let (d, mut app) = app("web-ladybird", FILES, 240, 50);
     let bin = d.0.join("lb");
     fs::create_dir_all(&bin).unwrap();
     let driver = bin.join("ladybird-driver");
-    fs::write(&driver, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    notes_core::test_hooks::program(&driver, "");
     typ(&mut app, ":open settings<Enter>agent: ladybird");
     assert!(line_of(&app, "Agent: Ladybird for the web tools").contains("found by itself"));
     typ(&mut app, "<Enter>");
@@ -291,7 +289,6 @@ fn where_ladybird_is_is_typed() {
 #[test]
 fn the_browser_is_picked_and_where_obscura_is_typed() {
     use notes_core::web::WebBrowser;
-    use std::os::unix::fs::PermissionsExt;
     let (d, mut app) = app("web-obscura", FILES, 240, 50);
     typ(&mut app, ":open settings<Enter>agent: browser");
     assert!(
@@ -310,8 +307,7 @@ fn the_browser_is_picked_and_where_obscura_is_typed() {
     let bin = d.0.join("ob");
     fs::create_dir_all(&bin).unwrap();
     let obscura = bin.join("obscura");
-    fs::write(&obscura, "#!/bin/sh\necho obscura 0.2.9-test\n").unwrap();
-    fs::set_permissions(&obscura, fs::Permissions::from_mode(0o755)).unwrap();
+    notes_core::test_hooks::program(&obscura, "echo obscura 0.2.9-test");
     typ(&mut app, "<Esc>:open settings<Enter>agent: obscura");
     assert!(line_of(&app, "Agent: Obscura for the web tools").contains("found by itself"));
     typ(&mut app, &format!("<Enter>{}<Enter>", bin.display()));
@@ -339,7 +335,6 @@ fn the_browser_is_picked_and_where_obscura_is_typed() {
 #[cfg(target_os = "linux")]
 #[test]
 fn opening_the_settings_looks_for_the_browsers_again() {
-    use std::os::unix::fs::PermissionsExt;
     let (d, mut app) = app("web-look", FILES, 240, 50);
     app.core.web_setup = Some(notes_web::ladybird::setup);
     let (lb, ob) = (d.0.join("lb"), d.0.join("ob"));
@@ -370,8 +365,7 @@ fn opening_the_settings_looks_for_the_browsers_again() {
     );
     // installed while the app runs: seen at the next opening
     let obscura = ob.join("obscura");
-    fs::write(&obscura, "#!/bin/sh\necho obscura 0.2.9-test\n").unwrap();
-    fs::set_permissions(&obscura, fs::Permissions::from_mode(0o755)).unwrap();
+    notes_core::test_hooks::program(&obscura, "echo obscura 0.2.9-test");
     typ(&mut app, "<Esc>:open settings<Enter>agent: obscura");
     agree(&app);
     assert_eq!(
@@ -386,8 +380,7 @@ fn opening_the_settings_looks_for_the_browsers_again() {
     );
     // a setting of the browser changed: looked for again (Ladybird installed meanwhile)
     let driver = lb.join("ladybird-driver");
-    fs::write(&driver, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    notes_core::test_hooks::program(&driver, "");
     typ(&mut app, "<Esc>:open settings<Enter>agent: browser<Enter>");
     assert_eq!(
         app.core.stored.web_browser,

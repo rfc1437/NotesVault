@@ -16,7 +16,7 @@ use crate::tools::TOOLS;
 use futures::StreamExt;
 use rig_core::completion::{CompletionRequest, CompletionResponse, Message, ToolDefinition};
 use rig_core::error::ProviderError;
-use rig_core::message::{ToolCall, ToolName, ToolResultContent};
+use rig_core::message::{ImageMediaType, ToolCall, ToolName, ToolResultContent, UserContent};
 use rig_core::streaming::{Item, StreamEvent};
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -123,10 +123,18 @@ pub struct Usage {
     pub context: Option<u64>,
 }
 
+/// What a tool the model called gave: its text, or what it refused with; and a picture of
+/// the web page it opened, with the address it was asked for, where the model reads
+/// pictures (`Endpoint::vision`) and one was asked for and taken.
+pub(crate) struct Given {
+    pub result: Result<String, String>,
+    pub picture: Option<(String, notes_core::web::Picture)>,
+}
+
 /// A turn that runs, as the thread of the core holds it.
 pub(crate) struct Turn {
     rx: Receiver<Up>,
-    answers: Sender<Result<String, String>>,
+    answers: Sender<Given>,
     http: Ureq,
 }
 
@@ -180,8 +188,8 @@ impl Turn {
     }
 
     /// What the tool the model called gave: it goes on with that.
-    pub(crate) fn answer(&self, result: Result<String, String>) {
-        let _ = self.answers.send(result);
+    pub(crate) fn answer(&self, given: Given) {
+        let _ = self.answers.send(given);
     }
 }
 
@@ -201,7 +209,7 @@ struct Worker {
     git: bool,
     web: bool,
     tx: Sender<Up>,
-    asked: Receiver<Result<String, String>>,
+    asked: Receiver<Given>,
     wake: fn(),
 }
 
@@ -260,16 +268,31 @@ impl Worker {
             .filter(|t| self.git || !crate::tools::is_git(t.name))
             .filter(|t| self.web || !crate::tools::is_web(t.name))
             .filter_map(|t| {
+                let mut parameters = (t.parameters)();
+                // (a picture is asked for only of a model that reads them)
+                if !self.endpoint.vision
+                    && let Some(properties) = parameters
+                        .get_mut("properties")
+                        .and_then(Value::as_object_mut)
+                {
+                    properties.remove(crate::tools::SCREENSHOT);
+                }
                 Some(Arc::new(ToolDefinition::new(
                     ToolName::new(t.name).ok()?,
                     t.description,
-                    (t.parameters)(),
+                    parameters,
                 )))
             })
             .collect();
         for _ in 0..MAX_ROUNDS {
+            // (to a model that reads no pictures none is sent, also none of before)
+            let history = if self.endpoint.vision {
+                self.history.clone()
+            } else {
+                provider::without_pictures(&self.history)
+            };
             let request = provider::with_effort(
-                CompletionRequest::from(self.history.clone())
+                CompletionRequest::from(history)
                     .preamble(self.preamble.clone())
                     .tools(tools.iter().cloned()),
                 &self.endpoint,
@@ -298,22 +321,30 @@ impl Worker {
             let calls: Vec<ToolCall> = response.tool_calls().cloned().collect();
             let mut messages: Vec<Message> = response.message().into_iter().collect();
             if !calls.is_empty() {
-                let mut results = vec![];
+                let (mut results, mut after) = (vec![], vec![]);
                 for call in &calls {
                     self.tell(Up::Call {
                         name: call.function.name.as_str().to_string(),
                         args: call.function.arguments.clone(),
                     })?;
-                    let given = self.asked.recv().map_err(|_| Dropped)?;
-                    let failed = given.is_err();
-                    let given = given.unwrap_or_else(|e| e);
-                    let mut result = call.result(vec![ToolResultContent::text(given)]);
+                    let Given { result, picture } = self.asked.recv().map_err(|_| Dropped)?;
+                    let failed = result.is_err();
+                    let mut content = vec![ToolResultContent::text(result.unwrap_or_else(|e| e))];
+                    if let Some((url, picture)) = picture.filter(|_| !failed) {
+                        picture_given(&self.endpoint, &url, &picture, &mut content, &mut after);
+                    }
+                    let mut result = call.result(content);
                     result.is_error = failed;
                     results.push(result);
                 }
-                messages.push(Message::tool_results(results));
+                let mut given = Message::tool_results(results);
+                if let Message::User { content } = &mut given {
+                    content.extend(after);
+                }
+                messages.push(given);
             }
             self.history.extend(messages.iter().cloned());
+            provider::drop_old_pictures(&mut self.history);
             self.tell(Up::Step { messages, usage })?;
             if calls.is_empty() {
                 return Ok(Ok(()));
@@ -325,5 +356,33 @@ impl Worker {
             )
             .replace("{}", &MAX_ROUNDS.to_string()),
         )))
+    }
+}
+
+/// The picture of the page at `url` a tool gave, as the endpoint takes it: in the tool's
+/// result for Anthropic's kind; for OpenAI's, where a tool's result is text only on many
+/// servers, in a message of the user's after the results (`after`), named by the address.
+fn picture_given(
+    endpoint: &Endpoint,
+    url: &str,
+    picture: &notes_core::web::Picture,
+    content: &mut Vec<ToolResultContent>,
+    after: &mut Vec<UserContent>,
+) {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(&picture.bytes);
+    let kind = Some(if picture.mime == "image/jpeg" {
+        ImageMediaType::JPEG
+    } else {
+        ImageMediaType::PNG
+    });
+    match endpoint.kind {
+        crate::config::Kind::Anthropic => {
+            content.push(ToolResultContent::image_base64(data, kind, None));
+        }
+        crate::config::Kind::OpenAi => {
+            after.push(UserContent::text(format!("[Screenshot of {url}]")));
+            after.push(UserContent::image_base64(data, kind, None));
+        }
     }
 }

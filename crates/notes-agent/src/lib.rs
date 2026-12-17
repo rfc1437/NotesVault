@@ -78,6 +78,11 @@ pub enum State {
     Failed(String),
 }
 
+/// Why a picture of a page that was asked for is not given: the model of the endpoint is
+/// not set to read pictures (`Endpoint::vision`).
+const NO_VISION: &str =
+    "the model is not set to read pictures (Settings → AI agent → The model reads pictures).";
+
 /// A tool the model called, as it is shown.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ToolUse {
@@ -85,6 +90,10 @@ pub struct ToolUse {
     pub args: Map<String, Value>,
     /// what it gave, or what it refused with; none while it runs, or waits for the user
     pub result: Option<Result<String, String>>,
+    /// the picture of a web page it gave the model, as a file of the session's own (its
+    /// name: `Agent::shot`), where one was given and could be kept
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<String>,
 }
 
 impl ToolUse {
@@ -233,14 +242,14 @@ impl Session {
     }
 
     /// The tool that waits for its answer has it.
-    fn answered(&mut self, given: Result<String, String>) {
+    fn answered(&mut self, given: Result<String, String>, shot: Option<String>) {
         if let Some(Item::Tool(tool)) = self
             .items
             .iter_mut()
             .rev()
             .find(|i| matches!(i, Item::Tool(ToolUse { result: None, .. })))
         {
-            tool.result = Some(given);
+            (tool.result, tool.shot) = (Some(given), shot);
         }
         (self.asking, self.input) = (None, None);
         self.rev += 1;
@@ -689,12 +698,23 @@ impl Agent {
             return false;
         }
         let s = &mut self.session;
+        // (the pictures the tools after it gave go with them)
+        if let Some(vault) = s.vault.as_deref() {
+            for gone in &s.items[item.min(s.items.len())..] {
+                if let Item::Tool(ToolUse {
+                    shot: Some(name), ..
+                }) = gone
+                {
+                    store::drop_shot(vault, &s.id, name);
+                }
+            }
+        }
         s.items.truncate(item);
         s.history.truncate(before);
         s.marks.retain(|(at, _)| *at < item);
         s.usage = Usage::default();
         // (what is left of it is counted anew: the endpoint's count was of all of it)
-        s.context = provider::tokens(&serde_json::to_string(&s.history).unwrap_or_default());
+        s.context = provider::size(&s.history);
         self.send(text, core)
     }
 
@@ -1242,12 +1262,36 @@ impl Agent {
 
     /// The tool the turn waits for gave `given`: the model goes on with that.
     fn answer_tool(&mut self, given: Result<String, String>) {
+        self.answer_with_picture(given, None);
+    }
+
+    /// The tool the turn waits for gave `given`, and the picture of the web page at the
+    /// address `picture` names: the model goes on with both. The picture is kept beside the
+    /// session to be shown (`Agent::shot`), as long as the session is.
+    fn answer_with_picture(
+        &mut self,
+        given: Result<String, String>,
+        picture: Option<(String, notes_core::web::Picture)>,
+    ) {
         let given = given.map(tools::bounded).map_err(tools::bounded);
+        let s = &self.session;
+        let shot = picture
+            .as_ref()
+            .and_then(|(_, picture)| store::keep_shot(s.vault.as_deref()?, &s.id, picture).ok());
         if let Some(turn) = &self.turn {
-            turn.answer(given.clone());
+            turn.answer(turn::Given {
+                result: given.clone(),
+                picture,
+            });
         }
         self.pending = None;
-        self.session.answered(given);
+        self.session.answered(given, shot);
+    }
+
+    /// Where the picture `tool` gave is kept, where it gave one: for a frontend to show.
+    pub fn shot(&self, tool: &ToolUse) -> Option<PathBuf> {
+        let s = &self.session;
+        store::shot(s.vault.as_deref()?, &s.id, tool.shot.as_deref()?)
     }
 
     /// Make the change `edit`, and tell the model that it is made — where the file is still
@@ -1395,6 +1439,7 @@ impl Agent {
             name: name.clone(),
             args: args.clone(),
             result: None,
+            shot: None,
         }));
         self.session.rev += 1;
         match name.as_str() {
@@ -1749,10 +1794,17 @@ impl Agent {
                 "Web access is turned off: the tools of the web cannot be used now.".into(),
             ));
         }
-        let call = match tools::plan_web(name, args, &core.stored) {
+        let mut call = match tools::plan_web(name, args, &core.stored) {
             Ok(call) => call,
             Err(refused) => return self.answer_tool(Err(refused)),
         };
+        // (a picture a model that reads none asks for anyway: the page comes without it,
+        // and the model is told why — `watch`)
+        let unshot = call.shot != notes_core::web::Shot::None && !self.endpoint.vision;
+        if unshot {
+            call.shot = notes_core::web::Shot::None;
+            call.unshot = true;
+        }
         if call.reads_on
             && let Some((_, page)) = self
                 .web_page
@@ -1814,6 +1866,7 @@ impl Agent {
         let request = notes_core::web::Request {
             local: call.local,
             engine: call.engine.clone(),
+            screenshot: call.shot,
             ..notes_core::web::Request::page(&call.url)
         };
         match core.web.as_mut().filter(|_| core.stored.agent_web) {
@@ -1897,10 +1950,19 @@ impl Agent {
                 };
                 match taken {
                     None => {}
-                    Some(Ok(page)) => {
+                    Some(Ok(mut page)) => {
+                        if call.unshot {
+                            page.shot = Some(Err(NO_VISION.into()));
+                        }
                         let given = tools::web_page(&page, call);
+                        // (the page is held for its text: a picture goes with this answer
+                        // alone)
+                        let picture = page.shot.take().and_then(Result::ok);
+                        let picture = picture
+                            .filter(|_| given.is_ok())
+                            .map(|picture| (call.url.clone(), picture));
                         self.web_page = Some((call.url.clone(), page));
-                        self.answer_tool(given);
+                        self.answer_with_picture(given, picture);
                     }
                     // (the host says why, in a sentence of its own: `notes_web::Host`)
                     Some(Err(why)) => self.answer_tool(Err(why)),
@@ -2147,27 +2209,26 @@ impl Agent {
             turn::Up::Step { messages, usage } => {
                 // how full the context is: the endpoint's count of this request and what it
                 // answered, and what the tools gave on top; all of it estimated where it counts nothing
-                let size = |ms: &[&Message]| {
-                    if ms.is_empty() {
-                        0
-                    } else {
-                        provider::tokens(&serde_json::to_string(ms).unwrap_or_default())
-                    }
-                };
                 s.context = match usage.context {
                     Some(counted) => {
                         counted
-                            + size(
-                                &messages
+                            + provider::size(
+                                messages
                                     .iter()
-                                    .filter(|m| matches!(m, Message::User { .. }))
-                                    .collect::<Vec<_>>(),
+                                    .filter(|m| matches!(m, Message::User { .. })),
                             )
                     }
-                    None => s.context + size(&messages.iter().collect::<Vec<_>>()),
+                    None => s.context + provider::size(&messages),
                 };
                 s.waiting = None;
                 s.history.extend(messages);
+                // (as the turn holds it: `turn::Worker::rounds`; a picture dropped is
+                // counted no longer)
+                let pictures = |h: &[Message]| h.iter().flat_map(Message::images).count();
+                let before = pictures(&s.history);
+                provider::drop_old_pictures(&mut s.history);
+                let dropped = (before - pictures(&s.history)) as u64;
+                s.context = s.context.saturating_sub(dropped * provider::PICTURE_TOKENS);
                 s.partial.clear();
                 s.usage = usage;
                 s.rev += 1;

@@ -18,6 +18,9 @@ serde.workspace = true
 serde_json.workspace = true
 # a picture in a line of `proto` (the version the build has already)
 base64 = "0.22.1"
+# a picture of a page brought within the bounds of what goes to the model (`picture`): the
+# version the window has already, with what is needed here alone: PNG in, PNG or JPEG out
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 # folders of a test's own, gone again at its end (`test_hooks::TestDir`)

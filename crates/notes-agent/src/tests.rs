@@ -70,6 +70,7 @@ impl App {
                 context_size: None,
                 effort,
                 compact_at: None,
+                vision: false,
             },
             "sk-test".into(),
         );
@@ -1402,6 +1403,7 @@ fn the_endpoint_is_kept_in_the_settings() {
         context_size: Some(64000),
         effort: Effort::Low,
         compact_at: None,
+        vision: false,
     };
     // (taken without its key, which is the password store's to give: no test asks that)
     let taken: Endpoint = serde_json::from_value(app.core.stored.agent.clone()).unwrap();

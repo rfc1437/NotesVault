@@ -38,6 +38,9 @@ ureq = "3.5"
 # What rig's futures are run and fed with on the worker thread: an executor that is no
 # runtime, and channels a thread can fill. rig brings the crate anyway.
 futures = "0.3"
+# A picture of a web page goes to the endpoint in base64 (`turn::picture_given`): the
+# version `notes-web` has, nothing new in the build.
+base64 = "0.22.1"
 
 [dev-dependencies]
 # a data folder and vault folders of a test's own

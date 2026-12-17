@@ -210,6 +210,33 @@ pub fn run_folder(name: &str) -> PathBuf {
     dir
 }
 
+/// A shell script at `path` that can be run (`#!/bin/sh`, then `script`), written by a
+/// process of its own. Written here, the file would be open for writing in this process for
+/// a moment, and a program another test thread starts in that moment holds it so until it
+/// runs: running the script then fails with "Text file busy" (`ETXTBSY`).
+#[cfg(unix)]
+pub fn program(path: &Path, script: &str) -> PathBuf {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all(format!("#!/bin/sh\n{script}\n").as_bytes())
+        .unwrap();
+    drop(input);
+    assert!(
+        child.wait().unwrap().success(),
+        "{} not written",
+        path.display()
+    );
+    path.to_path_buf()
+}
+
 /// `dir` removed with all that is in it, folders a test made read-only too (made writable
 /// first); fine where it is not there. What stands there in place of a folder (a file, a
 /// link: a test may have put one where a folder would go) is removed as it is.

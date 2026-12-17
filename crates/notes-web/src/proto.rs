@@ -59,24 +59,28 @@ pub enum FromHelper {
     Loaded { url: String },
     /// What the script gave, as JSON text.
     Value { json: String },
-    /// The picture, PNG in base64 (`FromHelper::shot`, `FromHelper::png`).
-    Shot { png: String },
+    /// The picture, PNG in base64 (`FromHelper::shot`, `FromHelper::png`), and the address
+    /// the page stood at while it was taken.
+    Shot { png: String, url: String },
     /// What was asked could not be done: why, in a sentence.
     Failed { text: String },
 }
 
 impl FromHelper {
-    /// The answer that gives the picture `png`.
-    pub fn shot(png: &[u8]) -> FromHelper {
+    /// The answer that gives the picture `png` of the page at `url`.
+    pub fn shot(png: &[u8], url: &str) -> FromHelper {
         FromHelper::Shot {
             png: base64::engine::general_purpose::STANDARD.encode(png),
+            url: url.into(),
         }
     }
 
     /// The picture of a `Shot`, as bytes; none for anything else, or text that is no base64.
     pub fn png(&self) -> Option<Vec<u8>> {
         match self {
-            FromHelper::Shot { png } => base64::engine::general_purpose::STANDARD.decode(png).ok(),
+            FromHelper::Shot { png, .. } => {
+                base64::engine::general_purpose::STANDARD.decode(png).ok()
+            }
             _ => None,
         }
     }
@@ -86,10 +90,17 @@ impl FromHelper {
         match self {
             FromHelper::Loaded { url } => crate::Event::Loaded { url },
             FromHelper::Value { json } => crate::Event::Value(Ok(json)),
-            shot @ FromHelper::Shot { .. } => crate::Event::Shot(
-                shot.png()
-                    .ok_or_else(|| "The picture could not be read.".to_string()),
-            ),
+            shot @ FromHelper::Shot { .. } => {
+                let bytes = shot.png();
+                let FromHelper::Shot { url, .. } = shot else {
+                    unreachable!("a shot")
+                };
+                crate::Event::Shot(
+                    bytes
+                        .map(|bytes| crate::Taken { url, bytes })
+                        .ok_or_else(|| "The picture could not be read.".to_string()),
+                )
+            }
             FromHelper::Failed { text } => crate::Event::Failed(text),
         }
     }
@@ -157,7 +168,7 @@ mod tests {
             FromHelper::Value {
                 json: "{\"title\":\"A\\nB\"}".into(),
             },
-            FromHelper::shot(&png),
+            FromHelper::shot(&png, "https://example.org/"),
             FromHelper::Failed {
                 text: "The driver did not answer.".into(),
             },
@@ -173,13 +184,21 @@ mod tests {
             line(&ToHelper::Shoot { whole: true }),
             "{\"shoot\":{\"whole\":true}}"
         );
-        assert_eq!(FromHelper::shot(&png).png(), Some(png.to_vec()));
+        let url = "https://example.org/a";
+        assert_eq!(FromHelper::shot(&png, url).png(), Some(png.to_vec()));
         assert_eq!(
-            FromHelper::shot(&png).event(),
-            crate::Event::Shot(Ok(png.to_vec()))
+            FromHelper::shot(&png, url).event(),
+            crate::Event::Shot(Ok(crate::Taken {
+                url: url.into(),
+                bytes: png.to_vec()
+            }))
         );
         assert!(matches!(
-            FromHelper::Shot { png: "%%".into() }.event(),
+            FromHelper::Shot {
+                png: "%%".into(),
+                url: url.into()
+            }
+            .event(),
             crate::Event::Shot(Err(_))
         ));
         assert_eq!(parse::<FromHelper>("not json"), None);

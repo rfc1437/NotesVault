@@ -173,7 +173,10 @@ What the helper does for each message: `Load` — `POST /url`, then `GET /url` (
 after redirects). `Eval` — `POST /execute/sync` with the script as `return (…)()`; a result
 of 1 MB came back in 66 ms. `Shoot` — `GET /screenshot` for the view,
 `GET /element/<html>/screenshot` for the whole page (16 800 px high came in 190 ms; cut to
-the height cap in `notes-web`, with `image`).
+the height cap in `notes-web`, with `image`). **Changed in WEBSCRAPEPLAN step 4:** the
+Ladybird of 2026-12 cuts the element's picture to the window (1280 × 800 came back for a
+long page); the helper makes the window as tall as the page (at most `WHOLE_MAX`) for the
+picture of the view, and gives it its size back after.
 
 The waiting of 800 ms and the time limits are the state machine's (WEBSCRAPEPLAN §5.2); a
 limit hit ends the helper and with it driver and browser.

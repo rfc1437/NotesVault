@@ -4459,6 +4459,7 @@ dependencies = [
 name = "notes-agent"
 version = "0.4.2"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "notes-core",
  "notes-script",
@@ -4602,6 +4603,7 @@ name = "notes-web"
 version = "0.4.2"
 dependencies = [
  "base64 0.22.1",
+ "image",
  "notes-core",
  "serde",
  "serde_json",
