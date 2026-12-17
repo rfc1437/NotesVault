@@ -34,10 +34,19 @@ never built.** The docs say what each system has (step 12).
   are tested with the stub endpoint only; on macOS the app itself never ran a request.
   **The AUR binary of Obscura** (`obscura-browser-bin`): the docs name it, only a build from
   its sources (`v0.2.9`) was tried. macOS 11 (the oldest the app runs on) was not tried.
-- **Review findings declined by whoever leads** (the rule below: a case no real use meets),
-  both of step 4, round 2, and the reason given was only that rule: a setting switched
-  off while a turn runs; the text of a page still given where the page moves to a refused
-  address while its picture is taken (the picture is not given, §9 step 4). Accepted as limits and written in the docs: Windows frames not
+- **Review findings declined by whoever leads** (the rule below: a case no real use meets).
+  Of the first steps: a "loaded" that arrives after the time limit; two PID namespaces
+  sharing one runtime folder; a release built with `--all-features`; an apostrophe in the
+  temp folder's path. Of step 2a: asking `obscura --version` off the window's thread (it
+  is capped at 2 s, kept until the file changes, and only a broken program hangs); a
+  stealth build of Obscura cannot be told from the standard one and is taken (stealth is
+  never switched on). Of step 4: the picture setting switched off while a turn runs (a
+  turn runs under the settings it began with; from the next turn no picture leaves); the
+  text of a page still given where the page moves to a refused address while its picture
+  is taken (the text came from an allowed page, the picture is not given, §9 step 4). Of
+  step 3: a page that has loaded and then sends itself through an allowed address to a
+  refused one (the refused address is not opened, the page stays). Of the docs: a remote's
+  separate push address is not told in PRIVACY.md. Accepted as limits and written in the docs: Windows frames not
   held to the address rules, and a page's sound on Windows and macOS 11 (§9 step 3); on
   Linux the way between the first address and the last not checked (LINUXWEBVIEWPLAN §4.4).
 - **Open for the user to decide:** a build and a try on Windows before it is called
@@ -70,35 +79,29 @@ so that step 3 has only to give the picture there. A Mac is at hand since, for s
 (Beside the row: `36e1394` formatted the whole workspace, and `69e9f3c`
 makes the tests leave nothing in `/tmp`.)
 
-**To know before going on**
+**To know for work that follows**
 
-- **Obscura is installed on the machine of the work**, built from its sources
-  (`~/Projects/obscura`, tag `v0.2.9`, the standard build with `render`) into
-  `~/.local/bin/obscura`, which is on `PATH`; the app finds it there as a user's would
-  be found. Its ignored tests run beside Ladybird's (`/opt/ladybird/bin/ladybird-driver`):
-  LINUXWEBVIEWPLAN step 2a.
-- **Windows and macOS cannot be built or run on that machine** (Linux on aarch64, no other
-  target installed). The spike of §3 (points 1–3) is not run. Step 3 can be written and
-  read there, not proven: either it is done on those systems, or it is written, said to
-  be unproven in §9, and tried there before a release. The Linux-only parts (the helper,
-  `notes_web::ladybird`) are behind `cfg(target_os = "linux")` and were never compiled
-  for the other two: the first build there is their check.
-- **A browser that is kept between requests** would meet a case Linux does not have (two
-  addresses ending at the same page, one after the other, taken for "still the page
-  before"). Settled in step 3: the `wry` view is not kept either (§9).
-- **Pictures** (step 4): taken on Linux by both browsers, brought within bounds by
-  `notes_web::picture::fit`, given to the agent with `Page::shot`; the agent's side
-  (`screenshot`, `vision`, the two wire forms, trimming) is built for all systems. Step 3
-  has only to make `shoot` of the `wry` view give a PNG (or any form `image` reads).
-- **The docs say what Linux has** (step 9: `docs/features/agent.md` § The web,
-  `PRIVACY.md`, README, `web-viewer.md`); the rest of the web tools' docs is step 12
-  (LINUXWEBVIEWPLAN step 3 lists what it left).
-- **Limits found on the way** (in the docs since step 9): Ladybird's driver ends on an assertion where
-  its socket's path is longer than 107 bytes (the helper refuses to start it then);
-  DuckDuckGo's ad results (links to `duckduckgo.com/y.js?…`) are left out since step 2b;
-  pages are asked for in the app's language (`Settings.json` in the helper's profile).
-  Obscura asks them in English whatever the app's language (no switch), its `Sec-Ch-Ua`
-  names Chrome beside our own user agent, and page scripts run in it without a sandbox.
+- **The machines of the work.** Linux on aarch64 (Omarchy): Ladybird at
+  `/opt/ladybird/bin/ladybird-driver`, Obscura built from its sources (`~/Projects/obscura`,
+  tag `v0.2.9`, the standard build with `render`) into `~/.local/bin/obscura`, on `PATH`.
+  A Mac (macOS 26, arm64) is linked to the work for builds and runs of macOS; Obscura is
+  installed there too (Homebrew) and not used: by the user's decision macOS follows this
+  plan as written, the system's web view. No Windows machine: nothing of Windows was ever
+  compiled, and the spike of §3.1 is not run.
+- **No browser is kept between requests**, on any system (§9 step 3): each request gets a
+  new one, so nothing passes from one request to the next.
+- **Pictures** are taken by each system's browser, brought within bounds by
+  `notes_web::picture::fit`, and given to the agent with `Page::shot`; the agent's side
+  (`screenshot`, the setting that the model reads pictures, the two wire forms, trimming)
+  is the same for all systems (§9 step 4).
+- **Limits found on the way** (all in the docs): Ladybird's driver ends on an assertion
+  where its socket's path is longer than 107 bytes (the helper refuses to start it then);
+  DuckDuckGo's ad results are left out since step 2b; on Linux pages are asked for in the
+  app's language with Ladybird, in English with Obscura (no switch), on macOS and Windows
+  in the system's; Obscura's `Sec-Ch-Ua` names Chrome beside our own user agent, and page
+  scripts run in it without a sandbox; on macOS 11 and on Windows a page's sound may play.
+- **A defect met beside the work and fixed with step 12:** in a narrow notes area the
+  buttons above a note were drawn over its path, and the floating bars lay over a sidebar.
 
 **How the steps were done, and are to be done on** (the user's rules of 2026-12-16)
 
@@ -106,6 +109,9 @@ makes the tests leave nothing in `/tmp`.)
   until the reviewer approves; only then one commit, and the next step. A finding that
   is far-fetched (a case no real use meets) is declined by whoever leads, with a line
   why; one that restores a weakened test or names a real defect is taken.
+- **The reviewer reads the source and runs nothing** (the user's rule of 2026-12-17):
+  building, the gate and the tests are the implementer's, who reports their numbers. A
+  reviewer that doubts a test names it, and the implementer runs it.
 - Every failing test and every warning belongs to whoever works on the tree: there are
   no "failures that were there before".
 - The gate of a commit: `cargo fmt --all`, then `cargo clippy --workspace --all-targets
