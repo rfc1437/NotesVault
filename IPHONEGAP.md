@@ -4,9 +4,6 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window.
 
-> **Status.** The app is built, passes its tests in the iPhone and iPad simulator
-> (`apple/sim.bash`) and was tried by hand on a device. It is not released.
-
 **Supported** works as in the window. **Different** works, but in another way: the row says
 how. **Not supported** is not there: the row says what is shown instead and why.
 
@@ -40,7 +37,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Search in all files | left sidebar | a sheet (below) |
 | Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed, nor is the folder a clone is being made in. **Clone a repository** is the second button of the list (below) |
 | Vault preferences of a vault that is not open | in the vault manager | the folders of the open vault only, in the settings |
-| File tree | drag and drop to move | a long press opens the menu of one row (open in new tab, bookmark, rename, move, delete; new note and new folder in a folder); **Move file to…** lists the folders to choose from. No drag and drop: with a drag on the rows, the app did not come to rest after a row's menu was used (seen in the simulator), so none was built |
+| File tree | drag and drop to move | a long press opens the menu of one row (open in new tab, bookmark, rename, move, delete; new note and new folder in a folder); **Move file to…** lists the folders to choose from. No drag and drop |
 | Git colours in the file tree | the name in the colour of its change | the letter git marks the change with, in a colour, at the end of the row; a dot for a folder with a changed file in it |
 | Bookmarks | a panel of the left sidebar | a section above the file tree; a swipe removes one |
 | Tabs | a strip; reordered by dragging; split panes, stacked tabs | iPad: a strip above the file. iPhone: a list behind the button that counts them. Not reordered; nothing is dropped on them |
@@ -51,11 +48,11 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Readable line length | a column of a readable width | the same, as a fixed width |
 | Errors | a message in the window | an alert, one at a time. The message about a save that failed goes by itself once the file is written |
 | A file changed on disk and here | a dialog: **Reload** or **Overwrite** | an alert with the same two answers and the core's words |
-| Keys | hotkeys for everything, set by the user | with a keyboard attached the keys of the core's list (`command::catalogue`): `⌘N`, `⌘E`, `⌘G`, `⌘T`, `⌘W`, and the app's own `⌘P` (command palette), `⌘O` (quick switcher), `⇧⌘F` (search), listed by the system while `⌘` is held; and the keys of the editor (below). None can be changed. Not there: the window's other keys (zoom, tabs by number, back and forward). Whether the system keeps one of these keys for itself on a device (`⌘W`) was not tried on a device |
+| Keys | hotkeys for everything, set by the user | with a keyboard attached the keys of the core's list (`command::catalogue`): `⌘N`, `⌘E`, `⌘G`, `⌘T`, `⌘W`, and the app's own `⌘P` (command palette), `⌘O` (quick switcher), `⇧⌘F` (search), listed by the system while `⌘` is held; and the keys of the editor (below). None can be changed. Not there: the window's other keys (zoom, tabs by number, back and forward). |
 | Where the app starts | the tabs of the last session | the same; on an iPhone in the file that was shown, with the file tree one step back |
 | `notesvault://` links | open, new, search, daily; a link whose vault name several vaults have asks which | the same four, handed over by the system (the app has the URL scheme). Only a vault of the app's list is opened: a link that names another, or a folder by its path, says so and does nothing. No question: no two vaults of Documents have one name. **Copy NotesVault URL** is in the menu of a file and in the palette |
 | iPad | | the file tree beside the file, the inspector beside a note; both are shown at the next start as they were left (kept by the app, not in the vault). In a narrow window the iPad shows what the iPhone shows |
-| Pointer (iPad) | hover previews of links, tooltips | rows and buttons are highlighted under the pointer, a secondary click opens the menu of a long press. No previews, no tooltips. Not tried on a device |
+| Pointer (iPad) | hover previews of links, tooltips | rows and buttons are highlighted under the pointer, a secondary click opens the menu of a long press. No previews, no tooltips |
 | App icon | | the icon of the window, square (the system rounds it) |
 | Quitting with unsaved work | asked | never asked: everything is saved when the app leaves the foreground (the notes, the tabs, the settings) |
 
@@ -137,7 +134,7 @@ key at their edge does and how the editor grows over the blocks beside it are th
 | Find and replace | through the whole note | through the lines of the open block only, and not at all while no block is open: to look through the whole note, switch to Source mode |
 | A line a search or the outline leads to | scrolled to, opened | scrolled to; a block that was open is left, the block of the line is not opened. A line of the front matter is the properties |
 | Properties editor | a row for each: tags and lists as chips, a date picker, a link to the daily note of a date, **+ Add property** | a row for each: a line of text (a list or tags as its items between commas; a date typed as `YYYY-MM-DD`, refused with the core's words where it is none), a switch for a checkbox, what the editor has no form for as it is written. The name of a property opens a menu with its types and **Remove property**; **+ Add property** below them, **Add file property** in the palette. No chips, no date picker, no link to the daily note |
-| Typing in a long note | the block's lines alone change | the same for what is drawn, but the app asks the core for the whole note again after each keystroke (without its backlinks, which are not read for it): not measured in a long note, and not tried on a device |
+| Typing in a long note | the block's lines alone change | the same for what is drawn, but the app asks the core for the whole note again after each keystroke (without its backlinks, which are not read for it) |
 
 ## Search and the inspector
 
@@ -200,7 +197,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#pictures-and-other-
 | Insert Attachment… | a file dialog | the document picker of the system (the Files app), several files at once |
 | A picture of the photo library | none | **Insert Photo…**: the photo picker of the system; the app has no access to the library |
 | Paste a picture | `Ctrl+V` | **Paste** in the editor (Source mode, or the open block of Live Preview) where the pasteboard holds a picture and no text |
-| Drop a file | onto the window; onto a canvas a card | onto a note (iPad); written, not tried: a drop cannot be made in the tests. What offers an address (a link, a picture dragged from a web page) is no file and is not taken. Nothing is dropped onto a canvas: a note or file becomes a card by **Add note** |
+| Drop a file | onto the window; onto a canvas a card | onto a note (iPad). What offers an address (a link, a picture dragged from a web page) is no file and is not taken. Nothing is dropped onto a canvas: a note or file becomes a card by **Add note** |
 | Where an attachment's embed goes | at the cursor, else at the end of the note | the same |
 | Open File… with a file outside the vault | copied and opened in a tab | not there: files come in through the Files app or as attachments of a note |
 
@@ -253,7 +250,7 @@ written as the window writes it.
 | A group | moved by its top strip, alone | the same: the cards inside it stay where they are |
 | A file that is no canvas | "could not be read", left as it is | the same, and the bar does nothing |
 | Palette | **Create new canvas** | that, and while a canvas is shown what its bar does, as **Canvas: …** |
-| Pencil, pointer | | a Pencil is a finger; nothing is shown under a pointer that hovers. Not tried on a device |
+| Pencil, pointer | | a Pencil is a finger; nothing is shown under a pointer that hovers |
 
 ## Graph
 
@@ -271,8 +268,7 @@ graph, no filters, no groups, no settings.
 | Names | when zoomed in, and for the dot under the pointer | when zoomed in (from 60 % on; the graph opens at 100 %) |
 | The note looked at | in the accent colour | the same |
 | While it arranges itself | a step each frame | the same, until it rests; not while another tab is shown, the file tree lies over it (iPhone) or the app is not in front |
-| VoiceOver | | the notes whose dots are in sight are named and opened, once the graph rests. Not heard: not tried on a device |
-| A large vault | | not tried beyond the simulator's small ones |
+| VoiceOver | | the notes whose dots are in sight are named and opened, once the graph rests |
 
 ## Under all of it
 
@@ -311,13 +307,13 @@ What differs wherever it shows, because of how the app stands on the core
 | --- | --- | --- | --- |
 | PDF | pages drawn by `hayro` | PDFKit | text can be selected and searched; how a page looks may differ in details between the two |
 | Pictures | the `image` crate | ImageIO for png, jpg, gif, webp, bmp, tiff, ico; Rust for `qoi` and `pnm`/`pbm`/`pgm`/`ppm` | AVIF and HEIC pictures, which the window does not show, may show here; an animated GIF shows its first picture |
-| SVG | `resvg` | `resvg`, as pixels | the same: shapes and text, no pictures inside it, no scripts or animations. Text is drawn with the system's fonts, read from the system's font folder (seen in the simulator; not tried on a device). A font family the system has not is replaced by another |
-| Audio | `rodio` | AVFoundation | the formats are the system's: `ogg`, `flac` in `webm` and others the window plays may not play (a `wav` was played in the simulator; no other format was tried) |
+| SVG | `resvg` | `resvg`, as pixels | the same: shapes and text, no pictures inside it, no scripts or animations. Text is drawn with the system's fonts, read from the system's font folder. A font family the system has not is replaced by another |
+| Audio | `rodio` | AVFoundation | the formats are the system's: `ogg`, `flac` in `webm` and others the window plays may not play |
 | Workbooks, documents, presentations | the core's own tables, text and outline | Quick Look | the file is shown as the system shows it, behind **Quick Look** in its tab; an embed of one in a note is its name |
 | Other files | **Open in default app** | Quick Look and the share sheet | **Share** is above every file and in the palette |
 | Map layout of a base | web map tiles | MapKit | Apple's map in place of the tiles; no tile server setting |
 | Strings | `i18n` | `i18n` | none |
-| Secrets | the system's store | the Keychain of the device | not shared with the desktop; the app's own items, not synchronised with iCloud, readable while the device is unlocked. Written, read back and removed in the simulator |
+| Secrets | the system's store | the Keychain of the device | not shared with the desktop; the app's own items, not synchronised with iCloud, readable while the device is unlocked |
 
 ## Different, because of the device
 

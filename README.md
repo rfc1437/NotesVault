@@ -381,12 +381,13 @@ compiles the Swift code. The first build takes minutes: OpenSSL is built from so
 crates that ask for it on iOS.
 
 On Linux the window needs a C toolchain and a few libraries to build; on Ubuntu 24.04:
-`sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev
-libfontconfig1-dev`. The terminal program alone (`cargo build --release -p notes-tui`) needs
-none of them, only Rust. At run time `notes-vault-tui` needs only the C runtime (`libc`,
-`libm`, `libgcc_s`);
-`notes-vault` needs ALSA's `libasound.so.2` even for `--tui` (display and GPU libraries are
-loaded only when a window opens).
+`sudo apt install build-essential pkg-config libssl-dev libasound2-dev libwayland-dev
+libxkbcommon-dev libfontconfig1-dev`. The terminal program alone (`cargo build --release -p
+notes-tui`) needs only the first three of them: git is built in (libgit2, a C library) and
+speaks HTTPS through the system's OpenSSL. At run time `notes-vault-tui` needs the C runtime
+(`libc`, `libm`, `libgcc_s`) and OpenSSL (`libssl.so.3`, `libcrypto.so.3`);
+`notes-vault` needs ALSA's `libasound.so.2` as well, even for `--tui` (display and GPU
+libraries are loaded only when a window opens).
 
 On Windows `notes-vault.exe` is a GUI program, so the shell does not wait for
 `notes-vault --tui`: use `notes-vault-tui.exe`, a console program, or `start /wait notes-vault
