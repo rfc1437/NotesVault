@@ -1,6 +1,6 @@
 import XCTest
 
-/// What A11 of IPHONEPLAN.md added: the sidebars of an iPad as they were left, the keys of
+/// The finish of the app: the sidebars of an iPad as they were left, the keys of
 /// the core's list and where the palette shows them, and `notesvault://` links.
 final class FinishTests: XCTestCase {
     override func setUp() {

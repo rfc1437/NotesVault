@@ -1,6 +1,6 @@
 import XCTest
 
-/// The search and what is beside a note (A5 of IPHONEPLAN.md): the search in all files
+/// The search and what is beside a note: the search in all files
 /// opens a note at a line, a tag searches, the inspector lists what the core knows about
 /// a note, a snapshot is put back, a template goes in, the daily, the unique and a random
 /// note are shown, and the note composer extracts and merges.

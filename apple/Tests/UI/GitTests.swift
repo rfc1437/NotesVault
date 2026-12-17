@@ -1,6 +1,6 @@
 import XCTest
 
-/// Git as a user does it (A6 of IPHONEPLAN.md): a repository begun, a commit with who
+/// Git as a user does it: a repository begun, a commit with who
 /// makes it, the colours and letters of what changed, the history and the changes of a
 /// file; a clone, a push and a pull against a remote that is a folder of the test's own
 /// (no network), with somebody else pushing to it (`Hooks.otherSide` of the app); a merge

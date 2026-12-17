@@ -1,6 +1,6 @@
 import XCTest
 
-/// The shell of the app (A1 of IPHONEPLAN.md), as a user drives it: vaults, the file tree,
+/// The shell of the app, as a user drives it: vaults, the file tree,
 /// tabs, the palette and the quick switcher, the settings, messages, and what is kept when
 /// the app is left.
 final class ShellTests: XCTestCase {

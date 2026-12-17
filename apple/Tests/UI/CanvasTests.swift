@@ -1,6 +1,6 @@
 import XCTest
 
-/// A canvas (A9 of IPHONEPLAN.md): its cards and arrows in its tab, selected, moved,
+/// A canvas: its cards and arrows in its tab, selected, moved,
 /// resized, edited, connected, coloured, deleted and brought back, cards added, the board
 /// shown larger and smaller, a new canvas. The vault is one the test puts into the app's
 /// own Documents folder.

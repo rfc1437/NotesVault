@@ -1,6 +1,6 @@
 import XCTest
 
-/// Live Preview (A4 of IPHONEPLAN.md): a tap on a block opens its lines as Markdown with the
+/// Live Preview: a tap on a block opens its lines as Markdown with the
 /// cursor where the tap was, a tap elsewhere draws it again, writing goes on at the end of
 /// the note, the arrows of a keyboard cross from block to block and a selection runs over
 /// them, the properties are edited above the text, what is in sight stays where it is while

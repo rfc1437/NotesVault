@@ -269,7 +269,7 @@ final class Workspace {
     }
 
     /// The note `rel` holds this text now: told to the core as it is typed, which saves it
-    /// shortly after (IPHONEPLAN.md, section 6). The editor that typed it shows it already.
+    /// shortly after. The editor that typed it shows it already.
     func typed(_ new: String, in rel: String) {
         if tab?.rel == rel {
             guard new != text else { return }

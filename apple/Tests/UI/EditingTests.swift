@@ -1,6 +1,6 @@
 import XCTest
 
-/// The editor of a note (A3 of IPHONEPLAN.md): what is typed lands in the file, the core's
+/// The editor of a note: what is typed lands in the file, the core's
 /// editing aids act on the keys, what it offers is taken, the commands of the bar, the
 /// palette and the keys change the text, undo takes them back, the find steps and
 /// replaces, and a note read again under the editor is shown.

@@ -126,7 +126,7 @@ struct Zoomed: UIViewRepresentable {
 }
 
 /// A PDF in its tab (PDFKit): its pages to scroll and zoom, its text to select. A tab of
-/// its own, with nothing of SwiftUI scrolling around it (IPHONEPLAN.md, A2).
+/// its own, with nothing of SwiftUI scrolling around it.
 struct PDFTab: UIViewRepresentable {
     let path: String
 

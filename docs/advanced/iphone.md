@@ -1,8 +1,8 @@
 # The iPhone and iPad app
 
 Notes Vault for iPhone and iPad is a native app over the same core as the window and the
-[terminal app](terminal.md). It is built and tested in the simulator; it has not been run
-on a device yet and is not in the App Store: you build it from source
+[terminal app](terminal.md). It is built, tested in the simulator and tried on a device; it
+is not in the App Store: you build it from source
 ([below](#building-it)). This page describes what the app does and how.
 
 | iPad | iPhone |

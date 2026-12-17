@@ -273,10 +273,10 @@ pub(crate) fn run(
 ) {
     let _woken = Woken::new(tx);
     let documents = notes_core::vaults::real(&documents).unwrap_or(documents);
-    // (before anything asks for either folder: R7)
+    // (before anything asks for either folder)
     notes_core::settings::name_data_dir(data);
     notes_core::settings::name_base(documents.clone());
-    // nothing but the app writes its vaults (D4): none is watched, and neither an agent nor
+    // nothing but the app writes its vaults: none is watched, and neither an agent nor
     // a scripts host is installed. Git is: its workers wake this thread as every worker
     // does (`wake`), and what they read is taken in with the look that ends each turn.
     let mut core = Core::default();

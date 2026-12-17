@@ -1742,7 +1742,7 @@ pub struct VaultRow {
 /// a clone is being made in).
 pub(crate) fn vaults(host: &Host) -> Vec<VaultRow> {
     let core = &host.core;
-    // (every vault of the app is in Documents: D3)
+    // (every vault of the app is in Documents)
     let mut rows: Vec<VaultRow> = core
         .vaults
         .iter()

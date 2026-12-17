@@ -314,8 +314,8 @@ You need a recent Rust toolchain (edition 2024; the script runner's interpreter 
   nothing), which starts Ladybird or Obscura unseen for one request and ends all of it
   after, also when the app is killed. Shipped beside the others.
 - `crates/notes-ios`: what the app for iPhone and iPad calls (UniFFI), and `apple/`, that
-  app. Built and tested in the simulator, not yet run on a device or released
-  ([IPHONEPLAN.md](IPHONEPLAN.md)); see [below](#iphone-and-ipad).
+  app. Built, tested in the simulator and tried on a device, not yet released; see
+  [below](#iphone-and-ipad).
   A workspace member that `cargo build` does not make.
 
 The terminal's editor is a fork of the `edtui` crate in `vendor/edtui` (word wrap, more
@@ -347,10 +347,8 @@ run `cargo build` (with the same profile) once, and again after changing
 
 ### iPhone and iPad
 
-A native app for iPhone and iPad over the same core, built by
-[IPHONEPLAN.md](IPHONEPLAN.md). It is built and passes its tests in the iPhone and iPad
-simulator; it has not been run on a device yet and is not released (what is left is the
-plan's last phase, a pass by hand on a device). It has vaults in the app's own folder (shown
+A native app for iPhone and iPad over the same core. It is built, passes its tests in the
+iPhone and iPad simulator and was tried by hand on a device; it is not released. It has vaults in the app's own folder (shown
 in the Files app), the file tree, tabs, the command palette with the window's keys, the
 quick switcher and settings; a note in the reading view, Live Preview with the properties
 editor and Source mode, with the editing aids of the window; the search in all files, the

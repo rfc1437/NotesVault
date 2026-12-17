@@ -92,8 +92,8 @@ impl Run {
     }
 }
 
-/// The R6 path through the app: nothing watches the vault, and nothing is asked of the
-/// core after the save — the repository is read again by the thread's own timing, and the
+/// A vault without a watcher, through the app: nothing is asked of the core after the
+/// save — the repository is read again by the thread's own timing, and the
 /// app is told. The tree and the panel then show the change.
 #[test]
 fn the_changes_follow_a_save_without_anything_poking() {

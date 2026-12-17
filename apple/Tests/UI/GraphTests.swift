@@ -1,6 +1,6 @@
 import XCTest
 
-/// The graph (A10 of IPHONEPLAN.md): a dot for each note of the vault, which come to
+/// The graph: a dot for each note of the vault, which come to
 /// rest; a tap on a dot opens its note, and the note that was looked at is marked; a new
 /// note has its dot. The vault is one the test puts into the app's own Documents folder.
 final class GraphTests: XCTestCase {

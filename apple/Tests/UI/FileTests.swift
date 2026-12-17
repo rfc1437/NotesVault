@@ -1,6 +1,6 @@
 import XCTest
 
-/// The files of a vault that are no notes (A7 of IPHONEPLAN.md): each kind in its tab,
+/// The files of a vault that are no notes: each kind in its tab,
 /// the preview of the system and the share sheet for the rest, and a file from outside
 /// that becomes an attachment by the vault's rules. The vault is one the test puts into
 /// the app's own Documents folder before the app starts.

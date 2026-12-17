@@ -11480,7 +11480,7 @@ public enum Command: Equatable, Hashable {
     case createVault(name: String
     )
     /**
-     * Read the whole vault again (nothing watches it: IPHONEPLAN.md, D4).
+     * Read the whole vault again (nothing watches it).
      */
     case reload
     /**

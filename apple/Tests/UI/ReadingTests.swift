@@ -1,6 +1,6 @@
 import XCTest
 
-/// The reading view of a note (A2 of IPHONEPLAN.md): every kind of block is drawn, and a
+/// The reading view of a note: every kind of block is drawn, and a
 /// tap does what the core makes of it. The vault is one the test puts into the app's own
 /// Documents folder before the app starts.
 final class ReadingTests: XCTestCase {

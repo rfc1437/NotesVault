@@ -1,6 +1,6 @@
 import XCTest
 
-/// Bases (A8 of IPHONEPLAN.md): a base in its tab in each layout, sorted, filtered and
+/// Bases: a base in its tab in each layout, sorted, filtered and
 /// grouped, its cells edited and the changes taken back, its views, and a base inside a
 /// note. The vault is one the test puts into the app's own Documents folder.
 final class BaseTests: XCTestCase {

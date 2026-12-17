@@ -2,12 +2,10 @@
 
 The iOS app is a SwiftUI frontend over the same core as the window and the terminal
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
-window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
+window.
 
-> **Status.** The app is built (all of the plan but its last phase) and passes its tests
-> in the iPhone and iPad simulator (`apple/sim.bash`). It has not been run on a device:
-> what only a device can show is the plan's last phase (A12) and is marked here as *not
-> tried on a device*. It is not released.
+> **Status.** The app is built, passes its tests in the iPhone and iPad simulator
+> (`apple/sim.bash`) and was tried by hand on a device. It is not released.
 
 **Supported** works as in the window. **Different** works, but in another way: the row says
 how. **Not supported** is not there: the row says what is shown instead and why.

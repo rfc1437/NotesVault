@@ -622,9 +622,9 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     // and while it is edited the selection made a note of its own)
     // (and what asks first in git: the panel, a commit, the remote, giving a merge up,
     // signing in, a clone, and the history of the file shown)
-    // (and what A7 shows: the share sheet and Quick Look for the file shown, and for a note
+    // (and the share sheet and Quick Look for the file shown, and for a note
     // an attachment and a photo to insert)
-    // (and A11: the link of the file shown, to copy)
+    // (and the link of the file shown, to copy)
     assert_eq!(names.len(), 54 + editor.len());
     assert!(
         names.is_sorted_by_key(|n| n.to_lowercase())
@@ -746,7 +746,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
             ask: Ask::AddProperty
         })
     );
-    // what A5 shows: the search, and for a note what is beside it and what is done with it
+    // the search, and for a note what is beside it and what is done with it
     assert_eq!(
         own(&run, "Search in all files"),
         Some(PaletteAct::Ask { ask: Ask::Search })
@@ -777,7 +777,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
         own(&run, "File recovery: Open saved snapshots"),
         Some(PaletteAct::Ask { ask: Ask::Recovery })
     );
-    // what A6 shows of git: its panel, and what is asked before git is told
+    // git: its panel, and what is asked before git is told
     assert_eq!(
         (
             own(&run, "Git: Show changes"),
@@ -810,7 +810,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
             Some(PaletteAct::Ask { ask: Ask::GitClone })
         )
     );
-    // what A7 shows: a file is shared and previewed, a note gets attachments
+    // files: a file is shared and previewed, a note gets attachments
     assert_eq!(
         (own(&run, "Share"), own(&run, "Quick Look")),
         (
@@ -2154,7 +2154,7 @@ fn a_selection_is_extracted_by_utf16_units() {
     run.end();
 }
 
-/// A11: the keys of the core's list, shown in the palette and listed for a keyboard; the
+/// The keys of the core's list, shown in the palette and listed for a keyboard; the
 /// link of a file, and what following a link does, as the window does it.
 #[test]
 fn keys_and_links() {

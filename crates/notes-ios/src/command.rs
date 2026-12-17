@@ -323,7 +323,7 @@ pub enum Command {
     CreateVault {
         name: String,
     },
-    /// Read the whole vault again (nothing watches it: IPHONEPLAN.md, D4).
+    /// Read the whole vault again (nothing watches it).
     Reload,
     /// The property `key` of the note is what `text` says, typed as its editor shows it
     /// (`Property::text`; a list as its items between commas), or is removed (none). What
