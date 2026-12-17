@@ -1,5 +1,5 @@
-//! The program that keeps the browser for one request of the agent's web tools on Linux
-//! (LINUXWEBVIEWPLAN §4.2, §9): the app starts it, says `Start`, then one message at a time
+//! The program that keeps the browser for one request of the agent's web tools on Linux:
+//! the app starts it, says `Start`, then one message at a time
 //! (`notes_web::proto`, a JSON value a line on stdin and stdout), and ends it with `End` or
 //! by closing its stdin. At `Start` it takes a session of its own and makes a folder of its
 //! own. Ladybird: it starts `ladybird-driver` on a free port of 127.0.0.1 with a profile in

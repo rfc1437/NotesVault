@@ -1,5 +1,5 @@
 //! Ladybird through its WebDriver (`ladybird-driver`, W3C WebDriver over HTTP on
-//! 127.0.0.1): what each message of the app is in calls to it (LINUXWEBVIEWPLAN §4.3).
+//! 127.0.0.1): what each message of the app is in calls to it.
 use crate::session;
 use notes_web::proto::FromHelper;
 use serde_json::{Value, json};

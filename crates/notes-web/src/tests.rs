@@ -758,12 +758,12 @@ fn the_links_of_an_engine_are_taken_apart() {
     assert!(took < Duration::from_millis(500), "{took:?}");
 }
 
-/// The script reads the fixtures as WEBSCRAPEPLAN §5.3 says, in a real browser through
-/// the helper, as the app reads a page (`notes-vault-web` built beside the tests,
-/// `cargo build -p notes-web-runner`): Ladybird, and Obscura as well where it is on `PATH`
-/// (the second browser, LINUXWEBVIEWPLAN §9): `cargo test -p notes-web -- --ignored
-/// web_extract`.
-/// (Linux alone: the browsers of Windows and macOS are the window's, WEBSCRAPEPLAN step 3)
+/// The script reads the fixtures as their tests below say, in a real browser through the
+/// helper, as the app reads a page (`notes-vault-web` built beside the tests, `cargo build
+/// -p notes-web-runner`): Ladybird, and Obscura as well where it is on `PATH` (the second
+/// browser): `cargo test -p notes-web -- --ignored web_extract`.
+/// (Linux alone: the browser of macOS and Windows is the window's web view, tried by the
+/// app's `tests/webscrape.rs`)
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs a browser: Ladybird, and notes-vault-web built"]

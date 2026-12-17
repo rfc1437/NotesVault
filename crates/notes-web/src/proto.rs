@@ -1,9 +1,9 @@
 //! What the app and the helper that drives a browser (`notes-vault-web`, Linux) tell each
-//! other: one JSON value on a line, each way (LINUXWEBVIEWPLAN §4.2). The app starts the
-//! helper for one request, says `Start`, then one message at a time, each answered once:
-//! `Load` with `Loaded`, `Eval` with `Value`, `Shoot` with `Shot` — or any of them with
-//! `Failed`. `End` (or its stdin closing) ends the browser and the helper. The helper holds
-//! no rules and no state machine: those are `crate::Host`'s.
+//! other: one JSON value on a line, each way. The app starts the helper for one request,
+//! says `Start`, then one message at a time, each answered once: `Load` with `Loaded`,
+//! `Eval` with `Value`, `Shoot` with `Shot` — or any of them with `Failed`. `End` (or its
+//! stdin closing) ends the browser and the helper. The helper holds no rules and no state
+//! machine: those are `crate::Host`'s.
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +14,7 @@ pub enum Driver {
     /// Ladybird, through its WebDriver (`ladybird-driver`)
     Ladybird,
     /// Obscura, run once for the request (`obscura fetch`): it loads, runs the script and
-    /// takes the picture in one go, so it is told those at `Start` (LINUXWEBVIEWPLAN §9)
+    /// takes the picture in one go, so it is told those at `Start`
     Obscura,
 }
 

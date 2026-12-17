@@ -1,12 +1,21 @@
-//! The browser on Linux: Ladybird, or Obscura (LINUXWEBVIEWPLAN §9, `crate::obscura`),
-//! driven by the helper `notes-vault-web` beside the app (LINUXWEBVIEWPLAN §4). Ladybird is
-//! used where both are found, unless the settings pick Obscura (`Settings::web_browser`);
-//! the one found alone is used either way. One helper for each request: started where the host needs a
-//! browser, told `Start` and then each step of the request (`crate::proto`), and ended
+//! The browser on Linux: Ladybird, or Obscura (`crate::obscura`), driven by the helper
+//! `notes-vault-web` beside the app. Ladybird is used where both are found, unless the
+//! settings pick Obscura (`Settings::web_browser`); the one found alone is used either way.
+//! One helper for each request: started where the host needs a browser, told `Start` and
+//! then each step of the request (`crate::proto`), and ended
 //! where the host lets the browser go — its stdin closed, and killed where it is not gone a
 //! second after. Its lines are read on a thread of their own, which wakes the frontend; the
 //! helper is started and ended on another. Nothing here waits on the app's thread, and
 //! the app links no HTTP client for it: that is the helper's.
+//!
+//! Why Ladybird and not an unseen Chrome (both were tried, 2026-12): the search engines
+//! answer Ladybird (DuckDuckGo, Brave, Startpage, Bing, Wikipedia), and all but Wikipedia
+//! refused Chrome's headless mode, which also calls Google at every start; Ladybird calls
+//! nobody by itself.
+//! What it cannot do: show or stop a request, so a redirect on the way and what a page
+//! loads by itself are not held to the address rules (a proxy or PAC file as a fence was
+//! tried and loads nothing in its version of 2026-12): only the address asked for and the
+//! one the page ended at are checked (`notes_core::web::allowed_end`).
 use crate::proto::{self, Driver, FromHelper, ToHelper};
 use crate::{Browser, Event, Host, Start};
 use notes_core::app::Core;

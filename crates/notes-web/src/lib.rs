@@ -1,9 +1,9 @@
-//! The web for the agent: a page loaded in a browser, and read as Markdown
-//! (WEBSCRAPEPLAN §5.2). The core asks for pages by its `notes_core::web::Host`; the `Host`
-//! here is one on a `Browser` — a `wry` view in the window on Windows and macOS, Ladybird
-//! started for each request on Linux (LINUXWEBVIEWPLAN) — and keeps what is the same for
-//! every browser: one request at a time, its time limits, the rules of the addresses, and
-//! the script that reads a page (`EXTRACT`).
+//! The web for the agent: a page loaded in a browser, and read as Markdown. The core asks
+//! for pages by its `notes_core::web::Host`; the `Host` here is one on a `Browser` — a
+//! `wry` view in the window on Windows and macOS, Ladybird or Obscura started for each
+//! request on Linux (`ladybird`) — and keeps what is the same for every browser: one
+//! request at a time, its time limits, the rules of the addresses, and the script that
+//! reads a page (`EXTRACT`).
 //!
 //! Nothing here waits. A browser is told what to do and says what happened when it is
 //! asked (`Browser::poll`); the frontend pumps the host (`Host::pump`) when it was woken,
@@ -25,7 +25,7 @@ mod rules;
 mod tests;
 
 /// The script that reads a page: a function, called as `(…)()`, that gives
-/// `JSON.stringify({title, url, markdown})` — or `{error}` (WEBSCRAPEPLAN §5.3).
+/// `JSON.stringify({title, url, markdown})` — or `{error}`.
 pub const EXTRACT: &str = include_str!("extract.js");
 
 /// The script as a browser runs it: the function, called — every page read alike.
@@ -56,8 +56,8 @@ pub const SCALING: Duration = Duration::from_secs(10);
 /// How often the host wants to be pumped while it does that: its thread wakes nobody.
 const SCALING_LOOK: Duration = Duration::from_millis(20);
 
-/// How tall a picture of a whole page is at most, as the browser takes it, in pixels
-/// (WEBSCRAPEPLAN §5.2): the height a picture is cut at (`picture::fit`).
+/// How tall a picture of a whole page is at most, as the browser takes it, in pixels: the
+/// height a picture is cut at (`picture::fit`).
 pub const WHOLE_MAX: u32 = notes_core::web::SHOT_HEIGHT;
 
 /// How much of the Markdown of a page is held at most, in characters, as the script cuts it.
@@ -67,7 +67,7 @@ pub const MARKDOWN_MAX: usize = 400_000;
 /// to give (Linux: Ladybird or Obscura, `ladybird::setup`), by the settings as they stand and again
 /// where they change. The window calls it once its settings are read, the terminal at its
 /// start; each pumps the host through `Core::tick`. Elsewhere it gives nothing here (the
-/// window of Windows and macOS has its own: WEBSCRAPEPLAN §5.2a).
+/// window of Windows and macOS installs its own, `src/webscrape.rs` of the app).
 pub fn install(core: &mut notes_core::app::Core) {
     #[cfg(target_os = "linux")]
     {
@@ -175,8 +175,8 @@ pub struct Host<B: Browser> {
     tickets: u64,
     /// the address the last page of the browser there is was asked by, and the one it
     /// ended at: a page that is still that one where another was asked for is none of the
-    /// next request's (a browser that is kept once went on showing the page before:
-    /// LINUXWEBVIEWPLAN §7)
+    /// next request's (a kept Ladybird was seen still showing the page before when the
+    /// next was asked for)
     last: Option<(String, String)>,
 }
 

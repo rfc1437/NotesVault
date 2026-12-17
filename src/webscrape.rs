@@ -1,6 +1,6 @@
-//! The agent's web tools in the window on macOS and Windows (WEBSCRAPEPLAN §5.2a): a
-//! `notes_web::Browser` on an unseen `wry` view of the window — WebKit on macOS, WebView2
-//! on Windows — under `notes_web`'s host, as Ladybird and Obscura are on Linux.
+//! The agent's web tools in the window on macOS and Windows: a `notes_web::Browser` on an
+//! unseen `wry` view of the window — WebKit on macOS, WebView2 on Windows — under
+//! `notes_web`'s host, as Ladybird and Obscura are on Linux.
 //!
 //! A view is made for each request and goes with it (the host keeps none: `KEEP`), in a
 //! store of its own that is kept in memory alone (`with_incognito`): no cookie, storage or
@@ -21,7 +21,8 @@ use wry::raw_window_handle::HasWindowHandle;
 
 /// How long a view is kept after its request: not at all. A view kept would hold the
 /// cookies and storage of the page before for the next, and could show it for the next
-/// one where two addresses end at the same page (WEBSCRAPEPLAN §9, step 3).
+/// one where two addresses end at the same page. A view costs little (example.com took
+/// 1.1 s in all on macOS).
 const KEEP: Duration = Duration::ZERO;
 
 /// The size of the view, in points: what a picture of the window shows.
@@ -355,7 +356,9 @@ fn snap(
 
 /// The same on Windows: WebView2's DevTools call `Page.captureScreenshot`, beyond the view
 /// where all of the page is asked for.
-// (written to the plan, never compiled nor run: WEBSCRAPEPLAN §9, step 3)
+// (never compiled nor run: no Windows was at hand when it was written, and its first build
+// is its check. To try there before it is called supported: that a view outside the
+// window loads, runs its timers and is captured, and whether a page's sound plays)
 #[cfg(target_os = "windows")]
 fn snap(
     view: &wry::WebView,

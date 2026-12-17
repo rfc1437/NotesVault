@@ -1,7 +1,7 @@
-//! The rules of single search engines for the script that reads a page (`EXTRACT`,
-//! LINUXWEBVIEWPLAN 2b): what of a page of an engine's results is left out. Each engine
-//! with rules has a script of its own beside the others (`rules/<engine>.js`), so that one
-//! is added or changed without touching the others or the common reading.
+//! The rules of single search engines for the script that reads a page (`EXTRACT`): what of
+//! a page of an engine's results is left out. Each engine with rules has a script of its
+//! own beside the others (`rules/<engine>.js`), so that one is added or changed without
+//! touching the others or the common reading.
 //!
 //! The rules are chosen by the engine a search ran on (`Request::engine`), never by the
 //! page: a page of `web_fetch`, and the results of an engine without rules, are read as

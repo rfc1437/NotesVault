@@ -1,8 +1,7 @@
-//! A picture of a page as the browser took it, made into one that may go to the model
-//! (WEBSCRAPEPLAN §5.2): at most `SHOT_WIDTH` wide (scaled down), `SHOT_HEIGHT` tall (a
-//! taller page is cut there, and said so), `SHOT_BYTES` large (PNG where that fits, else
-//! JPEG, smaller until it fits). Done on a thread of its own (`Host`): a whole page is
-//! tens of megabytes as pixels.
+//! A picture of a page as the browser took it, made into one that may go to the model: at
+//! most `SHOT_WIDTH` wide (scaled down), `SHOT_HEIGHT` tall (a taller page is cut there,
+//! and said so), `SHOT_BYTES` large (PNG where that fits, else JPEG, smaller until it
+//! fits). Done on a thread of its own (`Host`): a whole page is tens of megabytes as pixels.
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat};

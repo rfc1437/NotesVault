@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// The browser of the agent's web tools on Linux that is used where both are found
-/// (`Settings::web_browser`): the other is used where it alone is found
-/// (LINUXWEBVIEWPLAN §9).
+/// (`Settings::web_browser`): the other is used where it alone is found. Ladybird by
+/// default: a whole browser, whose pictures are true; Obscura's engine draws them
+/// approximately.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WebBrowser {
@@ -60,7 +61,7 @@ pub struct Request {
     /// at, where it is the same (`allowed_end`)
     pub local: bool,
     /// a search: the address of the results of the engine it ran on (`Engine::url`, with
-    /// `{}`), by which the rules of that engine read its page (LINUXWEBVIEWPLAN 2b); none:
+    /// `{}`), by which the rules of that engine read its page; none:
     /// a page of `web_fetch`, read as any page is
     pub engine: Option<String>,
 }
@@ -105,7 +106,7 @@ pub struct Picture {
 
 /// How wide a picture of a page is at most, in pixels: one that is wider is scaled down.
 pub const SHOT_WIDTH: u32 = 1280;
-/// How tall it is at most: a whole page that is taller is cut there (WEBSCRAPEPLAN §5.2).
+/// How tall it is at most: a whole page that is taller is cut there.
 pub const SHOT_HEIGHT: u32 = 8000;
 /// How many bytes it has at most: PNG where that fits, else JPEG, made smaller until it
 /// fits.

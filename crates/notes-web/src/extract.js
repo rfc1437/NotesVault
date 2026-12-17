@@ -1,10 +1,10 @@
 // The text of the page a browser shows, as Markdown, for the agent's `web_fetch` and
-// `web_search` (WEBSCRAPEPLAN §5.3). One synchronous function, called as `(…)()`: some
+// `web_search`. One synchronous function, called as `(…)()`: some
 // browsers do not wait for a promise, and swallow what is thrown, so everything is caught
 // here and said. It gives `JSON.stringify({title, url, markdown})`, or `{error}`.
 //
 // `drop`, where it is called with one: the rules of the search engine the page is the
-// results of (`rules.rs`, LINUXWEBVIEWPLAN 2b), a function of an element — every element
+// results of (`rules.rs`), a function of an element — every element
 // it is true for is left out with all it holds, as a hidden one is. Called without: every
 // page is read alike.
 //

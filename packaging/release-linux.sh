@@ -31,7 +31,7 @@ BINS=(notes-vault notes-vault-tui notes-vault-script notes-vault-web)
 # The libraries each program asks for itself (`NEEDED`, by name without its version; the
 # dynamic loader as ld-linux): what links one more is a decision, made here and not by a
 # dependency. The window and the terminal link no more for the agent's web tools than they
-# did before them (LINUXWEBVIEWPLAN §6): that is all the helper's, which needs the C
+# did before them: that is all the helper's, which needs the C
 # library alone. (`libz`: what libgit2 needs, where it is built into the program, as cargo
 # does it with LIBGIT2_NO_PKG_CONFIG=1 or without an installed libgit2 it can take.)
 declare -A LINKS=(

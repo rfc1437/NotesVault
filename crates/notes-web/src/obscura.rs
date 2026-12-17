@@ -1,7 +1,7 @@
-//! Obscura, the second browser on Linux (LINUXWEBVIEWPLAN §9): a headless engine the user
-//! installs, run by the helper once for each page (`obscura fetch`). Here: where it is
-//! found, the version it gives, and the name it gives the sites — ours, never one it
-//! takes on (`--stealth`, or its default, which says it is Chrome on Windows).
+//! Obscura, the second browser on Linux: a headless engine the user installs, run by the
+//! helper once for each page (`obscura fetch`). Here: where it is found, the version it
+//! gives, and the name it gives the sites — ours, never one it takes on (`--stealth`, or
+//! its default, which says it is Chrome on Windows).
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;

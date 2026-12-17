@@ -202,9 +202,9 @@ fn page_and_search(browser: WebBrowser) {
     nothing_left();
 }
 
-/// DuckDuckGo's ads are left out of its results by the rules of the engine
-/// (LINUXWEBVIEWPLAN 2b): the same search read as any page has them (the first of a few
-/// queries that do), read as a search with the engine has none, and its results.
+/// DuckDuckGo's ads are left out of its results by the rules of the engine: the same search
+/// read as any page has them (the first of a few queries that do), read as a search with
+/// the engine has none, and its results.
 #[test]
 #[ignore = "needs Ladybird, the network and notes-vault-web built"]
 fn the_ads_of_duckduckgo_are_left_out() {

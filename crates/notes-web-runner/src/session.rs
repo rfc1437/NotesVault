@@ -3,7 +3,7 @@
 //! Obscura — and their end; and the clearing of what a helper that was killed left behind.
 //!
 //! Ladybird's programs do not end by themselves when their parent does, and a death signal
-//! reaches the driver alone (LINUXWEBVIEWPLAN §7). This program's own are found by the
+//! reaches the driver alone. This program's own are found by the
 //! session they are in (`/proc/<pid>/stat`): its own from `Start` on, which no process but
 //! its descendants can be in. Those of a helper that was killed carry its **token**: a
 //! random value written into its folder, and given to the driver as an entry of
@@ -35,8 +35,8 @@ static STATE: Mutex<State> = Mutex::new(State {
 });
 
 /// All of the end, from its start to the exit: well within the second the app gives this
-/// program before it kills it (LINUXWEBVIEWPLAN §4.2), which would leave Ladybird to the
-/// next `Start`.
+/// program before it kills it (`notes_web::ladybird`'s `GONE_WAIT`), which would leave
+/// Ladybird to the next `Start`.
 const END: Duration = Duration::from_millis(700);
 /// Within the end: until when the driver may close its session (it answers in
 /// milliseconds, where it is not busy with a page that loads) …

@@ -1,5 +1,5 @@
-//! Obscura (LINUXWEBVIEWPLAN §9): a headless engine that loads a page, runs a script on it
-//! and takes its picture in one run of its own (`obscura fetch`). What each message of the
+//! Obscura: a headless engine that loads a page, runs a script on it and takes its picture
+//! in one run of its own (`obscura fetch`). What each message of the
 //! app is in runs of it: `Load` is the run, told at `Start` what to read and whether to take
 //! a picture; `Eval` and `Shoot` give what that run gave. A picture of a whole page taller
 //! than the window is a second run, the window made as tall as the page (`OBSCURA_SHOT_H`,
@@ -282,7 +282,10 @@ impl Obscura {
 }
 
 /// `script` (a function, called) in the script each run reads the page with: what it gave
-/// (or how it failed), and the page's address, kind and height — one JSON text.
+/// (or how it failed), and the page's address, kind and height — one JSON text. (Obscura
+/// gives `null` for a script that throws and waits for no promise, and where it takes a
+/// picture it prints JSON of its own in place of the value: so all of it is in one text
+/// that the script makes itself.)
 fn wrap(script: &str) -> String {
     // (on lines of their own: a comment at the script's end would take the parenthesis)
     format!(
