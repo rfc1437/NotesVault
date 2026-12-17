@@ -1,6 +1,6 @@
 [package]
 name = "notes-web"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 description = "The web for the agent of Notes Vault: a page loaded in a browser and read as Markdown, one request at a time"
 license = "MIT"

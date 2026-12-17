@@ -1,6 +1,6 @@
 [package]
 name = "notes-agent"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 description = "The agent of a Notes Vault vault: its sessions, its tools and the endpoint it talks to, on the public interface of the core"
 license = "MIT"

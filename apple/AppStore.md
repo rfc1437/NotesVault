@@ -54,7 +54,7 @@ Export compliance: the app uses only the encryption of the system (https through
 SecureTransport, the Keychain): exempt; `ITSAppUsesNonExemptEncryption` is `false` in the
 Info.plist.
 
-## Version 0.4.2
+## Version 0.4.4
 
 **Promotional text** (170)
 
