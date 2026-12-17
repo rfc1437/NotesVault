@@ -22,7 +22,7 @@ Ladybird or Obscura.** Nothing else is begun: no step is half done in the tree.
 | 4 | Linux 1.2: `crates/notes-web-runner`, the helper `notes-vault-web` | done, `ebb1318` |
 | 5 | Linux 1.3: Ladybird in the window, the setting, packaging | done, `f37da8f` |
 | 6 | Linux 2 with this plan's step 5: the terminal | done, `4d29d52` |
-| 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | done, `…` |
+| 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | done, `cae4123` |
 | 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | **next** |
 | 9 | Linux 3: the Linux docs | open |
 | 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | open |
