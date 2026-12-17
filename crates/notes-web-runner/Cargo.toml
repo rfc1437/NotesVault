@@ -1,6 +1,6 @@
 [package]
 name = "notes-web-runner"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "The program that drives Ladybird or Obscura for the web tools of Notes Vault's agent on Linux"
 license = "MIT"

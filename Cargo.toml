@@ -1,6 +1,6 @@
 [package]
 name = "notes-vault"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "A fast, local-first Markdown notes app with wiki links, graph view and canvas"
 license = "MIT"

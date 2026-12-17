@@ -1,6 +1,6 @@
 [package]
 name = "notes-tui"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "Notes Vault in the terminal: the same vault, tabs and session as the window, drawn with ratatui"
 license = "MIT"

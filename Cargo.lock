@@ -4457,7 +4457,7 @@ dependencies = [
 
 [[package]]
 name = "notes-agent"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -4471,7 +4471,7 @@ dependencies = [
 
 [[package]]
 name = "notes-content"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "calamine",
  "hayro",
@@ -4481,7 +4481,7 @@ dependencies = [
 
 [[package]]
 name = "notes-core"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "apple-native-keyring-store",
  "hayro",
@@ -4500,7 +4500,7 @@ dependencies = [
 
 [[package]]
 name = "notes-git"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "git2",
  "notes-agent",
@@ -4510,7 +4510,7 @@ dependencies = [
 
 [[package]]
 name = "notes-ios"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "image",
  "notes-core",
@@ -4523,7 +4523,7 @@ dependencies = [
 
 [[package]]
 name = "notes-script"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "notes-core",
  "ruff_python_ast",
@@ -4535,7 +4535,7 @@ dependencies = [
 
 [[package]]
 name = "notes-script-runner"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "monty",
  "monty-alloc",
@@ -4549,7 +4549,7 @@ dependencies = [
 
 [[package]]
 name = "notes-tui"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "crossterm",
  "edtui",
@@ -4568,7 +4568,7 @@ dependencies = [
 
 [[package]]
 name = "notes-vault"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -4606,7 +4606,7 @@ dependencies = [
 
 [[package]]
 name = "notes-web"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -4617,7 +4617,7 @@ dependencies = [
 
 [[package]]
 name = "notes-web-runner"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "libc",
  "notes-web",

@@ -1,6 +1,6 @@
 [package]
 name = "notes-ios"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "What the iPhone and iPad app of Notes Vault calls: the core, its content and git behind one UniFFI interface"
 license = "MIT"
