@@ -65,7 +65,7 @@ so that step 3 has only to give the picture there. A Mac is at hand since, for s
 | 9 | Linux 3: the Linux docs | done, `4f23986` |
 | 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | done, `6b28274` (§9): built and run on macOS; Windows written, never compiled nor run |
 | 11 | This plan, step 4: screenshots, `vision`, pictures in a result | done for Linux and the shared part, `425647e` (§9) |
-| 12 | This plan, step 6: the docs (§7), with the scene for the screenshot (`--view agent-web`, `docs/images/agent-web.png`) | done, hash open |
+| 12 | This plan, step 6: the docs (§7), with the scene for the screenshot (`--view agent-web`, `docs/images/agent-web.png`) | done, `a4ee064` |
 
 (Beside the row: `36e1394` formatted the whole workspace, and `69e9f3c`
 makes the tests leave nothing in `/tmp`.)
