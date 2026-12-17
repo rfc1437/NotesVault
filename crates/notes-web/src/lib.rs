@@ -17,6 +17,7 @@ pub mod ladybird;
 #[cfg(target_os = "linux")]
 pub mod obscura;
 pub mod proto;
+mod rules;
 
 #[cfg(test)]
 mod tests;
@@ -25,9 +26,19 @@ mod tests;
 /// `JSON.stringify({title, url, markdown})` — or `{error}` (WEBSCRAPEPLAN §5.3).
 pub const EXTRACT: &str = include_str!("extract.js");
 
-/// The script as a browser runs it: the function, called.
+/// The script as a browser runs it: the function, called — every page read alike.
 pub fn extract_call() -> String {
     format!("({})()", EXTRACT.trim())
+}
+
+/// The script as a browser runs it for the page of `request`: called with the rules of the
+/// engine of a search, where that engine has any (`rules`); else `extract_call`.
+pub fn extract_for(request: &Request) -> String {
+    match rules::rule_for(request) {
+        // (on lines of their own: a comment at the end of either would take what follows)
+        Some(rule) => format!("({}\n)(\n{rule}\n)", EXTRACT.trim()),
+        None => extract_call(),
+    }
 }
 
 /// How long a page may take to say it has loaded.
@@ -83,7 +94,7 @@ pub trait Browser {
     /// wants of the page beside its text (`Request::screenshot`) is told with it, for a
     /// browser that does all of it in one go.
     fn load(&mut self, request: &Request);
-    /// Run `script` on the page, a function called (`extract_call`): its value comes as
+    /// Run `script` on the page, a function called (`extract_for`): its value comes as
     /// `Event::Value`.
     fn eval(&mut self, script: &str);
     /// Take a picture of the page: what a window shows of it, or all of it (`whole`).
@@ -354,7 +365,7 @@ impl<B: Browser> Host<B> {
             Step::Loading => self.fail("The page did not load in time.".into()),
             Step::Settling => {
                 if let Some(browser) = self.browser.as_mut() {
-                    browser.eval(&extract_call());
+                    browser.eval(&extract_for(&job.request));
                 }
                 (job.step, job.since) = (Step::Extracting, now);
             }

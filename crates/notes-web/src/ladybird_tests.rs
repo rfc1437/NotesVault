@@ -368,15 +368,16 @@ fn the_host_is_put_in_place_and_kept() {
     assert_eq!(core.web_why, notes_core::web::NO_LADYBIRD_AT);
 }
 
-/// Obscura is told at its start what the request will read (the script) and the picture
-/// it wants, as the first request has them; a search with the user's own engine is said
-/// to be one.
+/// Obscura is told at its start what the request will read (the script, with the rules of
+/// its engine where it has any) and the picture it wants, as the first request has them;
+/// a search with the user's own engine is said to be one.
 #[test]
 fn obscura_is_told_what_to_read_at_its_start() {
-    for (shot, wanted) in [
-        (notes_core::web::Shot::None, None),
-        (notes_core::web::Shot::View, Some(false)),
-        (notes_core::web::Shot::Full, Some(true)),
+    let ddg = Some(notes_core::web::ENGINES[0].1.to_string());
+    for (shot, wanted, engine) in [
+        (notes_core::web::Shot::None, None, None),
+        (notes_core::web::Shot::View, Some(false), None),
+        (notes_core::web::Shot::Full, Some(true), ddg),
     ] {
         let dir = test_dir("obscura-start");
         let helper = helper(&dir, "");
@@ -394,11 +395,19 @@ fn obscura_is_told_what_to_read_at_its_start() {
             }),
             Duration::ZERO,
         );
-        let ticket = host.ask(Request {
+        let request = Request {
             screenshot: shot,
             local: true,
+            engine,
             ..Request::page("http://192.168.1.2/search?q=x")
-        });
+        };
+        let script = crate::extract_for(&request);
+        assert_eq!(
+            script == crate::extract_call(),
+            request.engine.is_none(),
+            "{shot:?}"
+        );
+        let ticket = host.ask(request);
         // (the fake helper's page is at another host: refused for a local search, which is
         // all the same here)
         let _ = answer(&mut host, ticket);
@@ -413,7 +422,7 @@ fn obscura_is_told_what_to_read_at_its_start() {
                 program: "/x/obscura".into(),
                 width: WIDTH,
                 height: HEIGHT,
-                script: Some(crate::extract_call()),
+                script: Some(script),
                 shot: wanted,
                 languages: vec!["en-US".into()],
             }),

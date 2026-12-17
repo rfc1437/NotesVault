@@ -245,6 +245,8 @@ pub struct WebCall {
     /// a search with an engine of the user's own that may be on this machine or its
     /// network (`notes_core::web::Request::local`)
     pub local: bool,
+    /// for a search: the address of the engine's results (`notes_core::web::Request::engine`)
+    pub engine: Option<String>,
 }
 
 impl WebCall {
@@ -293,11 +295,12 @@ pub fn plan_web(
             let local = own && engine.fixed_host();
             Ok(WebCall {
                 url,
-                search: Some((engine.name, query.to_string())),
                 first: 1,
                 count: READ_LINES.min(max_read_lines()),
                 reads_on: false,
                 local,
+                engine: Some(engine.url),
+                search: Some((engine.name, query.to_string())),
             })
         }
         "web_fetch" => {
@@ -312,6 +315,7 @@ pub fn plan_web(
                     .clamp(1, max_read_lines()),
                 reads_on: offset.is_some(),
                 local: false,
+                engine: None,
             })
         }
         _ => Err(format!("There is no tool “{name}”.")),

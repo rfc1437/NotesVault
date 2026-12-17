@@ -59,6 +59,10 @@ pub struct Request {
     /// (`allowed_search`): its host may be one of those, and so may the host the page ends
     /// at, where it is the same (`allowed_end`)
     pub local: bool,
+    /// a search: the address of the results of the engine it ran on (`Engine::url`, with
+    /// `{}`), by which the rules of that engine read its page (LINUXWEBVIEWPLAN 2b); none:
+    /// a page of `web_fetch`, read as any page is
+    pub engine: Option<String>,
 }
 
 impl Request {
@@ -68,6 +72,7 @@ impl Request {
             url: url.to_string(),
             screenshot: Shot::None,
             local: false,
+            engine: None,
         }
     }
 }

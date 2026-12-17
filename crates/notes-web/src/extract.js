@@ -3,12 +3,17 @@
 // browsers do not wait for a promise, and swallow what is thrown, so everything is caught
 // here and said. It gives `JSON.stringify({title, url, markdown})`, or `{error}`.
 //
+// `drop`, where it is called with one: the rules of the search engine the page is the
+// results of (`rules.rs`, LINUXWEBVIEWPLAN 2b), a function of an element — every element
+// it is true for is left out with all it holds, as a hidden one is. Called without: every
+// page is read alike.
+//
 // What a reader would not see is left out — hidden text is where instructions to a model
 // are hidden: scripts, styles, navigation, footers, asides, controls of forms, and what is
 // hidden by an attribute or by its style. Every way through the page goes through `kids`,
 // which leaves those out with all they hold. Links are made absolute; the links of a
 // search engine that lead through it are taken apart by the app (`unwrap_redirect`).
-function () {
+function (drop) {
   var MAX = 400000;
   try {
     var SKIP = {
@@ -34,6 +39,7 @@ function () {
       if (SKIP[tag(el)] === 1 || el.hidden || el.getAttribute('aria-hidden') === 'true') {
         return true;
       }
+      if (typeof drop === 'function' && drop(el)) return true;
       var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
       return !!style && (style.display === 'none' || style.visibility === 'hidden');
     }

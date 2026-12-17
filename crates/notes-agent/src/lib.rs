@@ -1813,6 +1813,7 @@ impl Agent {
     fn load(&mut self, call: tools::WebCall, core: &mut Core) {
         let request = notes_core::web::Request {
             local: call.local,
+            engine: call.engine.clone(),
             ..notes_core::web::Request::page(&call.url)
         };
         match core.web.as_mut().filter(|_| core.stored.agent_web) {

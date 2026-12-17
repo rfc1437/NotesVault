@@ -177,6 +177,13 @@ fn a_search_is_asked_for_once_a_session() {
             "https://html.duckduckgo.com/html/?q=more"
         ]
     );
+    // (each a search with its engine, whose rules read its page)
+    for request in web.requests() {
+        assert_eq!(
+            request.engine.as_deref(),
+            Some("https://html.duckduckgo.com/html/?q={}")
+        );
+    }
     // a new session: asked again, with the engine named
     app.agent_mut().new_session().unwrap();
     call(
@@ -271,6 +278,8 @@ fn an_address_nobody_gave_is_asked_for_every_time() {
             "https://evil.example/?q=secret"
         ]
     );
+    // (a page opened is no search: read without the rules of an engine)
+    assert!(web.requests().iter().all(|r| r.engine.is_none()));
 }
 
 /// What is no address the agent may open is refused without a question, and so is an

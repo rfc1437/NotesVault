@@ -181,7 +181,12 @@ fn page_and_search(browser: WebBrowser) {
     let engine = core.stored.engine();
     let search = engine.search_url("rust programming language");
     let started = Instant::now();
-    let page = fetch(&mut core, Request::page(&search), Duration::from_secs(30)).unwrap();
+    // (as the agent asks for a search: with its engine, whose rules read the page)
+    let request = Request {
+        engine: Some(engine.url.clone()),
+        ..Request::page(&search)
+    };
+    let page = fetch(&mut core, request, Duration::from_secs(30)).unwrap();
     let shown: String = page.markdown.chars().take(1500).collect();
     eprintln!(
         "{} in {:?}: {} characters, ending at {}\n{shown}\n",
@@ -195,6 +200,79 @@ fn page_and_search(browser: WebBrowser) {
     assert!(!page.markdown.contains("duckduckgo.com/l/?"), "{shown}");
     drop(core);
     nothing_left();
+}
+
+/// DuckDuckGo's ads are left out of its results by the rules of the engine
+/// (LINUXWEBVIEWPLAN 2b): the same search read as any page has them (the first of a few
+/// queries that do), read as a search with the engine has none, and its results.
+#[test]
+#[ignore = "needs Ladybird, the network and notes-vault-web built"]
+fn the_ads_of_duckduckgo_are_left_out() {
+    ads_left_out(WebBrowser::Ladybird);
+}
+
+/// The same in Obscura.
+#[test]
+#[ignore = "needs Obscura on PATH, the network and notes-vault-web built"]
+fn obscura_the_ads_of_duckduckgo_are_left_out() {
+    ads_left_out(WebBrowser::Obscura);
+}
+
+fn ads_left_out(browser: WebBrowser) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut core = core_on(browser);
+    let engine = notes_core::web::engines().remove(0);
+    assert_eq!(engine.name, "DuckDuckGo");
+    // (the titles of the results, each a heading with its link: an ad's leads through
+    // DuckDuckGo's address of its ads, as the redirect around it is taken apart)
+    let titles = |markdown: &str| -> Vec<String> {
+        markdown
+            .lines()
+            .filter(|l| l.starts_with("## ["))
+            .map(String::from)
+            .collect()
+    };
+    let is_ad = |title: &String| title.contains("](https://duckduckgo.com/y.js?");
+    for query in ["vpn", "car insurance", "buy running shoes"] {
+        let search = engine.search_url(query);
+        let plain = fetch(&mut core, Request::page(&search), Duration::from_secs(30)).unwrap();
+        let ads = titles(&plain.markdown).iter().filter(|t| is_ad(t)).count();
+        if ads == 0 {
+            eprintln!("{query:?}: no ads this time");
+            continue;
+        }
+        let started = Instant::now();
+        let request = Request {
+            engine: Some(engine.url.clone()),
+            ..Request::page(&search)
+        };
+        let ruled = fetch(&mut core, request, Duration::from_secs(30)).unwrap();
+        let results = titles(&ruled.markdown);
+        eprintln!(
+            "{} {query:?}: {ads} ads of {} results read as a page; as a search in {:?}: \
+             {} results\n{}\n",
+            browser.name(),
+            titles(&plain.markdown).len(),
+            started.elapsed(),
+            results.len(),
+            results.join("\n")
+        );
+        let md = &ruled.markdown;
+        assert!(!md.contains("duckduckgo.com/y.js?"), "an ad left:\n{md}");
+        assert!(!md.contains("Viewing ads"), "an ad left:\n{md}");
+        assert!(results.len() >= 5, "too few results:\n{md}");
+        // (the results that are no ads are there as they were, where the engine gave the
+        // same twice)
+        let first = titles(&plain.markdown).into_iter().find(|t| !is_ad(t));
+        assert!(
+            first.is_some_and(|first| results.contains(&first)),
+            "the first result is gone:\n{md}"
+        );
+        drop(core);
+        nothing_left();
+        return;
+    }
+    panic!("no query gave ads in {}", browser.name());
 }
 
 /// A download address gives no page and keeps nothing. Where Ladybird would keep one is a

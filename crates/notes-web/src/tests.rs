@@ -122,6 +122,64 @@ fn a_page_goes_through_its_steps() {
     assert_eq!((seen.borrow().made, seen.borrow().dropped), (1, 1));
 }
 
+/// The rules of an engine are chosen by the engine a search ran on, never by the page:
+/// DuckDuckGo's (its host, or one below it, also as an engine of the user's own); a page
+/// of `web_fetch`, and a search with an engine without rules, are read as they were.
+#[test]
+fn the_rules_go_by_the_engine_of_the_search() {
+    let search = |engine: &str| Request {
+        engine: Some(engine.to_string()),
+        ..Request::page("https://example.org/?q=a")
+    };
+    let ddg = notes_core::web::ENGINES[0].1;
+    let rule = rules::rule_for(&search(ddg)).expect("DuckDuckGo's");
+    assert!(
+        rule.starts_with("// DuckDuckGo") && rule.ends_with('}'),
+        "{rule}"
+    );
+    let with = extract_for(&search(ddg));
+    assert_eq!(with, format!("({}\n)(\n{rule}\n)", EXTRACT.trim()));
+    for engine in [
+        "https://duckduckgo.com/?q={}",
+        "https://lite.duckduckgo.com/lite/?q={}",
+        "HTTPS://me@DuckDuckGo.COM.:443/html/?q={}",
+    ] {
+        assert_eq!(extract_for(&search(engine)), with, "{engine}");
+    }
+    // (a page of `web_fetch` at DuckDuckGo is no search: read as any page)
+    assert_eq!(
+        extract_for(&Request::page("https://html.duckduckgo.com/html/?q=a")),
+        extract_call()
+    );
+    for (_, engine) in &notes_core::web::ENGINES[1..] {
+        assert_eq!(extract_for(&search(engine)), extract_call(), "{engine}");
+    }
+    for engine in [
+        "https://notduckduckgo.com/?q={}",
+        "https://duckduckgo.com.example.org/?q={}",
+        "https://example.org/duckduckgo.com/?q={}",
+        "https://example.org/?q={}&duckduckgo.com",
+        "duckduckgo.com/?q={}",
+        "",
+    ] {
+        assert_eq!(extract_for(&search(engine)), extract_call(), "{engine}");
+    }
+    // the host reads the page of a search with the rules of its engine
+    let (mut host, seen) = host(Duration::ZERO, false);
+    let t0 = Instant::now();
+    host.ask(search(ddg));
+    host.pump(t0);
+    say(
+        &seen,
+        Event::Loaded {
+            url: "https://example.org/?q=a".into(),
+        },
+    );
+    host.pump(t0);
+    host.pump(t0 + SETTLING);
+    assert_eq!(seen.borrow().evals, [with]);
+}
+
 /// Each step has its time limit, and what is said where it is hit; a picture that is not
 /// taken in time leaves the text, said to be without it.
 #[test]
@@ -622,21 +680,22 @@ fn the_links_of_an_engine_are_taken_apart() {
 #[ignore = "needs a browser: Ladybird, and notes-vault-web built"]
 fn web_extract() {
     let driver = crate::ladybird::find_driver("").expect("Ladybird installed");
-    extract_checks("Ladybird", &|url| {
-        helper_read(proto::Driver::Ladybird, &driver, url)
+    extract_checks("Ladybird", &|request| {
+        helper_read(proto::Driver::Ladybird, &driver, request)
     });
     match crate::obscura::find("") {
-        Ok(obscura) => extract_checks("Obscura", &|url| {
-            helper_read(proto::Driver::Obscura, &obscura, url)
+        Ok(obscura) => extract_checks("Obscura", &|request| {
+            helper_read(proto::Driver::Obscura, &obscura, request)
         }),
         Err(_) => eprintln!("web_extract: no obscura on PATH, read in Ladybird alone"),
     }
 }
 
-/// What the script gives of the page at `url`, in `driver` at `program` through the
-/// helper: its JSON.
+/// What the script gives of the page of `request` (with the rules of its engine), in
+/// `driver` at `program` through the helper: its JSON.
 #[cfg(target_os = "linux")]
-fn helper_read(driver: proto::Driver, program: &std::path::Path, url: &str) -> String {
+fn helper_read(driver: proto::Driver, program: &std::path::Path, request: &Request) -> String {
+    let url = &request.url;
     use crate::ladybird::{Chosen, Helper, helper_path};
     let helper = helper_path()
         .or_else(|| {
@@ -662,12 +721,12 @@ fn helper_read(driver: proto::Driver, program: &std::path::Path, url: &str) -> S
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    browser.load(&Request::page(url));
+    browser.load(request);
     assert!(
         matches!(next(&mut browser), Event::Loaded { .. }),
         "{url} not loaded"
     );
-    browser.eval(&extract_call());
+    browser.eval(&extract_for(request));
     match next(&mut browser) {
         Event::Value(Ok(json)) => json,
         other => panic!("no value of {url}: {other:?}"),
@@ -676,13 +735,17 @@ fn helper_read(driver: proto::Driver, program: &std::path::Path, url: &str) -> S
 
 /// The fixtures read with `read_in` (the browser `name`), and what must come of them.
 #[cfg(target_os = "linux")]
-fn extract_checks(name: &str, read_in: &dyn Fn(&str) -> String) {
+fn extract_checks(name: &str, read_in: &dyn Fn(&Request) -> String) {
     eprintln!("web_extract: {name}");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let run = |file: &str| -> Read {
-        let json = read_in(&format!("file://{}", dir.join(file).display()));
+    let run_on = |file: &str, engine: Option<&str>| -> Read {
+        let json = read_in(&Request {
+            engine: engine.map(String::from),
+            ..Request::page(&format!("file://{}", dir.join(file).display()))
+        });
         super::read(&json).unwrap_or_else(|| panic!("{name}: {file} not read: {json}"))
     };
+    let run = |file: &str| run_on(file, None);
     let article = run("article.html");
     assert_eq!(article.title, "An article", "{name}");
     let md = article.markdown.as_str();
@@ -744,6 +807,39 @@ fn extract_checks(name: &str, read_in: &dyn Fn(&str) -> String) {
         "{}",
         read.markdown
     );
+    // DuckDuckGo's results, with the rules of the engine: its ads are left out, the
+    // titles, links and text of them as well, and the results are as they were
+    let ddg = notes_core::web::ENGINES[0].1;
+    let plain = run("duckduckgo-ads.html").markdown;
+    let ruled = run_on("duckduckgo-ads.html", Some(ddg)).markdown;
+    // (and the search with another engine is read as any page)
+    let other = run_on("duckduckgo-ads.html", Some(notes_core::web::ENGINES[1].1)).markdown;
+    assert_eq!(other, plain, "{name}");
+    for ad in ["AD-ONE", "AD-TWO", "AD-THREE", "AD-FOUR"] {
+        assert!(
+            plain.contains(ad),
+            "{name}: {ad} not read without the rules:\n{plain}"
+        );
+        assert!(!ruled.contains(ad), "{name}: {ad} in:\n{ruled}");
+    }
+    for gone in ["duckduckgo.com/y.js?", "ads-", "Viewing ads", "Microsoft"] {
+        assert!(!ruled.contains(gone), "{name}: {gone:?} in:\n{ruled}");
+    }
+    for shown in [
+        "## [Free VPN with no ads and no speed limits | Proton VPN](https://protonvpn.com/free-vpn)",
+        "[protonvpn.com/free-vpn](https://protonvpn.com/free-vpn)",
+        "free **VPN** service with no data limit",
+        "## [Virtual private network - Wikipedia](https://en.wikipedia.org/wiki/Virtual_private_network)",
+        "between a computing device and a computer network.",
+        "DuckDuckGo VPN",
+        "and the next page.",
+        // (an address that only holds the address of the ads is no ad)
+        "## [Archived copies of DuckDuckGo's ad links](https://web.archive.org/web/*/https://duckduckgo.com/y.js)",
+        "ARCHIVE-SNIPPET The pages saved at that address.",
+    ] {
+        assert!(plain.contains(shown), "{name}: {shown:?} not in:\n{plain}");
+        assert!(ruled.contains(shown), "{name}: {shown:?} not in:\n{ruled}");
+    }
     // the cut at the bound of the script falls between characters, never inside one
     let dir = notes_core::test_hooks::TestDir::new("nv-web-long");
     let long = dir.join("long.html");
@@ -751,7 +847,7 @@ fn extract_checks(name: &str, read_in: &dyn Fn(&str) -> String) {
     // between the two halves of the first emoji)
     let text = format!("{}😀😀", "a".repeat(MARKDOWN_MAX - 3));
     std::fs::write(&long, format!("<title>L</title><p>{text}</p>")).unwrap();
-    let json = read_in(&format!("file://{}", long.display()));
+    let json = read_in(&Request::page(&format!("file://{}", long.display())));
     drop(dir);
     let cut = super::read(&json).expect("JSON serde takes");
     assert_eq!(

@@ -154,7 +154,7 @@ impl Browser for Helper {
                 ..
             } = &mut start
             {
-                *script = Some(crate::extract_call());
+                *script = Some(crate::extract_for(request));
                 *shot = match request.screenshot {
                     notes_core::web::Shot::None => None,
                     notes_core::web::Shot::View => Some(false),

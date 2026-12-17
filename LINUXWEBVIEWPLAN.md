@@ -457,6 +457,37 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
    First use: DuckDuckGo's ad results (links to `duckduckgo.com/y.js?…`) are dropped.
    Tests: a fixture of a results page per engine that has rules; the real engines in
    ignored tests, on Ladybird and on Obscura.
+   **Done.** A search says its engine: `Request::engine` (the address of its results,
+   `Engine::url` with `{}`; `None` for `Request::page`), set by the agent's `web_search`
+   (`WebCall::engine`) and none for `web_fetch`. `notes-web/src/rules.rs` holds the
+   engines with rules, each a host and a script of its own (`rules/duckduckgo.js`);
+   `rule_for` picks one by the host of the request's engine (that host or one below it:
+   `html.`, `lite.`, an engine of the user's own at `duckduckgo.com`), and
+   `extract_for(request)` calls the common script with it — else exactly as before
+   (`extract_call`, the same text). The common script takes it as `drop`, a function of an
+   element: what it is true for is left out with all it holds, where hidden elements are
+   (`skipped`), so every way through the page leaves it out. The host evals
+   `extract_for` of its request, and Obscura is told the same script at `Start`: the same
+   in both browsers, window and terminal (a browser of Windows and macOS on the host will
+   get it the same way). DuckDuckGo's rule leaves out a block of
+   results it marks as an ad (`result--ad`), a block of results with a link through its
+   ads — an address at `duckduckgo.com` (or below it) whose path is `/y.js`, also where
+   its redirect `/l/?uddg=…` leads, the address read as one, never searched as text —
+   and such a link anywhere: no title, address, snippet or badge text of an ad is left. Decided against
+   the plan: **the engine of the request alone** chooses, never the page's host — a page
+   opened with `web_fetch` at DuckDuckGo is read as any page; and the rules hold on the
+   page wherever the search ended (they touch only what is DuckDuckGo's own). Rules for
+   the other engines are not made: an engine gets an entry in `RULES` and a script where
+   it needs one. Tests: the choice (each engine, hosts that only look alike, `web_fetch`)
+   and that the host evals it; the agent's search carries its engine and a fetch none;
+   Obscura's `Start` carries the rules; `web_extract` reads `duckduckgo-ads.html` (a
+   results page cut down from the real one, its ad addresses shortened, plus a marked ad
+   with ordinary addresses, a block not marked as an ad, a loose link through `y.js`, and
+   a result whose address only holds `duckduckgo.com/y.js`, which stays) in both
+   browsers: without rules (and with another engine's) all four ads are read, with
+   DuckDuckGo's none, the results the same. Ignored, real (`the_ads_of_duckduckgo_are_left_out`, `obscura_…`): "vpn" read as
+   a page had 2 ads among 12 results, read as a search 10 results and no ad, in 1.8 s, in
+   both browsers.
 3. **Docs**: `agent.md` (Linux needs Ladybird or Obscura; the limit of §4.4, and that
    Obscura keeps private addresses out by itself), `web-viewer.md` (Linux
    unchanged, one line why), README, TUIGAP.md, PRIVACY.md (Ladybird is started unseen on
