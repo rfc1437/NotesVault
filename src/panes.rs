@@ -1256,6 +1256,10 @@ impl App {
             .collect();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
+            // (the view of the agent's web tools that a request waits for)
+            if let Some(scrape) = &self.scrape {
+                scrape.run(frame);
+            }
             let z = ctx.zoom_factor();
             let bounds = |r: Rect| wry::Rect {
                 position: wry::dpi::LogicalPosition::new(r.left() * z, r.top() * z).into(),

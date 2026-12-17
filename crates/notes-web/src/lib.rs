@@ -486,7 +486,8 @@ impl<B: Browser> Host<B> {
 /// it is at the address that one ended at (`at`), and neither the same page was asked
 /// for again nor is `at` the very address asked for. Addresses count the same without
 /// their scheme and a `/` at their end. (Where two other addresses lead to one page, the
-/// second is taken for the page before: a kept browser alone, which Linux has not.)
+/// second is taken for the page before: a kept browser alone, which no system has — each
+/// request has a browser of its own, Linux's and the `wry` view of the window alike.)
 fn still(last: &Option<(String, String)>, asked: &str, at: &str) -> bool {
     let same = |a: &str, b: &str| {
         let plain = |u: &str| {

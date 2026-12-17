@@ -257,7 +257,7 @@ whether that is a limit of a terminal or something not built yet.
   the session at most — and a request goes on while nothing is typed. **Agent: Toggle web
   access** is in the palette of both, and says why where there is no browser to give the
   agent (neither browser or the helper found; in a terminal on Windows or macOS: web access
-  needs the window, which has none on those systems yet either). The settings list has the window's rows of the agent's page: **Agent:
+  needs the window, which has it there with the system's web view). The settings list has the window's rows of the agent's page: **Agent:
   Web access**, **Agent: Browser for the web tools** (Linux; the one used where both are
   found, Enter switches it, and the one in use), **Agent: Ladybird for the web tools** and
   **Agent: Obscura for the web tools** (Linux; where it was found, Obscura with its

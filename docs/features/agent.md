@@ -203,7 +203,9 @@ allow file is ignored: those are asked for in every session.
 
 ### The web
 
-**On Linux, for now.** On Windows and macOS the agent has no web access yet.
+**In the window on macOS and Windows, and in the window and the terminal on Linux.** A
+terminal on macOS or Windows has no browser to give the agent. (On Windows the web tools
+are written but have not been tried yet.)
 
 With **Web access** on (off at first) the agent has two more tools:
 
@@ -217,7 +219,19 @@ it. It searches with **Search engine** (DuckDuckGo at first; the [web viewer](we
 searches with it too) unless the model names another engine of the list, which **Search
 engines** edits. DuckDuckGo's ads are left out of its results.
 
-**A browser of your own is needed.** The pages are loaded by
+**On macOS and Windows** the pages are loaded by the system's web view (WebKit on macOS,
+WebView2 on Windows), in a view of the window that is never shown: one for every search
+and every page, closed once its text is read. It stores nothing: none of your sign-ins or
+cookies, nor those of the web viewer, and nothing it is given stays after the request — it
+writes no cookies, storage or cache to disk. A page is granted nothing it asks for (camera,
+microphone, place, notifications) and plays no sound (on macOS 11 and on Windows it may). Every address it goes to on the way
+(a redirect, a link, a script; on macOS its frames too) is held to the rules of the
+addresses: where the page itself is sent to one it may not go to, the request ends at once
+and says so; a frame of that kind is left empty. What a page loads by itself (pictures,
+scripts, its own requests) is not checked, and on Windows neither are its frames. A
+download gives no page and is not saved.
+
+**On Linux a browser of your own is needed.** The pages are loaded by
 [Ladybird](https://ladybird.org) or [Obscura](https://github.com/h4ckf0r0day/obscura),
 which you install yourself (on Arch and Omarchy: `ladybird-bin`, or
 `obscura-browser-bin` from the AUR), and by the app's helper program `notes-vault-web`,
@@ -370,7 +384,8 @@ and trusted like it: open a vault from someone else as you would run their scrip
 
 - Editing a message replaces what came after it: the earlier course of the conversation is
   not kept beside the new one.
-- [The web](#the-web) is there on Linux alone for now.
+- [The web](#the-web) is not there in a terminal on macOS and Windows; on Windows it is
+  untried.
 - A picture of a page is at most 1280 pixels wide, 8000 tall (a longer page is cut, and the
   model is told) and 1 MB (PNG, else JPEG, made narrower until it fits). Endpoints scale a
   tall picture down further, so the text of a whole page may be too small for the model to

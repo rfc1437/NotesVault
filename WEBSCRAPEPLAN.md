@@ -12,7 +12,8 @@ core/UI split through an interface of the core, a palette entry per command, TUI
 
 The steps of this plan and of [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md) are one row of
 work. **On Linux the feature works in the window and the terminal, on Ladybird or
-Obscura**; step 4 adds pictures of pages for a model that reads them.
+Obscura; on macOS in the window, on WebKit** (step 3); step 4 adds pictures of pages for
+a model that reads them. **Windows is written and was never built.**
 
 **The order was changed (2026-12-17, by whoever leads):** step 4 before step 3, as Windows
 and macOS could not be built where the work is done; step 4 builds all of the shared part,
@@ -29,7 +30,7 @@ so that step 3 has only to give the picture there. A Mac is at hand since, for s
 | 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | done, `cae4123` |
 | 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | done, `76b01c0` |
 | 9 | Linux 3: the Linux docs | done, `4f23986` |
-| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | **next**, built and run on the linked Mac; Windows stays unbuilt |
+| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | done, `…` (§9): built and run on macOS; Windows written, never compiled nor run |
 | 11 | This plan, step 4: screenshots, `vision`, pictures in a result | done for Linux and the shared part, `425647e` (§9) |
 | 12 | This plan, step 6: the docs (§7), with the scene for the screenshot | open |
 
@@ -49,10 +50,9 @@ makes the tests leave nothing in `/tmp`.)
   be unproven in §9, and tried there before a release. The Linux-only parts (the helper,
   `notes_web::ladybird`) are behind `cfg(target_os = "linux")` and were never compiled
   for the other two: the first build there is their check.
-- **A browser that is kept between requests** (the `wry` view of step 3) meets a case
-  Linux does not have: two different addresses that end at the same page, one after the
-  other, are taken for "still the page before" by `notes-web`'s host and refused. To
-  settle with step 3 (e.g. an empty page loaded between two requests).
+- **A browser that is kept between requests** would meet a case Linux does not have (two
+  addresses ending at the same page, one after the other, taken for "still the page
+  before"). Settled in step 3: the `wry` view is not kept either (§9).
 - **Pictures** (step 4): taken on Linux by both browsers, brought within bounds by
   `notes_web::picture::fit`, given to the agent with `Page::shot`; the agent's side
   (`screenshot`, `vision`, the two wire forms, trimming) is built for all systems. Step 3
@@ -471,3 +471,98 @@ macOS; step 4 is not needed for either.
     dropped from the conversation is taken out of it again.
   - **Not tried**: a live model with pictures (the live tests read the endpoint from
     opencode's settings in the home folder, which is not read).
+- **Decided in step 3 (macOS and Windows, `src/webscrape.rs`).**
+  - **No view is kept: one for each request** (`KEEP` zero, as Linux's helper), in place of
+    §5.2a's ten minutes. That settles the open point of §0: two addresses that end at the
+    same page are never "the page before", as a new browser has none. And it is what
+    "nothing kept" asks: a kept view, even incognito, would carry the cookies and storage of
+    one request into the next. A view costs little: example.com took 1.1 s in all.
+  - **Unseen, and how.** The view is a child of the app's own window (`build_as_child`, as
+    the web tabs), built with its bounds already **outside the window** (`OUTSIDE`: x from
+    −2560 to −1280 points, wholly beyond the window whatever its size), `with_focused(false)`,
+    background throttling off. No window of its own: nothing in the Dock, the window list or
+    Mission Control, no change of the active app, no focus taken. Hidden
+    (`with_visible(false)`) was not needed: WebKit loads, draws and takes pictures of a view
+    outside the window. For a whole page the view is made as tall as the page, still outside
+    (WebKit draws a page only near what its view shows: a snapshot of a rect beyond the view
+    came back blank below about 3500 px), and not made smaller again: it goes with the
+    request.
+  - **Built where the window is** (`Scrape::run`, from `sync_webviews` once a frame): the
+    browser in the core's host only marks the request; the view, its callbacks (`mpsc` and
+    `Core::wake`) and the browser share an `Rc`, so the view goes when the host drops the
+    browser. Installed by `main` beside `notes_web::install`, not in `App::new`, so that the
+    tests of the window keep a core without a browser.
+  - **Rules.** `with_incognito(true)` (WebKit's non-persistent store, WebView2's InPrivate);
+    the navigation handler takes only what `allowed_end` takes (and `about:blank`,
+    `about:srcdoc`, for frames). A way refused before the page began to come
+    (`PageLoadEvent::Started`: WebKit's commit, WebView2's content loading, both after the
+    redirects) is the page's own and ends the request at once ("it was sent on to an
+    address that is not opened: …", 0.2 s); one refused after is a frame or a script's,
+    and the page stays (review round 1). New windows denied; a download refused and said
+    at once, with Linux's text. Every permission a page asks for is denied
+    (`with_permission_handler`: `wry` grants camera and microphone on macOS without one);
+    no media plays: `with_autoplay(false)` (macOS alone) leaves WebKit's default, which
+    played a page's sound in the test, so WebKit's `setAllMediaPlaybackSuspended` is set on
+    the view and again where each page begins. It is of macOS 12, and the app runs from 11
+    (`LSMinimumSystemVersion`): it is called only where the view answers to it, and **on
+    macOS 11 a page's sound may play** (review round 2). The other calls added are older
+    than 11: the snapshot and its configuration (10.13; `afterScreenUpdates` 10.15),
+    `TIFFRepresentation`, `backingScaleFactor`.
+  - **Windows frames are not held to the rules**: WebView2 tells `wry` of the page's own
+    navigations alone (`NavigationStarting`), not of its frames
+    (`FrameNavigationStarting`, which `wry` does not register). Accepted as on Linux and
+    said in the docs; to add with a build on Windows at hand. **On Windows a page's sound
+    may play** (untried): `with_autoplay` is an option of WebView2's environment, which the
+    web tabs share with `wry`'s default, and a view whose options differ from those of one
+    that runs can be refused; so it is left at the tabs' default, and the denied permission
+    of autoplay is all (review round 2).
+  - **The picture leaves the window's thread at once** (review round 1): WebKit's image is
+    handed on as its TIFF, uncompressed, and read and made small on the host's thread of
+    its own (`picture::fit`, `image` with TIFF, a feature of the app's build). The window's
+    thread is held 1.6 ms for a picture of the window, 12 ms for a whole page (41 MB of
+    TIFF), where it made a PNG of it before.
+  - **Pictures**: macOS `takeSnapshotWithConfiguration` at 1 pixel a point (its width is
+    set in points: 1280 over the screen's scale), handed on as TIFF (below);
+    whole page: its height by a script, at most `WHOLE_MAX`. Windows: `Page.captureScreenshot`
+    through `CallDevToolsProtocolMethod`, `captureBeyondViewport` with a clip of the measured
+    height. The address is read before and after (`WebView::url`).
+  - **The test** is a program of its own (`tests/webscrape.rs`, `harness = false`, taking in
+    `src/webscrape.rs` by `#[path]`): a web view wants the main thread and an event loop,
+    which a test of libtest is not on. It does nothing without `-- --ignored`. Its window is
+    never shown and its process never becomes an app the user sees (activation policy
+    `Prohibited`, no menu, not activated); at every step it checks with AppKit that the
+    process has no window on the screen, is not the active app, has no key window, and that
+    every view in its window lies outside it; that there is one view at most while a
+    request runs and none after it ends (done, failed, or given up: review round 1). It
+    runs itself again with a home of its own (`CFFIXED_USER_HOME`), where WebKit would keep
+    cookies and caches, and lists what is there after. WebKit's processes are not children
+    of the program (the system starts them): they are told apart by the app they work for,
+    as macOS records it (`responsibility_get_pid_responsible_for_pid`, in the system's
+    library, not public) — for a program started from a terminal, that terminal's app, as
+    for the test itself — and counted where they are new, so that Safari or another app
+    meanwhile does not count (review round 2).
+  - **Tried for real** (macOS 26, a debug build): example.com 1.1 s; DuckDuckGo 1.6 s, its
+    ads left out (2 ads in "vpn" read as a page; as a search 10 results, none an ad);
+    Wikipedia's article on Rust 4.2 s, 205 000 characters of Markdown in one value (§3.3: the script cuts at 400 000, which a value carries);
+    a page that never answers ends at 20.0 s; a download ends at once (0.4 s) and saves
+    nothing; a redirect to another port of this computer ends at once (0.1 s) and that port is
+    never asked; a frame of it is left out and the page read (0.9 s); a page asking for
+    camera, microphone, place and notifications is granted none and its sound is silent
+    (camera and microphone only as "none": WebKit gives `mediaDevices` to https pages
+    alone, which a local server of the test is not, so their denial is the handler's as
+    read in `wry`'s delegate, not seen live); pictures of that
+    article: window 1280 × 800 PNG 401 kB in 4.3 s, whole page 960 × 6000 JPEG 793 kB in
+    6.2 s, all of it drawn. The test program killed mid-request: WebKit's processes of it
+    (3) gone within 40 ms, nothing in its home. Nothing left in its home after all of them,
+    nothing new in the temp folder. A control run with a persistent store (thrown away)
+    filled that home with WebKit's caches (`Library/Caches/<program>/WebKit/…`) and made
+    an empty `$TMPDIR/<program>/WebKit`: the incognito view leaves neither.
+  - **Not done**: pages are asked for in the system's languages, not the app's (WebKit takes
+    them from the system; `wry` has no switch). The app itself was not run with a request
+    (it needs an endpoint, and would show its window); the test drives the same module in a
+    window of its own.
+  - **Windows: written to the plan, never compiled nor run** (no Windows here). What differs
+    from macOS is `snap` alone, and three dependencies in `Cargo.toml` (`webview2-com`
+    `=0.39.1`, `windows-core`, `base64`, the versions the build has). Its first build is its
+    check; spike §3.1 (an unseen view loads, runs timers and is captured) is to be tried
+    there before a release.

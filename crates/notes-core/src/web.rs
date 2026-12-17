@@ -347,11 +347,13 @@ fn own(list: Vec<Engine>) -> Vec<Engine> {
 }
 
 /// Why the agent has no web tools where no frontend gave it a browser (`Core::web_why`), as
-/// the user is told: on Linux, that neither Ladybird nor Obscura was found.
+/// the user is told: on Linux, that neither Ladybird nor Obscura was found; elsewhere, that
+/// the window gives it (with the system's web view: the window of Windows and macOS installs
+/// it always, so this is said where no window is, as `NO_WINDOW` in the terminal).
 pub const NO_BROWSER: &str = if cfg!(target_os = "linux") {
     "Web access for the agent needs a browser, Ladybird or Obscura, and neither was found on this computer: install one (on Arch and Omarchy the package ladybird-bin, or obscura-browser-bin from the AUR), or set where it is in the agent's settings."
 } else {
-    "Web access for the agent is not available in this version of the app on this system."
+    "Web access for the agent needs the window of the app, which opens pages in the web view of the system."
 };
 
 /// On Linux: the agent's settings name a place where Ladybird is not.
@@ -371,8 +373,7 @@ pub const NO_OBSCURA_AT: &str = "There is no Obscura where the agent's settings 
 pub const NO_HELPER: &str = "Web access for the agent needs the program notes-vault-web beside the app, which was not found: install the app again with all of its programs.";
 
 /// The same, in a terminal on a system where only the window has a browser to give.
-pub const NO_WINDOW: &str =
-    "Web access for the agent needs the window of the app: the terminal has no browser to give it.";
+pub const NO_WINDOW: &str = "Web access for the agent is in the window of the app on this system: the terminal has no browser to give it.";
 
 /// What typed text is as an address: "example.org" -> "https://example.org"; an address
 /// stays what it is; other text becomes a search with `engine`.

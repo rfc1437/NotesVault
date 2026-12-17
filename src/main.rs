@@ -22,6 +22,8 @@ mod scroll;
 mod sys;
 mod vaults;
 mod watch;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod webscrape;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Modifiers, Pos2,
@@ -514,6 +516,10 @@ struct App {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     /// the native view of each web tab (by `TabS::id`) with the address it shows
     webviews: HashMap<u64, (wry::WebView, String, u16)>,
+    /// the unseen view of the agent's web tools, built where a request wants it
+    /// (`sync_webviews`); none until `main` installs it (not in the tests)
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    scrape: Option<webscrape::Scrape>,
     /// Edit ▸ Substitutions
     smart_quotes: bool,
     smart_dashes: bool,
@@ -646,6 +652,8 @@ impl App {
             web_links: false,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             webviews: HashMap::new(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            scrape: None,
             smart_quotes: false,
             smart_dashes: false,
             text_replace: false,
@@ -2972,6 +2980,11 @@ fn main() -> eframe::Result {
                 notes_agent::setup(&mut app.core);
                 // (the browser of the agent's web tools, where the settings say it is)
                 notes_web::install(&mut app.core);
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                {
+                    let wake = app.core.wake;
+                    app.scrape = Some(webscrape::Scrape::install(&mut app.core, wake));
+                }
                 if let Some(w) = warning {
                     eprintln!("{w}");
                     app.error = Some((w, None));

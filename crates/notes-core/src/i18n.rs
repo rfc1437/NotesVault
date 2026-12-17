@@ -2944,8 +2944,8 @@ static DE: &[(&str, &str)] = &[
     ),
     ("Web access", "Webzugang"),
     (
-        "Web access for the agent is not available in this version of the app on this system.",
-        "Der Webzugang des Agenten ist in dieser Version der App auf diesem System nicht verfügbar.",
+        "Web access for the agent is in the window of the app on this system: the terminal has no browser to give it.",
+        "Der Webzugang des Agenten ist auf diesem System im Fenster der App: Das Terminal hat keinen Browser dafür.",
     ),
     (
         "Web access for the agent needs a browser, Ladybird or Obscura, and neither was found on this computer: install one (on Arch and Omarchy the package ladybird-bin, or obscura-browser-bin from the AUR), or set where it is in the agent's settings.",
@@ -2956,8 +2956,8 @@ static DE: &[(&str, &str)] = &[
         "Der Webzugang des Agenten braucht das Programm notes-vault-web neben der App, das nicht gefunden wurde: Installiere die App noch einmal mit allen ihren Programmen.",
     ),
     (
-        "Web access for the agent needs the window of the app: the terminal has no browser to give it.",
-        "Der Webzugang des Agenten braucht das Fenster der App: Das Terminal hat keinen Browser dafür.",
+        "Web access for the agent needs the window of the app, which opens pages in the web view of the system.",
+        "Der Webzugang des Agenten braucht das Fenster der App, das Seiten in der Webansicht des Systems öffnet.",
     ),
     ("Web address", "Webadresse"),
     ("Web link:", "Weblink:"),

@@ -35,7 +35,8 @@ notes-web.workspace = true
 eframe = { version = "0.37.0", features = ["persistence"] }
 # (`svg_text`: SVG pictures, their text in the fonts of the system)
 egui_extras = { version = "0.37.0", features = ["datepicker", "file", "http", "image", "serde", "svg_text"] }
-# the formats of the pictures shown (`notes_content::IMAGES`)
+# the formats of the pictures shown (`notes_content::IMAGES`); TIFF is also what WebKit's
+# picture of a page for the agent comes as (`webscrape`), read where it is made smaller
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico", "qoi", "pnm"] }
 jiff.workspace = true
 notify.workspace = true
@@ -50,14 +51,25 @@ yaml-rust2.workspace = true
 wry = "0.57.3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# the picture of a page for the agent's web tools (`webscrape`): the DevTools call of WebView2
+# that `wry` does not make, and its answer in base64 — the versions `wry` and the build have
+# already (keep them in step when `wry` moves)
+webview2-com = "=0.39.1"
+windows-core = "0.62.2"
+base64 = "0.22.1"
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 arboard = "3.7"
 muda = "0.21.2"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSURL"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSURL", "NSData", "NSError", "NSValue", "NSGeometry"] }
 winit = "0.30"
+# the picture of a page for the agent's web tools (`webscrape`): WebKit's snapshot of the
+# view `wry` makes — the versions `wry` has already, with what is needed here alone
+block2 = "0.6.2"
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSImage", "NSResponder", "NSView", "NSWindow", "NSGraphics"] }
 
 [dev-dependencies]
 # the test hooks of the core (failures and counters the GUI tests set up)
@@ -68,6 +80,12 @@ notes-script = { workspace = true, features = ["test-hooks"] }
 notes-agent = { workspace = true, features = ["test-hooks"] }
 # repositories of a test's own, and the wake of the worker to wait for
 notes-git = { workspace = true, features = ["test-hooks"] }
+
+# the agent's web tools on the real view of macOS: a program of its own, as a web view wants
+# the main thread (its tests run with `-- --ignored`: tests/webscrape.rs)
+[[test]]
+name = "webscrape"
+harness = false
 
 [lints]
 workspace = true

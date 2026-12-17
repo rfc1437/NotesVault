@@ -105,13 +105,19 @@ The same in the window and the terminal, unless said otherwise.
     of the changed files, excerpts of their changes and the beginning (at most 120
     characters) of each of up to ten earlier commit messages go there.
   - **Test connection** and **List models** send nothing of the vault.
-- **The agent's web tools (Linux only, for now)**, with **Web access** switched on (off at
+- **The agent's web tools** (the window; on Linux also the terminal), with **Web access** switched on (off at
   first): what it searches for goes to the search engine, and the pages it opens are loaded
   from their sites; what comes back goes to the endpoint like a note it reads. With **The
   model reads pictures** switched on (off at first), the agent may also ask for a picture of
   a page it opens, which goes to the endpoint as well. It asks you
   first in every session, and for every address that neither you nor a result gave it.
-  The pages are loaded by Ladybird or Obscura, a browser you installed. For every search
+  On macOS and Windows the pages are loaded by the system's web view (WebKit, WebView2), in
+  a view of the window that is never shown, one for every search and page and closed after:
+  it sends none of your sign-ins or cookies, nor the web viewer's, and keeps nothing — no
+  cookies, storage or cache on disk, no download; a page is granted no camera, microphone,
+  place or notifications, and plays no sound (on macOS 11 and on Windows it may). Every address it goes to on the way is
+  checked (on Windows not those of its frames); what a page loads by itself is not.
+  On Linux the pages are loaded by Ladybird or Obscura, a browser you installed. For every search
   and page it is started unseen, with nothing stored, in an empty folder of its own, and
   ended after: none of your sign-ins or cookies are sent, and the browser keeps nothing.
   What the tools gave the agent stays in its session, like the rest. What the browser
