@@ -12,7 +12,7 @@ core/UI split through an interface of the core, a palette entry per command, TUI
 
 The steps of this plan and of [LINUXWEBVIEWPLAN.md](LINUXWEBVIEWPLAN.md) are one row of
 work. **On Linux the feature works, text only, in the window and the terminal, on
-Ladybird.** Nothing else is begun: no step is half done in the tree.
+Ladybird or Obscura.** Nothing else is begun: no step is half done in the tree.
 
 | # | Step | State |
 | --- | --- | --- |
@@ -22,8 +22,8 @@ Ladybird.** Nothing else is begun: no step is half done in the tree.
 | 4 | Linux 1.2: `crates/notes-web-runner`, the helper `notes-vault-web` | done, `ebb1318` |
 | 5 | Linux 1.3: Ladybird in the window, the setting, packaging | done, `f37da8f` |
 | 6 | Linux 2 with this plan's step 5: the terminal | done, `4d29d52` |
-| 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | **next** |
-| 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | open |
+| 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | done, `…` |
+| 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | **next** |
 | 9 | Linux 3: the Linux docs | open |
 | 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | open |
 | 11 | This plan, step 4: screenshots, `vision`, pictures in a result | open |
@@ -36,10 +36,9 @@ makes the tests leave nothing in `/tmp`.)
 
 - **Obscura is installed on the machine of the work**, built from its sources
   (`~/Projects/obscura`, tag `v0.2.9`, the standard build with `render`) into
-  `~/.local/bin/obscura`. The ignored test `web_extract` runs on it already, beside
-  Ladybird (`/opt/ladybird/bin/ladybird-driver`). `proto::Start` names the browser to
-  drive and carries `script` and `shot` for Obscura's one call; the helper answers
-  `Failed` for it until step 2a.
+  `~/.local/bin/obscura`, which is on `PATH`; the app finds it there as a user's would
+  be found. Its ignored tests run beside Ladybird's (`/opt/ladybird/bin/ladybird-driver`):
+  LINUXWEBVIEWPLAN step 2a.
 - **Windows and macOS cannot be built or run on that machine** (Linux on aarch64, no other
   target installed). The spike of §3 (points 1–3) is not run. Step 3 can be written and
   read there, not proven: either it is done on those systems, or it is written, said to
@@ -59,6 +58,8 @@ makes the tests leave nothing in `/tmp`.)
   its socket's path is longer than 107 bytes (the helper refuses to start it then);
   DuckDuckGo's ad results come through as links to `duckduckgo.com/y.js?…` until step 2b;
   pages are asked for in the app's language (`Settings.json` in the helper's profile).
+  Obscura asks them in English whatever the app's language (no switch), its `Sec-Ch-Ua`
+  names Chrome beside our own user agent, and page scripts run in it without a sandbox.
 
 **How the steps were done, and are to be done on** (the user's rules of 2026-12-16)
 

@@ -1,15 +1,17 @@
-//! The whole way of a page on Linux, with the real Ladybird and the real helper: the host
+//! The whole way of a page on Linux, with the real browsers and the real helper: the host
 //! installed in a core as the window does it (`notes_web::install`, with the helper where
 //! the build put it: `ladybird::setup_with`), the `ladybird` module,
-//! `notes-vault-web`, Ladybird. Ignored: they need Ladybird installed, the network, and
-//! `notes-vault-web` built beside the tests (`cargo build -p notes-web-runner`; a run of the
-//! workspace builds it). One at a time: each also says that nothing of Ladybird is left.
+//! `notes-vault-web`, Ladybird — and Obscura, the second browser (`obscura_…`, chosen in
+//! the settings as the user does). Ignored: they need the browser installed (Obscura: on
+//! `PATH`), the network, and `notes-vault-web` built beside the tests (`cargo build -p
+//! notes-web-runner`; a run of the workspace builds it). One at a time: each also says
+//! that nothing of the browser is left.
 //!
 //! `cargo test -p notes-web --test ladybird -- --ignored --nocapture`
 #![cfg(target_os = "linux")]
 
 use notes_core::app::Core;
-use notes_core::web::{Page, Request};
+use notes_core::web::{Page, Request, WebBrowser};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -19,13 +21,32 @@ static ONE: Mutex<()> = Mutex::new(());
 /// Set where this test program is the app killed mid-request (`the_app_killed_…`): the
 /// port of the page it asks for.
 const STAND_IN: &str = "NV_TEST_APP_STAND_IN";
+/// Set with it where that app uses Obscura.
+const STAND_IN_OBSCURA: &str = "NV_TEST_APP_STAND_IN_OBSCURA";
 
 fn nothing() {}
 
 /// A core with the host installed as the window installs it.
 fn core() -> Core {
+    core_on(WebBrowser::Ladybird)
+}
+
+/// The same, on `browser` as the settings pick it: which must be the one found.
+fn core_on(browser: WebBrowser) -> Core {
     let mut core = Core::default();
     core.wake = nothing;
+    core.stored.web_browser = browser;
+    let chosen = notes_web::ladybird::choose(&core.stored).expect("a browser installed");
+    assert_eq!(
+        chosen.driver,
+        match browser {
+            WebBrowser::Ladybird => notes_web::proto::Driver::Ladybird,
+            WebBrowser::Obscura => notes_web::proto::Driver::Obscura,
+        },
+        "{} is not installed (Obscura: on PATH)",
+        browser.name()
+    );
+    eprintln!("in use: {}", chosen.describe());
     // (as `notes_web::install`, with the helper where the build put it: the tests are
     // built below the programs, in a folder above this one)
     let helper = std::env::current_exe()
@@ -62,7 +83,7 @@ fn fetch(core: &mut Core, request: Request, limit: Duration) -> Result<Page, Str
     }
 }
 
-/// The processes of the user's that are of a helper's Ladybird (they carry its token, an
+/// The processes of the user's that are of a helper's browser (they carry its token, an
 /// entry `…/notes-vault/web-<pid>/token-…` of `XDG_DATA_DIRS`) or a helper itself.
 fn ours() -> Vec<(i32, String)> {
     let Ok(dir) = std::fs::read_dir("/proc") else {
@@ -125,8 +146,19 @@ fn nothing_left() {
 #[test]
 #[ignore = "needs Ladybird, the network and notes-vault-web built"]
 fn a_page_and_a_search_through_the_installed_host() {
+    page_and_search(WebBrowser::Ladybird);
+}
+
+/// The same in Obscura.
+#[test]
+#[ignore = "needs Obscura on PATH, the network and notes-vault-web built"]
+fn obscura_a_page_and_a_search_through_the_installed_host() {
+    page_and_search(WebBrowser::Obscura);
+}
+
+fn page_and_search(browser: WebBrowser) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut core = core();
+    let mut core = core_on(browser);
     let started = Instant::now();
     let page = fetch(
         &mut core,
@@ -252,6 +284,34 @@ fn a_download_gives_no_page_and_keeps_nothing() {
 #[ignore = "needs Ladybird and notes-vault-web built"]
 fn a_page_that_never_loads_ends_at_the_limit() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (answer, took) = never_loads(WebBrowser::Ladybird);
+    assert_eq!(answer, Err("The page did not load in time.".into()));
+    assert!(took >= notes_web::LOADING);
+    nothing_left();
+}
+
+/// The same in Obscura: it is told a shorter limit for the load than the host's, and says
+/// so itself before the host's is hit.
+#[test]
+#[ignore = "needs Obscura on PATH and notes-vault-web built"]
+fn obscura_a_page_that_never_loads_ends_at_its_limit() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (answer, took) = never_loads(WebBrowser::Obscura);
+    let why = answer.expect_err("no page");
+    assert!(
+        why.starts_with("The browser could not load the page: The page could not be loaded:")
+            && why.contains("12000ms"),
+        "{why}"
+    );
+    assert!(
+        took >= Duration::from_secs(12) && took < notes_web::LOADING,
+        "{took:?}"
+    );
+    nothing_left();
+}
+
+/// A page that never loads, asked for in `browser`: the answer, and when it came.
+fn never_loads(browser: WebBrowser) -> (Result<Page, String>, Duration) {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
     // (it takes the connection, and never answers)
@@ -261,7 +321,7 @@ fn a_page_that_never_loads_ends_at_the_limit() {
             held.push(stream);
         }
     });
-    let mut core = core();
+    let mut core = core_on(browser);
     let started = Instant::now();
     let answer = fetch(
         &mut core,
@@ -271,11 +331,10 @@ fn a_page_that_never_loads_ends_at_the_limit() {
         },
         Duration::from_secs(30),
     );
-    eprintln!("never loads: {answer:?} after {:?}", started.elapsed());
-    assert_eq!(answer, Err("The page did not load in time.".into()));
-    assert!(started.elapsed() >= notes_web::LOADING);
+    let took = started.elapsed();
+    eprintln!("never loads: {answer:?} after {took:?}");
     drop(core);
-    nothing_left();
+    (answer, took)
 }
 
 /// The app killed with `SIGKILL` in the middle of a request (this test program, started
@@ -283,15 +342,29 @@ fn a_page_that_never_loads_ends_at_the_limit() {
 #[test]
 #[ignore = "needs Ladybird and notes-vault-web built"]
 fn the_app_killed_mid_request_leaves_nothing() {
+    killed_mid_request(WebBrowser::Ladybird, "ladybird");
+}
+
+/// The same in Obscura.
+#[test]
+#[ignore = "needs Obscura on PATH and notes-vault-web built"]
+fn obscura_the_app_killed_mid_request_leaves_nothing() {
+    killed_mid_request(WebBrowser::Obscura, "obscura");
+}
+
+/// The app killed mid-request, on `browser`, whose processes are named so (`name`…).
+fn killed_mid_request(browser: WebBrowser, name: &str) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
-    let mut app = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "app_stand_in", "--ignored", "--nocapture"])
+    let mut app = std::process::Command::new(std::env::current_exe().unwrap());
+    app.args(["--exact", "app_stand_in", "--ignored", "--nocapture"])
         .env(STAND_IN, port.to_string())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+        .stdout(std::process::Stdio::null());
+    if browser == WebBrowser::Obscura {
+        app.env(STAND_IN_OBSCURA, "1");
+    }
+    let mut app = app.spawn().unwrap();
     // (the page is asked for: Ladybird is there, loading it)
     server.set_nonblocking(true).unwrap();
     let started = Instant::now();
@@ -307,7 +380,10 @@ fn the_app_killed_mid_request_leaves_nothing() {
     };
     let before = ours();
     eprintln!("mid-request: {before:?}");
-    assert!(before.iter().any(|(_, name)| name.starts_with("ladybird")));
+    assert!(
+        before.iter().any(|(_, n)| n.starts_with(name)),
+        "{before:?}"
+    );
     app.kill().unwrap();
     app.wait().unwrap();
     let killed = Instant::now();
@@ -323,7 +399,11 @@ fn app_stand_in() {
     let Ok(port) = std::env::var(STAND_IN) else {
         return;
     };
-    let mut core = core();
+    let mut core = core_on(if std::env::var_os(STAND_IN_OBSCURA).is_some() {
+        WebBrowser::Obscura
+    } else {
+        WebBrowser::Ladybird
+    });
     let _ = fetch(
         &mut core,
         Request {

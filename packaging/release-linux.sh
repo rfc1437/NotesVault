@@ -9,8 +9,8 @@
 #   notes-vault-tui      the same app in the terminal
 #   notes-vault-script   runs the scripts of a vault for both; they start it from the folder
 #                        they are in
-#   notes-vault-web      drives the browser Ladybird for the agent's web tools, started the
-#                        same way (Ladybird itself is the user's to install)
+#   notes-vault-web      drives the browser Ladybird or Obscura for the agent's web tools,
+#                        started the same way (the browser is the user's to install)
 #   NotesVault.desktop   the entry of the app launcher
 #   notes-vault.png      the icon
 #   install.sh           puts all of it below ~/.local (packaging/linux/install.sh)

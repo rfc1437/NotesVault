@@ -366,6 +366,89 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
 2a. **Obscura as a second browser** (§9): the second driver in the helper, found and chosen
    by `notes-web`, the settings line. Tests against a fake `obscura` program; the real one
    in ignored tests.
+   **Done.** The settings: `web_obscura` (the program, or its folder; empty: `obscura` on
+   `PATH`) and `web_browser` (`WebBrowser`, Ladybird by default), each looked for again at
+   once (`Pref::WebObscura`, `Pref::WebBrowser`, as `WebLadybird`). `notes_web::obscura`
+   finds it, asks its version (`--version`, killed after 2 s, kept per program until the
+   file changes; shown, never compared) and makes the user agent;
+   `ladybird::choose` takes the one the settings pick where it is found, else the other;
+   where neither is, why: a place the settings name that holds none (the one picked first),
+   else `NO_BROWSER`, which now names both. The line of each browser's own setting says
+   that browser alone is not found (`NO_LADYBIRD`, `NO_OBSCURA`), whether or not the other
+   is, and a place set that holds none says just that (`NO_LADYBIRD_AT`, `NO_OBSCURA_AT`).
+   **What the settings show is what the requests use**: one look (`ladybird::look_again`)
+   finds the helper and both browsers, gives the core the host on what it found, and gives
+   the three lines of the settings (`Rows`: the one in use, where each was found, Obscura
+   with its version) of the same look. Both frontends call it where their settings are
+   opened and where a setting of the browser changed, and show that look until then (no
+   watcher, no timer): a browser installed while the app runs is in the lines and the
+   host at the next opening. `setup` (the start, `Core::web_setup`) looks the same way
+   but runs no program: Obscura's version is asked where the settings are shown. The browser for one request is
+   `ladybird::Helper` (it was `Ladybird`): it tells `Start` with the first request, so that
+   Obscura is told the script (`extract_call`) and the picture of that request. The rows:
+   the window has **Browser for the web tools** (a list; under it the one in use: "Obscura
+   0.1.0-dev+96b4956 · /path", or why none), **Ladybird …** and **Obscura for the web
+   tools** (the place; under it where it was found, with the version); the terminal the
+   same three rows (`Agent: Browser for the web tools`, Enter switches it). In the helper
+   (`notes-web-runner/src/obscura.rs`): at `Start` the session, the clearing of dead
+   helpers, the folder with its home and token (`session::make`, now shared with Ladybird),
+   an empty `runs` folder, and `--version` for the user agent. `Load` is one run
+   `obscura --user-agent "Mozilla/5.0 (X11; Linux <arch>) Obscura/<version> NotesVault"
+   fetch --timeout 12 --eval <script> [--allow-private-network] [--screenshot
+   runs/picture.png] -- <url>`, in `runs`, with `OBSCURA_SHOT_W`/`_H` the window (1280×800),
+   the folder's home, the token's mark; `Eval` gives what that run read (the script of
+   `Start` alone), `Shoot` its picture; a whole page taller than the window is a second run
+   with the window as tall as the page (`WHOLE_MAX`, 8000 px; `--timeout 4`, within the
+   host's 10 s), which must end at the same address; it may load a private address where
+   the first run might (a search with the user's own engine). Its processes are the helper's
+   session's, and carry the token: ended as Ladybird's are. Where Obscura's real behaviour
+   is not what §9 said, it was followed:
+   - **What it prints.** With `--screenshot` stdout is not the script's value but JSON
+     (`{"evaluation": …, "captureState": {…}}`); without, the value as text (a string
+     unquoted). A script that throws gives `null` and exit 0; a promise is not waited for.
+     So the script is wrapped (`wrap`): it catches what the script throws and gives one
+     JSON text of `location.href`, `document.contentType`, the page's height and the
+     value — the address the page ended at and the height of §9 come from that one run.
+   - **`--timeout` is the load's alone**: Obscura's settling (up to 5 s) and the script
+     come after it. Told 12 s, a page too slow is said to be so by Obscura before the
+     host's 20 s (seen: 12.0 s, "navigation exceeded 12000ms deadline").
+   - **Its settings in variables.** `OBSCURA_STEALTH`, `OBSCURA_USER_AGENT`,
+     `OBSCURA_PROXY`, `OBSCURA_ALLOW_PRIVATE_NETWORK`, `OBSCURA_STORAGE_DIR` and more are
+     read from the environment: every `OBSCURA_…` of the user's is taken out of each run
+     (and of `--version`).
+   - **Private addresses** are refused by it also for a search with the user's own engine
+     on this machine or its network, which Ladybird loads: `ToHelper::Load` says `local`
+     (`Request::local`, default `false`), and such a run alone gets
+     `--allow-private-network`.
+   - **A file that is no page** (a picture, an archive) is opened as a document whose text
+     is its bytes: a `contentType` that is not text, HTML or XML is the download sentence
+     of Ladybird's. Nothing is saved anywhere (a text sent as an attachment is read as a
+     page). The address goes after `--`.
+   - **Its languages are its own**: `Accept-Language: en-US,en;q=0.9` and
+     `navigator.languages` `en-US,en`, with no flag or variable to change them; `Start`'s
+     languages are not used for it. `Sec-Ch-Ua` names Chrome 145 with the honest user
+     agent, as §9 says.
+   - Its window is 1280×720 unless told (`OBSCURA_SHOT_W`/`_H`).
+   - **A build with the `stealth` feature cannot be told apart** from the standard one
+     by what it says of itself: `--version` gives the package's version alone
+     (`obscura 0.1.0-dev+96b4956`), and `--help` is the same in both. By its help, that
+     feature adds TLS impersonation and the blocking of trackers to stealth mode, which
+     `--stealth` (or `OBSCURA_STEALTH`) turns on: the helper never passes the one and takes
+     the other out, so such a build is taken as it is, and said so in the docs (step 3).
+   Tests: in the default run, the helper against a fake `obscura` (this test program:
+   each run's arguments and environment, the window and whole pictures with the cap, the
+   private-address flag for a local search alone, the failures — no version, no program,
+   not reached, a download, a script that throws or that was not told, an address that
+   changed for the picture — and stdin closed mid-run with children of its own, all gone
+   within the second), the choice and the settings rows, the version and the finding.
+   Ignored, the real Obscura through the helper (`obscura_loads_reads_and_shoots`: the
+   fixture read and shot in 0.15 s, the whole picture 1280×1043; a page of a server on
+   `127.0.0.1` refused by Obscura where the request is not local, the server never asked;
+   the same page, 2 400 px tall, as a local search, shot whole: 1280×2400; ended mid-load
+   in 25 ms), through the host as the window installs it (`obscura_…` in
+   `notes-web/tests/ladybird.rs`: example.com in 0.9 s, a DuckDuckGo search in 1.7 s with its results, a server that never answers
+   ended by Obscura at 12.0 s, the app killed mid-request: all gone 53 ms after), and
+   `web_extract` reads the fixtures in both through the helper.
 2b. **Rules per search engine in the extractor** (decided 2026-12-16): the extractor gets a
    place for logic of a single engine, chosen by the engine a search ran on (or the host
    of the page): what of a results page is a result, and what is left out. One small

@@ -611,28 +611,33 @@ fn the_links_of_an_engine_are_taken_apart() {
     assert!(took < Duration::from_millis(500), "{took:?}");
 }
 
-/// The script reads the fixtures as WEBSCRAPEPLAN §5.3 says, in a real browser: Ladybird
-/// through the helper, as the app reads a page (`notes-vault-web` built beside the tests,
-/// `cargo build -p notes-web-runner`), and Obscura as well where it is on `PATH` (the second
-/// browser of LINUXWEBVIEWPLAN step 2a): `cargo test -p notes-web -- --ignored web_extract`.
+/// The script reads the fixtures as WEBSCRAPEPLAN §5.3 says, in a real browser through
+/// the helper, as the app reads a page (`notes-vault-web` built beside the tests,
+/// `cargo build -p notes-web-runner`): Ladybird, and Obscura as well where it is on `PATH`
+/// (the second browser, LINUXWEBVIEWPLAN §9): `cargo test -p notes-web -- --ignored
+/// web_extract`.
+/// (Linux alone: the browsers of Windows and macOS are the window's, WEBSCRAPEPLAN step 3)
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs a browser: Ladybird, and notes-vault-web built"]
 fn web_extract() {
-    #[cfg(target_os = "linux")]
-    extract_checks("Ladybird", &ladybird_read);
-    let obscura = std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("obscura").is_file()));
-    if obscura {
-        extract_checks("Obscura", &obscura_read);
-    } else {
-        eprintln!("web_extract: no obscura on PATH, read in Ladybird alone");
+    let driver = crate::ladybird::find_driver("").expect("Ladybird installed");
+    extract_checks("Ladybird", &|url| {
+        helper_read(proto::Driver::Ladybird, &driver, url)
+    });
+    match crate::obscura::find("") {
+        Ok(obscura) => extract_checks("Obscura", &|url| {
+            helper_read(proto::Driver::Obscura, &obscura, url)
+        }),
+        Err(_) => eprintln!("web_extract: no obscura on PATH, read in Ladybird alone"),
     }
 }
 
-/// What the script gives of the page at `url`, in Ladybird through the helper: its JSON.
+/// What the script gives of the page at `url`, in `driver` at `program` through the
+/// helper: its JSON.
 #[cfg(target_os = "linux")]
-fn ladybird_read(url: &str) -> String {
-    use crate::ladybird::{Ladybird, find_driver, helper_path};
+fn helper_read(driver: proto::Driver, program: &std::path::Path, url: &str) -> String {
+    use crate::ladybird::{Chosen, Helper, helper_path};
     let helper = helper_path()
         .or_else(|| {
             // (the tests are built below the programs: in a folder above this one)
@@ -642,9 +647,12 @@ fn ladybird_read(url: &str) -> String {
                 .find(|p| p.is_file())
         })
         .expect("notes-vault-web built: cargo build -p notes-web-runner");
-    let driver = find_driver("").expect("Ladybird installed");
-    let mut browser = Ladybird::start(helper, driver, notes_core::i18n::web_languages(), || {});
-    let next = |browser: &mut Ladybird| {
+    let chosen = Chosen {
+        driver,
+        program: program.to_path_buf(),
+    };
+    let mut browser = Helper::start(helper, chosen, notes_core::i18n::web_languages(), || {});
+    let next = |browser: &mut Helper| {
         let started = Instant::now();
         loop {
             if let Some(event) = browser.poll() {
@@ -666,22 +674,8 @@ fn ladybird_read(url: &str) -> String {
     }
 }
 
-/// The same, in Obscura.
-fn obscura_read(url: &str) -> String {
-    let out = std::process::Command::new("obscura")
-        .args(["--user-agent", "NotesVault-test", "fetch", url])
-        .args(["--timeout", "20", "--eval", &extract_call()])
-        .current_dir(std::env::temp_dir())
-        .output()
-        .expect("obscura on PATH");
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.lines()
-        .find(|l| l.starts_with('{'))
-        .unwrap_or_else(|| panic!("no value: {text}"))
-        .to_string()
-}
-
 /// The fixtures read with `read_in` (the browser `name`), and what must come of them.
+#[cfg(target_os = "linux")]
 fn extract_checks(name: &str, read_in: &dyn Fn(&str) -> String) {
     eprintln!("web_extract: {name}");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

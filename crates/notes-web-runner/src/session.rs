@@ -1,6 +1,6 @@
-//! The session this program takes at `Start`, the folder it keeps Ladybird's profile in,
-//! the driver it starts there, and their end; and the clearing of what a helper that was
-//! killed left behind.
+//! The session this program takes at `Start`, the folder it keeps the browser's home in
+//! (and Ladybird's profile), what it starts there — Ladybird's driver, or each run of
+//! Obscura — and their end; and the clearing of what a helper that was killed left behind.
 //!
 //! Ladybird's programs do not end by themselves when their parent does, and a death signal
 //! reaches the driver alone (LINUXWEBVIEWPLAN §7). This program's own are found by the
@@ -69,57 +69,100 @@ pub fn take() -> Result<(), String> {
     Ok(())
 }
 
-/// Make this program's folder anew, with its token, and start the driver `program` in it,
-/// listening on `port`. Not where the end has begun.
-pub fn launch(program: &str, port: u16, languages: &[String]) -> Result<Child, String> {
-    let mut state = state();
-    let folder = folder()?;
+/// This program's folder, made by `make`: the browser's home in it, and the mark of its
+/// token that each process started in it carries.
+pub struct Folder {
+    pub path: PathBuf,
+    /// the home the browser is given (`HOME` and the `XDG_…` folders in it)
+    pub home: PathBuf,
+    mark: String,
+}
+
+impl Folder {
+    /// `program`, to be started in this folder: with the home of the folder and its mark,
+    /// without a terminal's input or output.
+    pub fn command(&self, program: &str) -> Command {
+        let dirs = std::env::var("XDG_DATA_DIRS")
+            .ok()
+            .filter(|dirs| !dirs.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        let mut command = Command::new(program);
+        command
+            .env("XDG_DATA_DIRS", format!("{dirs}:{}", self.mark))
+            .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("XDG_DATA_HOME", self.home.join(".local/share"))
+            .env("XDG_CACHE_HOME", self.home.join(".cache"))
+            .env("XDG_DOWNLOAD_DIR", self.home.join("Downloads"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+}
+
+/// Make this program's folder anew, with its token and a home of its own in it. Not where
+/// the end has begun.
+pub fn make() -> Result<Folder, String> {
+    let _state = state();
+    let path = folder()?;
+    let made = |e: std::io::Error| format!("The helper could not make its folder: {e}");
     // (anew: one of a helper before with this pid was cleared by `clear_dead`)
     fs::DirBuilder::new()
         .mode(0o700)
-        .create(&folder)
-        .map_err(|e| format!("The helper could not make its folder: {e}"))?;
+        .create(&path)
+        .map_err(made)?;
     let token = token()?;
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(folder.join("token"))
+        .open(path.join("token"))
         .and_then(|mut file| std::io::Write::write_all(&mut file, token.as_bytes()))
-        .map_err(|e| format!("The helper could not make its folder: {e}"))?;
-    let dirs = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|dirs| !dirs.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    // (a home of its own in the folder: what Ladybird keeps of the user's — a download
-    // above all, which it saves to the user's downloads folder — goes there, and with the
-    // folder; these are of the variables it hands on to each of its programs)
-    let home = folder.join("home");
+        .map_err(made)?;
+    // (a home of its own in the folder: what a browser keeps of the user's — a download
+    // above all, which Ladybird saves to the user's downloads folder — goes there, and with
+    // the folder; these are of the variables Ladybird hands on to each of its programs)
+    let home = path.join("home");
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&home)
+        .map_err(made)?;
+    Ok(Folder {
+        mark: mark(&path, &token),
+        path,
+        home,
+    })
+}
+
+/// Start `command`, made by `Folder::command`; `driver`: it is the driver, whose session is
+/// closed at the end and whose socket is looked for (Ladybird's). Not where the end has
+/// begun: what is started is ended.
+pub fn spawn(command: &mut Command, driver: bool) -> std::io::Result<Child> {
+    let mut state = state();
+    let child = command.spawn()?;
+    if driver {
+        state.driver = Some(child.id() as i32);
+        if let Ok(folder) = folder() {
+            let _ = fs::write(folder.join("driver"), child.id().to_string());
+        }
+    }
+    Ok(child)
+}
+
+/// Make this program's folder anew, with its token, and start Ladybird's driver `program`
+/// in it, listening on `port`, asking pages in `languages`. Not where the end has begun.
+pub fn launch(program: &str, port: u16, languages: &[String]) -> Result<Child, String> {
+    let folder = make()?;
+    let profile = profile(&folder.path, languages)
         .map_err(|e| format!("The helper could not make its folder: {e}"))?;
-    let profile = profile(&folder, languages)
-        .map_err(|e| format!("The helper could not make its folder: {e}"))?;
-    let driver = Command::new(program)
+    let mut command = folder.command(program);
+    command
         .args(["--headless", "--listen-address", "127.0.0.1", "--port"])
         .arg(port.to_string())
         .arg("--profile-path")
-        .arg(&profile)
-        .env("XDG_DATA_DIRS", format!("{dirs}:{}", mark(&folder, &token)))
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("XDG_CACHE_HOME", home.join(".cache"))
-        .env("XDG_DOWNLOAD_DIR", home.join("Downloads"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Ladybird could not be started ({program}): {e}"))?;
-    state.driver = Some(driver.id() as i32);
-    let _ = fs::write(folder.join("driver"), driver.id().to_string());
-    Ok(driver)
+        .arg(&profile);
+    spawn(&mut command, true).map_err(|e| format!("Ladybird could not be started ({program}): {e}"))
 }
 
 /// The browser's profile in `folder`, made anew (`profile`; ended with the folder), which

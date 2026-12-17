@@ -65,7 +65,7 @@ pub struct Core {
     pub web_why: &'static str,
     /// what puts `web` (and `web_why`) in place by the settings as they stand, installed by
     /// the frontend with its browser (`notes_web::install`): called again where the setting
-    /// of where the browser is changes (`Pref::WebLadybird`), which takes effect at once
+    /// of the browser changes (`Pref::WebLadybird`, `WebObscura`, `WebBrowser`), which takes effect at once
     pub web_setup: Option<fn(&mut Core)>,
     /// what the start made of the settings by itself (`restore_into`), which is no change
     /// to save while nothing else is changed (`keep`); none once something was
@@ -1086,6 +1086,14 @@ impl Core {
         self.store_into(true, None, out);
     }
 
+    /// The browser of the web is looked for again, by the settings as they stand now
+    /// (`web_setup`).
+    fn web_again(&mut self) {
+        if let Some(setup) = self.web_setup {
+            setup(self);
+        }
+    }
+
     fn pref_into(&mut self, p: crate::settings::Pref, out: &mut Vec<Effect>) {
         use crate::settings::Pref;
         let c = &mut self.vault.config;
@@ -1120,9 +1128,15 @@ impl Core {
             }
             Pref::WebLadybird(at) => {
                 self.stored.web_ladybird = at.trim().to_string();
-                if let Some(setup) = self.web_setup {
-                    setup(self);
-                }
+                self.web_again();
+            }
+            Pref::WebObscura(at) => {
+                self.stored.web_obscura = at.trim().to_string();
+                self.web_again();
+            }
+            Pref::WebBrowser(browser) => {
+                self.stored.web_browser = browser;
+                self.web_again();
             }
         }
         self.store_into(true, None, out);

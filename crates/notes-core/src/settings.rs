@@ -369,6 +369,11 @@ pub struct Settings {
     /// the folder it is in, or the program `ladybird` beside it; empty: looked for by
     /// itself (`notes_web::ladybird::find_driver`)
     pub web_ladybird: String,
+    /// where Obscura is for the agent's web tools on Linux: the program `obscura`, or the
+    /// folder it is in; empty: looked for on `PATH` (`notes_web::obscura::find`)
+    pub web_obscura: String,
+    /// the browser of the agent's web tools on Linux that is used where both are found
+    pub web_browser: crate::web::WebBrowser,
     /// the git remotes there is a sign-in kept for, by their hosts (with the port, where
     /// their address names one), each with whether the remote refused it when it was last
     /// offered. Never what signs in: that is the password store's, which cannot be asked
@@ -429,6 +434,8 @@ impl Default for Settings {
             agent_key: Default::default(),
             agent_web: false,
             web_ladybird: String::new(),
+            web_obscura: String::new(),
+            web_browser: crate::web::WebBrowser::Ladybird,
             git_signins: BTreeMap::new(),
             git_secrets: BTreeMap::new(),
             vault_prefs: BTreeMap::new(),
@@ -477,6 +484,10 @@ pub enum Pref {
     /// where Ladybird is for the agent's web tools on Linux (`web_ladybird`; empty: looked
     /// for by itself): the browser is looked for again at once (`Core::web_setup`)
     WebLadybird(String),
+    /// where Obscura is (`web_obscura`; empty: looked for by itself): as `WebLadybird`
+    WebObscura(String),
+    /// the browser used where both are found (`web_browser`): as `WebLadybird`
+    WebBrowser(crate::web::WebBrowser),
 }
 
 /// Where the settings a `Store` loaded came from.

@@ -37,8 +37,13 @@ pub enum ToHelper {
         #[serde(default)]
         languages: Vec<String>,
     },
-    /// Load the page at `url`.
-    Load { url: String },
+    /// Load the page at `url`; `local`: a search with the user's own engine
+    /// (`notes_core::web::Request::local`), which may be on this machine or its network.
+    Load {
+        url: String,
+        #[serde(default)]
+        local: bool,
+    },
     /// Run `script` (a function, called) on the page.
     Eval { script: String },
     /// Take a picture of the page: what the window shows of it, or all of it.
@@ -127,6 +132,11 @@ mod tests {
             },
             ToHelper::Load {
                 url: "https://example.org/a?b=1&c=\"2\"".into(),
+                local: false,
+            },
+            ToHelper::Load {
+                url: "http://192.168.1.2/search?q=a".into(),
+                local: true,
             },
             ToHelper::Eval {
                 script: crate::extract_call(),
@@ -173,5 +183,13 @@ mod tests {
             crate::Event::Shot(Err(_))
         ));
         assert_eq!(parse::<FromHelper>("not json"), None);
+        // (a line of a helper before `local`)
+        assert_eq!(
+            parse::<ToHelper>("{\"load\":{\"url\":\"https://example.org/\"}}"),
+            Some(ToHelper::Load {
+                url: "https://example.org/".into(),
+                local: false
+            })
+        );
     }
 }

@@ -19,6 +19,14 @@ fn test_dir(name: &str) -> notes_core::test_hooks::TestDir {
     notes_core::test_hooks::TestDir::new(&format!("nv-web-lb-{name}"))
 }
 
+/// Ladybird's driver at `at`, chosen.
+fn lb(at: &str) -> Chosen {
+    Chosen {
+        driver: Driver::Ladybird,
+        program: PathBuf::from(at),
+    }
+}
+
 /// A program at `dir/name` that runs `script` (sh).
 fn program(dir: &Path, name: &str, script: &str) -> PathBuf {
     let path = dir.join(name);
@@ -118,9 +126,12 @@ fn a_request_is_one_helper_told_each_step() {
     let (h, d) = (helper.clone(), driver.clone());
     let mut host = Host::new(
         Box::new(move || {
-            Ok(Ladybird::start(
+            Ok(Helper::start(
                 h.clone(),
-                d.clone(),
+                Chosen {
+                    driver: Driver::Ladybird,
+                    program: d.clone(),
+                },
                 vec!["de-DE".into(), "de".into(), "en".into()],
                 wake,
             ))
@@ -162,7 +173,8 @@ fn a_request_is_one_helper_told_each_step() {
     assert_eq!(
         proto::parse::<ToHelper>(&told[1]),
         Some(ToHelper::Load {
-            url: "https://example.org/x".into()
+            url: "https://example.org/x".into(),
+            local: false
         })
     );
     assert_eq!(
@@ -191,7 +203,7 @@ fn a_helper_that_stays_is_killed_and_one_that_fails_is_said() {
             dir.join("log").display()
         ),
     );
-    let mut browser = Ladybird::start(stays, PathBuf::from("/x/ladybird-driver"), vec![], wake);
+    let mut browser = Helper::start(stays, lb("/x/ladybird-driver"), vec![], wake);
     browser.load(&Request::page("https://example.org/"));
     let pid = pid(&dir);
     let dropped = Instant::now();
@@ -201,7 +213,7 @@ fn a_helper_that_stays_is_killed_and_one_that_fails_is_said() {
     assert!(took >= GONE_WAIT && took < GONE_WAIT * 3, "{took:?}");
     // ends without an answer
     let ends = program(&dir, "ends", "read -r line\nread -r line\nexit 3");
-    let mut browser = Ladybird::start(ends, PathBuf::from("/x/ladybird-driver"), vec![], wake);
+    let mut browser = Helper::start(ends, lb("/x/ladybird-driver"), vec![], wake);
     browser.load(&Request::page("https://example.org/"));
     let event = next(&mut browser);
     assert_eq!(
@@ -210,19 +222,14 @@ fn a_helper_that_stays_is_killed_and_one_that_fails_is_said() {
     );
     // says what it should not
     let babbles = program(&dir, "babbles", "read -r line\nread -r line\necho hello");
-    let mut browser = Ladybird::start(babbles, PathBuf::from("/x/ladybird-driver"), vec![], wake);
+    let mut browser = Helper::start(babbles, lb("/x/ladybird-driver"), vec![], wake);
     browser.load(&Request::page("https://example.org/"));
     assert_eq!(
         next(&mut browser),
         Event::Failed("The helper said what it should not: hello".into())
     );
     // not there
-    let mut browser = Ladybird::start(
-        dir.join("none"),
-        PathBuf::from("/x/ladybird-driver"),
-        vec![],
-        wake,
-    );
+    let mut browser = Helper::start(dir.join("none"), lb("/x/ladybird-driver"), vec![], wake);
     let Event::Failed(why) = next(&mut browser) else {
         panic!("no failure")
     };
@@ -233,7 +240,7 @@ fn a_helper_that_stays_is_killed_and_one_that_fails_is_said() {
 }
 
 /// The next thing `browser` says, within `WAIT`.
-fn next(browser: &mut Ladybird) -> Event {
+fn next(browser: &mut Helper) -> Event {
     let started = Instant::now();
     loop {
         if let Some(event) = browser.poll() {
@@ -302,7 +309,7 @@ fn the_driver_is_found_as_the_setting_and_path_say() {
     assert_eq!(find_on("", &path(&[&empty, &usr])), Ok(driver.clone()));
     assert_eq!(
         find_on("", &path(&[&empty, &not_runnable])),
-        Err(notes_core::web::NO_BROWSER)
+        Err(notes_core::web::NO_LADYBIRD)
     );
 }
 
@@ -318,14 +325,11 @@ fn the_host_is_put_in_place_and_kept() {
     put(&mut core, Err(notes_core::web::NO_HELPER));
     assert!(core.web.is_none());
     assert_eq!(core.web_why, notes_core::web::NO_HELPER);
-    put(
-        &mut core,
-        Ok((dir.join("gone"), PathBuf::from("/x/ladybird-driver"))),
-    );
+    put(&mut core, Ok((dir.join("gone"), lb("/x/ladybird-driver"))));
     let web = core.web.as_mut().expect("a host");
     let ticket = web.ask(Request::page("https://example.org/x"));
     // (the setting changes before the request is started: the new helper loads it)
-    put(&mut core, Ok((helper, PathBuf::from("/y/ladybird-driver"))));
+    put(&mut core, Ok((helper, lb("/y/ladybird-driver"))));
     let web = core.web.as_mut().expect("the host, kept");
     assert_eq!(answer(&mut **web, ticket).unwrap().markdown, "Hi.");
     assert!(log(&dir).contains("/y/ladybird-driver"), "{}", log(&dir));
@@ -362,4 +366,227 @@ fn the_host_is_put_in_place_and_kept() {
     put(&mut core, Err(notes_core::web::NO_LADYBIRD_AT));
     assert!(core.web.is_none());
     assert_eq!(core.web_why, notes_core::web::NO_LADYBIRD_AT);
+}
+
+/// Obscura is told at its start what the request will read (the script) and the picture
+/// it wants, as the first request has them; a search with the user's own engine is said
+/// to be one.
+#[test]
+fn obscura_is_told_what_to_read_at_its_start() {
+    for (shot, wanted) in [
+        (notes_core::web::Shot::None, None),
+        (notes_core::web::Shot::View, Some(false)),
+        (notes_core::web::Shot::Full, Some(true)),
+    ] {
+        let dir = test_dir("obscura-start");
+        let helper = helper(&dir, "");
+        let mut host = Host::new(
+            Box::new(move || {
+                Ok(Helper::start(
+                    helper.clone(),
+                    Chosen {
+                        driver: Driver::Obscura,
+                        program: PathBuf::from("/x/obscura"),
+                    },
+                    vec!["en-US".into()],
+                    wake,
+                ))
+            }),
+            Duration::ZERO,
+        );
+        let ticket = host.ask(Request {
+            screenshot: shot,
+            local: true,
+            ..Request::page("http://192.168.1.2/search?q=x")
+        });
+        // (the fake helper's page is at another host: refused for a local search, which is
+        // all the same here)
+        let _ = answer(&mut host, ticket);
+        let told: Vec<ToHelper> = log(&dir)
+            .lines()
+            .filter_map(proto::parse::<ToHelper>)
+            .collect();
+        assert_eq!(
+            told.first(),
+            Some(&ToHelper::Start {
+                driver: Driver::Obscura,
+                program: "/x/obscura".into(),
+                width: WIDTH,
+                height: HEIGHT,
+                script: Some(crate::extract_call()),
+                shot: wanted,
+                languages: vec!["en-US".into()],
+            }),
+            "{shot:?}"
+        );
+        assert_eq!(
+            told.get(1),
+            Some(&ToHelper::Load {
+                url: "http://192.168.1.2/search?q=x".into(),
+                local: true
+            })
+        );
+    }
+}
+
+/// Ladybird where both are found, Obscura where the settings pick it; the one found alone
+/// either way; where neither is, why — the place the settings name that holds none, the
+/// one they pick first.
+#[test]
+fn the_browser_is_chosen_by_the_settings_and_what_is_found() {
+    let dir = test_dir("choose");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let driver = program(&bin, DRIVER, "");
+    let obscura = program(&bin, crate::obscura::PROGRAM, "");
+    let empty = dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let gone = dir.join("gone").display().to_string();
+    let on_path = std::env::join_paths([&bin]).unwrap();
+    let none = std::env::join_paths([&empty]).unwrap();
+    let lb = Chosen {
+        driver: Driver::Ladybird,
+        program: driver.clone(),
+    };
+    let ob = Chosen {
+        driver: Driver::Obscura,
+        program: obscura.clone(),
+    };
+    let settings = |ladybird: &str, obscura: &str, first: WebBrowser| {
+        let mut s = Settings::default();
+        (s.web_ladybird, s.web_obscura, s.web_browser) = (ladybird.into(), obscura.into(), first);
+        s
+    };
+    use WebBrowser::{Ladybird as L, Obscura as O};
+    let lb_at = driver.display().to_string();
+    let ob_at = obscura.display().to_string();
+    for (s, path, chosen) in [
+        // both found
+        (settings("", "", L), &on_path, Ok(lb.clone())),
+        (settings("", "", O), &on_path, Ok(ob.clone())),
+        (settings(&lb_at, &ob_at, L), &none, Ok(lb.clone())),
+        (settings(&lb_at, &ob_at, O), &none, Ok(ob.clone())),
+        // one alone
+        (settings(&lb_at, "", O), &none, Ok(lb.clone())),
+        (settings(&gone, &ob_at, L), &none, Ok(ob.clone())),
+        (settings("", &gone, O), &on_path, Ok(lb.clone())),
+        // neither
+        (settings("", "", L), &none, Err(notes_core::web::NO_BROWSER)),
+        (
+            settings(&gone, &gone, L),
+            &none,
+            Err(notes_core::web::NO_LADYBIRD_AT),
+        ),
+        (
+            settings(&gone, &gone, O),
+            &none,
+            Err(notes_core::web::NO_OBSCURA_AT),
+        ),
+        (
+            settings("", &gone, L),
+            &none,
+            Err(notes_core::web::NO_OBSCURA_AT),
+        ),
+    ] {
+        let named = (&s.web_ladybird, &s.web_obscura, s.web_browser);
+        assert_eq!(choose_on(&s, path), chosen, "{named:?}");
+    }
+    // where one alone is installed, the line of the other's setting says that one is not
+    // found, not that neither is
+    let only = |name: &str| {
+        let dir = dir.join(format!("only-{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        program(&dir, name, "");
+        std::env::join_paths([&dir]).unwrap()
+    };
+    let only_ladybird = only(DRIVER);
+    let only_obscura = only(crate::obscura::PROGRAM);
+    assert_eq!(
+        crate::obscura::find_on("", &only_ladybird),
+        Err(notes_core::web::NO_OBSCURA)
+    );
+    assert_eq!(
+        find_on("", &only_obscura),
+        Err(notes_core::web::NO_LADYBIRD)
+    );
+    // the line of the one in use names it, where it is, and Obscura's version
+    let obscura = program(&dir, "obscura-v", "echo obscura 0.2.9");
+    let described = Chosen {
+        driver: Driver::Obscura,
+        program: obscura.clone(),
+    }
+    .describe();
+    assert_eq!(described, format!("Obscura 0.2.9 · {}", obscura.display()));
+    assert_eq!(lb.describe(), format!("Ladybird · {}", driver.display()));
+}
+
+/// What the settings show and what the requests use come of one look: a browser installed
+/// while the app runs, or a setting changed, is in both after the next look, and the row
+/// of each browser says what was found of it.
+#[test]
+fn a_look_gives_the_host_and_what_the_settings_show_together() {
+    let dir = test_dir("look");
+    let helper = helper(&dir, "");
+    let (lb_dir, ob_dir) = (dir.join("lb"), dir.join("ob"));
+    std::fs::create_dir_all(&lb_dir).unwrap();
+    std::fs::create_dir_all(&ob_dir).unwrap();
+    let mut core = Core::default();
+    core.wake = wake;
+    core.stored.web_ladybird = lb_dir.display().to_string();
+    core.stored.web_obscura = ob_dir.display().to_string();
+    // neither there
+    let rows = look_again_with(&mut core, Some(helper.clone()));
+    assert!(core.web.is_none());
+    assert_eq!(core.web_why, notes_core::web::NO_LADYBIRD_AT);
+    assert_eq!(rows.in_use, Err(notes_core::web::NO_LADYBIRD_AT));
+    assert_eq!(rows.ladybird, Err(notes_core::web::NO_LADYBIRD_AT));
+    assert_eq!(rows.obscura, Err(notes_core::web::NO_OBSCURA_AT));
+    // Obscura installed while the app runs: the next look has it, in the host and the rows
+    let obscura = program(&ob_dir, crate::obscura::PROGRAM, "echo obscura 0.2.9");
+    let rows = look_again_with(&mut core, Some(helper.clone()));
+    assert_eq!(
+        rows.in_use,
+        Ok(format!("Obscura 0.2.9 · {}", obscura.display()))
+    );
+    assert_eq!(rows.obscura, Ok((obscura.clone(), Some("0.2.9".into()))));
+    assert_eq!(rows.ladybird, Err(notes_core::web::NO_LADYBIRD_AT));
+    let driver_of = |core: &mut Core| {
+        let web = core.web.as_mut().expect("a host");
+        let ticket = web.ask(Request::page("https://example.org/x"));
+        let _ = answer(&mut **web, ticket);
+        log(&dir)
+            .lines()
+            .rev()
+            .filter_map(proto::parse::<ToHelper>)
+            .find_map(|told| match told {
+                ToHelper::Start { driver, .. } => Some(driver),
+                _ => None,
+            })
+    };
+    assert_eq!(driver_of(&mut core), Some(Driver::Obscura));
+    // then Ladybird: used first, as the settings pick it
+    let driver = program(&lb_dir, DRIVER, "");
+    let rows = look_again_with(&mut core, Some(helper.clone()));
+    assert_eq!(rows.in_use, Ok(format!("Ladybird · {}", driver.display())));
+    assert_eq!(rows.ladybird, Ok(driver.clone()));
+    assert_eq!(driver_of(&mut core), Some(Driver::Ladybird));
+    // Obscura picked
+    core.stored.web_browser = WebBrowser::Obscura;
+    let rows = look_again_with(&mut core, Some(helper.clone()));
+    assert!(
+        rows.in_use.as_ref().is_ok_and(|u| u.starts_with("Obscura")),
+        "{rows:?}"
+    );
+    assert_eq!(driver_of(&mut core), Some(Driver::Obscura));
+    // without the helper: no host, and the rows say why
+    let rows = look_again_with(&mut core, None);
+    assert!(core.web.is_none());
+    assert_eq!(core.web_why, notes_core::web::NO_HELPER);
+    assert_eq!(
+        (rows.in_use, rows.ladybird),
+        (
+            Err(notes_core::web::NO_HELPER),
+            Err(notes_core::web::NO_HELPER)
+        )
+    );
 }

@@ -1,5 +1,7 @@
-//! The browser on Linux: Ladybird, driven by the helper `notes-vault-web` beside the app
-//! (LINUXWEBVIEWPLAN §4). One helper for each request: started where the host needs a
+//! The browser on Linux: Ladybird, or Obscura (LINUXWEBVIEWPLAN §9, `crate::obscura`),
+//! driven by the helper `notes-vault-web` beside the app (LINUXWEBVIEWPLAN §4). Ladybird is
+//! used where both are found, unless the settings pick Obscura (`Settings::web_browser`);
+//! the one found alone is used either way. One helper for each request: started where the host needs a
 //! browser, told `Start` and then each step of the request (`crate::proto`), and ended
 //! where the host lets the browser go — its stdin closed, and killed where it is not gone a
 //! second after. Its lines are read on a thread of their own, which wakes the frontend; the
@@ -8,6 +10,9 @@
 use crate::proto::{self, Driver, FromHelper, ToHelper};
 use crate::{Browser, Event, Host, Start};
 use notes_core::app::Core;
+use notes_core::i18n::tr;
+use notes_core::settings::Settings;
+use notes_core::web::WebBrowser;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,29 +30,103 @@ const HEIGHT: u32 = 800;
 /// (it ends all of Ladybird well within it: its own end has 700 ms).
 const GONE_WAIT: Duration = Duration::from_secs(1);
 
-/// Ladybird, for one request: the helper that drives it.
-pub struct Ladybird {
+/// The browser chosen: which, and its program (Ladybird's driver, or `obscura`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chosen {
+    pub driver: Driver,
+    pub program: PathBuf,
+}
+
+impl Chosen {
+    /// What it is, as the settings show the one in use: its name, the version it tells
+    /// (Obscura), and where it is.
+    pub fn describe(&self) -> String {
+        let name = match self.driver {
+            Driver::Ladybird => WebBrowser::Ladybird.name().to_string(),
+            Driver::Obscura => match crate::obscura::version(&self.program) {
+                Some(version) => format!("{} {version}", WebBrowser::Obscura.name()),
+                None => WebBrowser::Obscura.name().to_string(),
+            },
+        };
+        format!("{name} · {}", self.program.display())
+    }
+}
+
+/// The browser by the settings `s`: the one they pick where it is found, else the other
+/// where that one is; where neither is, why — where the settings name a place for one
+/// that does not hold it, that (the one they pick first).
+pub fn choose(s: &Settings) -> Result<Chosen, &'static str> {
+    choose_on(s, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// `choose`, with `path` for `PATH`.
+fn choose_on(s: &Settings, path: &std::ffi::OsStr) -> Result<Chosen, &'static str> {
+    let ladybird = find_on(&s.web_ladybird, path);
+    let obscura = crate::obscura::find_on(&s.web_obscura, path);
+    pick(s.web_browser, &ladybird, &obscura)
+}
+
+/// `choose`, of what was found of each: `first` where it was, else the other.
+fn pick(
+    first: WebBrowser,
+    ladybird: &Result<PathBuf, &'static str>,
+    obscura: &Result<PathBuf, &'static str>,
+) -> Result<Chosen, &'static str> {
+    let of = |browser: WebBrowser| match browser {
+        WebBrowser::Ladybird => ladybird.clone().map(|program| Chosen {
+            driver: Driver::Ladybird,
+            program,
+        }),
+        WebBrowser::Obscura => obscura.clone().map(|program| Chosen {
+            driver: Driver::Obscura,
+            program,
+        }),
+    };
+    // (a place named that holds none is said; neither found by itself: neither was found)
+    let named = |why: &&str| {
+        [
+            notes_core::web::NO_LADYBIRD_AT,
+            notes_core::web::NO_OBSCURA_AT,
+        ]
+        .contains(why)
+    };
+    of(first).or_else(|first_why| {
+        of(first.other()).map_err(|other_why| {
+            [first_why, other_why]
+                .into_iter()
+                .find(named)
+                .unwrap_or(notes_core::web::NO_BROWSER)
+        })
+    })
+}
+
+/// The browser for one request: the helper that drives it.
+pub struct Helper {
     /// what the helper is told; dropped, the helper is ended
     to: Sender<ToHelper>,
     from: Receiver<Event>,
+    /// what it is told at its start, with the first request (none once told)
+    start: Option<ToHelper>,
 }
 
-impl Ladybird {
-    /// Start the helper at `helper` with Ladybird's driver at `driver`, which asks pages in
-    /// `languages`. It is started on a thread of its own: what goes wrong there comes as
-    /// `Event::Failed`. `wake` wakes the frontend where the helper said something.
-    pub fn start(helper: PathBuf, driver: PathBuf, languages: Vec<String>, wake: fn()) -> Ladybird {
+impl Helper {
+    /// Start the helper at `helper` with the browser `chosen`, which asks pages in
+    /// `languages` (where it can be told them: Ladybird). It is started on a thread of its
+    /// own: what goes wrong there comes as `Event::Failed`. `wake` wakes the frontend where
+    /// the helper said something. It is told `Start` with the first request: Obscura does
+    /// all of a request in one go, and is told what it is to do (`ToHelper::Start`).
+    pub fn start(helper: PathBuf, chosen: Chosen, languages: Vec<String>, wake: fn()) -> Helper {
         let (to, told) = channel();
         let (said, from) = channel();
-        let _ = to.send(ToHelper::Start {
-            driver: Driver::Ladybird,
-            program: driver.to_string_lossy().into_owned(),
+        let start = ToHelper::Start {
+            driver: chosen.driver,
+            program: chosen.program.to_string_lossy().into_owned(),
             width: WIDTH,
             height: HEIGHT,
             script: None,
             shot: None,
             languages,
-        });
+        };
         let failed = said.clone();
         let kept = std::thread::Builder::new()
             .name("notes-web-helper".into())
@@ -57,14 +136,36 @@ impl Ladybird {
                 "The helper {HELPER} could not be started: {e}"
             )));
         }
-        Ladybird { to, from }
+        Helper {
+            to,
+            from,
+            start: Some(start),
+        }
     }
 }
 
-impl Browser for Ladybird {
+impl Browser for Helper {
     fn load(&mut self, request: &notes_core::web::Request) {
+        if let Some(mut start) = self.start.take() {
+            if let ToHelper::Start {
+                driver: Driver::Obscura,
+                script,
+                shot,
+                ..
+            } = &mut start
+            {
+                *script = Some(crate::extract_call());
+                *shot = match request.screenshot {
+                    notes_core::web::Shot::None => None,
+                    notes_core::web::Shot::View => Some(false),
+                    notes_core::web::Shot::Full => Some(true),
+                };
+            }
+            let _ = self.to.send(start);
+        }
         let _ = self.to.send(ToHelper::Load {
             url: request.url.clone(),
+            local: request.local,
         });
     }
 
@@ -172,8 +273,8 @@ pub fn helper_path() -> Option<PathBuf> {
 /// names one — the driver itself, the folder it is in, or a program beside it (`ladybird`,
 /// through the link it may be) — that one; where it is empty, `ladybird-driver` on `PATH`,
 /// else the one beside the program `ladybird` on `PATH` leads to (Omarchy:
-/// `/usr/bin/ladybird` → `/opt/ladybird/bin/`). Where there is none, why, as the user is
-/// told (`Core::web_why`).
+/// `/usr/bin/ladybird` → `/opt/ladybird/bin/`). Where there is none, why, as the line of
+/// its setting tells it (of both browsers, `choose` tells it for `Core::web_why`).
 pub fn find_driver(at: &str) -> Result<PathBuf, &'static str> {
     find_on(at, &std::env::var_os("PATH").unwrap_or_default())
 }
@@ -183,7 +284,7 @@ pub fn find_driver(at: &str) -> Result<PathBuf, &'static str> {
 /// as `.`, would be looked for again on `PATH` by the start).
 fn find_on(at: &str, path: &std::ffi::OsStr) -> Result<PathBuf, &'static str> {
     let found = find_relative(at, path)?;
-    std::path::absolute(&found).map_err(|_| notes_core::web::NO_BROWSER)
+    std::path::absolute(&found).map_err(|_| notes_core::web::NO_LADYBIRD)
 }
 
 /// `find_on`, the path as it was found.
@@ -202,7 +303,7 @@ fn find_relative(at: &str, path: &std::ffi::OsStr) -> Result<PathBuf, &'static s
                 .filter(|p| runnable(p))
                 .find_map(|p| beside(&p))
         })
-        .ok_or(notes_core::web::NO_BROWSER)
+        .ok_or(notes_core::web::NO_LADYBIRD)
 }
 
 /// The driver `at` names: itself, the one in that folder, or the one beside that program.
@@ -228,37 +329,139 @@ fn beside(program: &Path) -> Option<PathBuf> {
 }
 
 /// A file that may be run.
-fn runnable(path: &Path) -> bool {
+pub(crate) fn runnable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Where Ladybird was found by the setting `at`, with the helper beside the app; else why
-/// not, as the user is told.
-pub fn found(at: &str) -> Result<(PathBuf, PathBuf), &'static str> {
-    let helper = helper_path().ok_or(notes_core::web::NO_HELPER)?;
-    Ok((helper, find_driver(at)?))
+/// What one look for the browsers found, as the settings show it: the browser in use (the
+/// one the host was given by the same look: `look_again`), where Ladybird was found, and
+/// where Obscura was with the version it tells — each, or why not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rows {
+    pub in_use: Result<String, &'static str>,
+    pub ladybird: Result<PathBuf, &'static str>,
+    pub obscura: Result<(PathBuf, Option<String>), &'static str>,
+}
+
+impl Rows {
+    /// The line of the browser in use, in the language of the app.
+    pub fn in_use_text(&self) -> String {
+        match &self.in_use {
+            Ok(in_use) => notes_core::i18n::fill(tr("In use: {}"), &[in_use]),
+            Err(why) => tr(why).to_string(),
+        }
+    }
+
+    /// The line of where Ladybird was found.
+    pub fn ladybird_text(&self) -> String {
+        match &self.ladybird {
+            Ok(driver) => notes_core::i18n::fill(tr("Found: {}"), &[&driver.display().to_string()]),
+            Err(why) => tr(why).to_string(),
+        }
+    }
+
+    /// The line of where Obscura was found, with the version it tells.
+    pub fn obscura_text(&self) -> String {
+        match &self.obscura {
+            Ok((program, version)) => {
+                let version = version
+                    .clone()
+                    .unwrap_or_else(|| tr("no version told").to_string());
+                let found = format!("{} ({version})", program.display());
+                notes_core::i18n::fill(tr("Found: {}"), &[&found])
+            }
+            Err(why) => tr(why).to_string(),
+        }
+    }
+}
+
+/// What one look found: each browser, and the helper with the one chosen (for the host).
+struct Look {
+    ladybird: Result<PathBuf, &'static str>,
+    obscura: Result<PathBuf, &'static str>,
+    found: Result<(PathBuf, Chosen), &'static str>,
+}
+
+/// Look for the helper and both browsers now, by the settings `s`.
+fn look(s: &Settings) -> Look {
+    look_with(s, helper_path())
+}
+
+/// `look`, with the helper `helper` (none: there is none).
+fn look_with(s: &Settings, helper: Option<PathBuf>) -> Look {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let ladybird = find_on(&s.web_ladybird, &path);
+    let obscura = crate::obscura::find_on(&s.web_obscura, &path);
+    let found = helper
+        .ok_or(notes_core::web::NO_HELPER)
+        .and_then(|helper| Ok((helper, pick(s.web_browser, &ladybird, &obscura)?)));
+    Look {
+        ladybird,
+        obscura,
+        found,
+    }
+}
+
+impl Look {
+    /// What the settings show of it (Obscura asked its version, where that is not known).
+    fn rows(self) -> Rows {
+        let helper = self.found.as_ref().err().copied();
+        Rows {
+            in_use: self.found.map(|(_, chosen)| chosen.describe()),
+            ladybird: match helper {
+                Some(notes_core::web::NO_HELPER) => Err(notes_core::web::NO_HELPER),
+                _ => self.ladybird,
+            },
+            obscura: self.obscura.map(|program| {
+                let version = crate::obscura::version(&program);
+                (program, version)
+            }),
+        }
+    }
+}
+
+/// What the settings show, looked for now by `s` (nothing installed): a test's, or a
+/// frontend's that cannot install.
+pub fn rows(s: &Settings) -> Rows {
+    look(s).rows()
+}
+
+/// Look for the helper and the browsers again, give the core the host on what was found
+/// (as `setup`), and say what was found: what the settings show is what the requests use.
+/// The frontends call it where their settings are opened, and where a setting of the
+/// browser changed.
+pub fn look_again(core: &mut Core) -> Rows {
+    look_again_with(core, helper_path())
+}
+
+/// `look_again`, with the helper `helper`.
+fn look_again_with(core: &mut Core, helper: Option<PathBuf>) -> Rows {
+    let look = look_with(&core.stored, helper);
+    put(core, look.found.clone());
+    look.rows()
 }
 
 /// Give the core the web by the settings as they stand, and again where they change
-/// (`Core::web_setup`): the host on Ladybird where it and the helper are found, else none
-/// and why. A host there is is kept, with what it runs: the browsers it starts from now on
-/// are those of the new setting.
+/// (`Core::web_setup`): the host on the browser chosen (`choose`) where it and the helper
+/// are found, else none and why. A host there is is kept, with what it runs: the browsers
+/// it starts from now on are those of the new settings. (No program is run for it: the
+/// version of Obscura is asked where the settings are shown, `look_again`.)
 pub fn setup(core: &mut Core) {
-    let found = found(&core.stored.web_ladybird);
+    let found = look(&core.stored).found;
     put(core, found);
 }
 
 /// `setup`, with the helper at `helper` in place of the one beside the app (a test of the
 /// whole way, whose programs are not beside each other).
 pub fn setup_with(core: &mut Core, helper: PathBuf) {
-    let driver = find_driver(&core.stored.web_ladybird);
-    put(core, driver.map(|driver| (helper, driver)));
+    let chosen = choose(&core.stored);
+    put(core, chosen.map(|chosen| (helper, chosen)));
 }
 
 /// `setup`, with what was found.
-fn put(core: &mut Core, found: Result<(PathBuf, PathBuf), &'static str>) {
-    let (helper, driver) = match found {
+fn put(core: &mut Core, found: Result<(PathBuf, Chosen), &'static str>) {
+    let (helper, chosen) = match found {
         Ok(found) => found,
         Err(why) => {
             (core.web, core.web_why) = (None, why);
@@ -268,17 +471,17 @@ fn put(core: &mut Core, found: Result<(PathBuf, PathBuf), &'static str>) {
     let wake = core.wake;
     // (in the language of the app as it is when the browser starts: a change holds from
     // the next request on)
-    let start: Start<Ladybird> = Box::new(move || {
-        Ok(Ladybird::start(
+    let start: Start<Helper> = Box::new(move || {
+        Ok(Helper::start(
             helper.clone(),
-            driver.clone(),
+            chosen.clone(),
             notes_core::i18n::web_languages(),
             wake,
         ))
     });
     let kept = core.web.as_mut().and_then(|web| {
         let any: &mut dyn std::any::Any = &mut **web;
-        any.downcast_mut::<Host<Ladybird>>()
+        any.downcast_mut::<Host<Helper>>()
     });
     match kept {
         Some(host) => host.restart_with(start),

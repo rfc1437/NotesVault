@@ -2,13 +2,14 @@
 name = "notes-web-runner"
 version = "0.4.2"
 edition = "2024"
-description = "The program that drives Ladybird for the web tools of Notes Vault's agent on Linux"
+description = "The program that drives Ladybird or Obscura for the web tools of Notes Vault's agent on Linux"
 license = "MIT"
 publish = false
 
-# Started by the app for one request of the agent's web tools (LINUXWEBVIEWPLAN §4.2); it
-# keeps Ladybird's programs and ends all of them, so that the app links no HTTP client for
-# it and a browser that hangs ends this program and nothing else. Linux only: on the other
+# Started by the app for one request of the agent's web tools (LINUXWEBVIEWPLAN §4.2, §9);
+# it keeps the browser's programs (Ladybird's, or Obscura) and ends all of them, so that
+# the app links no HTTP client for it and a browser that hangs ends this program and
+# nothing else. Linux only: on the other
 # systems it builds to a program that says so and does nothing.
 [[bin]]
 name = "notes-vault-web"

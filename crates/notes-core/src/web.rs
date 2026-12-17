@@ -8,6 +8,37 @@ use crate::paths::{pct_decode, pct_encode};
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+/// The browser of the agent's web tools on Linux that is used where both are found
+/// (`Settings::web_browser`): the other is used where it alone is found
+/// (LINUXWEBVIEWPLAN §9).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WebBrowser {
+    /// Ladybird, a whole browser driven through its WebDriver
+    #[default]
+    Ladybird,
+    /// Obscura, a headless engine run once for each page
+    Obscura,
+}
+
+impl WebBrowser {
+    /// Its name, as the user is shown it (the same in every language).
+    pub fn name(self) -> &'static str {
+        match self {
+            WebBrowser::Ladybird => "Ladybird",
+            WebBrowser::Obscura => "Obscura",
+        }
+    }
+
+    /// The other one.
+    pub fn other(self) -> WebBrowser {
+        match self {
+            WebBrowser::Ladybird => WebBrowser::Obscura,
+            WebBrowser::Obscura => WebBrowser::Ladybird,
+        }
+    }
+}
+
 /// The picture wanted of a page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Shot {
@@ -289,15 +320,25 @@ fn own(list: Vec<Engine>) -> Vec<Engine> {
 }
 
 /// Why the agent has no web tools where no frontend gave it a browser (`Core::web_why`), as
-/// the user is told: on Linux, that Ladybird was not found.
+/// the user is told: on Linux, that neither Ladybird nor Obscura was found.
 pub const NO_BROWSER: &str = if cfg!(target_os = "linux") {
-    "Web access for the agent needs the browser Ladybird, which was not found on this computer: install it (on Arch and Omarchy the package ladybird-bin), or set where it is in the agent's settings."
+    "Web access for the agent needs a browser, Ladybird or Obscura, and neither was found on this computer: install one (on Arch and Omarchy the package ladybird-bin, or obscura-browser-bin from the AUR), or set where it is in the agent's settings."
 } else {
     "Web access for the agent is not available in this version of the app on this system."
 };
 
-/// The same on Linux, where the agent's settings name a place where Ladybird is not.
-pub const NO_LADYBIRD_AT: &str = "Web access for the agent needs the browser Ladybird: where the agent's settings say it is, there is no ladybird-driver, nor a folder or a program ladybird with one beside it.";
+/// On Linux: the agent's settings name a place where Ladybird is not.
+pub const NO_LADYBIRD_AT: &str = "There is no Ladybird where the agent's settings say it is: no ladybird-driver, nor a folder or a program ladybird with one beside it.";
+
+/// Why Ladybird alone was not found (on Linux: the line of its own setting), where the
+/// settings name no place for it.
+pub const NO_LADYBIRD: &str = "Ladybird was not found on this computer: install it (on Arch and Omarchy the package ladybird-bin), or set where it is.";
+
+/// The same of Obscura.
+pub const NO_OBSCURA: &str = "Obscura was not found on this computer: install it (on Arch and Omarchy the package obscura-browser-bin from the AUR), or set where it is.";
+
+/// On Linux: the agent's settings name a place where Obscura is not.
+pub const NO_OBSCURA_AT: &str = "There is no Obscura where the agent's settings say it is: no program obscura, nor a folder with one in it.";
 
 /// The same on Linux, where the program that drives Ladybird is not beside the app.
 pub const NO_HELPER: &str = "Web access for the agent needs the program notes-vault-web beside the app, which was not found: install the app again with all of its programs.";

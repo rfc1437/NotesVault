@@ -244,6 +244,9 @@ pub enum PrefText {
     /// where Ladybird is, for the agent's web tools (`Settings::web_ladybird`)
     #[cfg(target_os = "linux")]
     Ladybird,
+    /// where Obscura is, for the agent's web tools (`Settings::web_obscura`)
+    #[cfg(target_os = "linux")]
+    Obscura,
 }
 
 impl PrefText {
@@ -256,6 +259,8 @@ impl PrefText {
             PrefText::FetchMinutes => "Git: Minutes between checks",
             #[cfg(target_os = "linux")]
             PrefText::Ladybird => crate::web::LADYBIRD,
+            #[cfg(target_os = "linux")]
+            PrefText::Obscura => crate::web::OBSCURA,
         }
     }
 
@@ -269,6 +274,8 @@ impl PrefText {
             PrefText::FetchMinutes => app.core.stored.git_fetch_minutes.to_string(),
             #[cfg(target_os = "linux")]
             PrefText::Ladybird => app.core.stored.web_ladybird.clone(),
+            #[cfg(target_os = "linux")]
+            PrefText::Obscura => app.core.stored.web_obscura.clone(),
         }
     }
 
@@ -294,6 +301,8 @@ impl PrefText {
             }
             #[cfg(target_os = "linux")]
             PrefText::Ladybird => Pref::WebLadybird(text.to_string()),
+            #[cfg(target_os = "linux")]
+            PrefText::Obscura => Pref::WebObscura(text.to_string()),
         })
     }
 
@@ -310,6 +319,8 @@ impl PrefText {
             }
             #[cfg(target_os = "linux")]
             PrefText::Ladybird => crate::web::LADYBIRD_HINT,
+            #[cfg(target_os = "linux")]
+            PrefText::Obscura => crate::web::OBSCURA_HINT,
         }
     }
 }

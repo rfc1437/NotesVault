@@ -251,18 +251,23 @@ whether that is a limit of a terminal or something not built yet.
   turn runs: it waits, shown under the session, and is sent when the answer before it is
   there.
 - **Supported — the web.** On Linux the terminal gives the agent the browser the window
-  gives it (Ladybird, through `notes-vault-web`, started unseen for each request): its
+  gives it (Ladybird or Obscura, through `notes-vault-web`, started unseen for each
+  request): its
   questions before a search or a page are the window's — the whole address, allowed for
   the session at most — and a request goes on while nothing is typed. **Agent: Toggle web
   access** is in the palette of both, and says why where there is no browser to give the
-  agent (Ladybird or the helper not found; in a terminal on Windows or macOS: web access
+  agent (neither browser or the helper found; in a terminal on Windows or macOS: web access
   needs the window). The settings list has the window's rows of the agent's page: **Agent:
-  Web access**, **Agent: Ladybird for the web tools** (Linux; where it was found or why
-  not), **Agent: Search engine** (a picker of the engines) and **Agent: Search engines** (a
+  Web access**, **Agent: Browser for the web tools** (Linux; the one used where both are
+  found, Enter switches it, and the one in use), **Agent: Ladybird for the web tools** and
+  **Agent: Obscura for the web tools** (Linux; where it was found, Obscura with its
+  version, or why not), **Agent: Search engine** (a picker of the engines) and **Agent: Search engines** (a
   picker: each engine to edit or remove, one to add, **Reset** to the app's own list). They
   are shared settings: what the one sets holds in the other.
 - **Different — the web.** The list of engines is edited in a picker and two prompts (the
-  name, then the address), where the window has fields under the list. A value too long
+  name, then the address), where the window has fields under the list. The browser used
+  where both are found is switched with Enter on its row, where the window has a list to
+  pick from. A value too long
   for its row in the settings list stands under the list while it is selected: whole where
   half of the list's rows hold it, else ending in `…`. What a prompt says under its line
   (what to type, why an answer was refused) is scrolled with PgUp PgDn where it is longer

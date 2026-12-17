@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 pub mod ladybird;
+#[cfg(target_os = "linux")]
+pub mod obscura;
 pub mod proto;
 
 #[cfg(test)]
@@ -37,11 +39,14 @@ pub const EXTRACTING: Duration = Duration::from_secs(5);
 /// How long a picture of it may take.
 pub const SHOOTING: Duration = Duration::from_secs(10);
 
+/// How tall a picture of a whole page is at most, in pixels (WEBSCRAPEPLAN §5.2).
+pub const WHOLE_MAX: u32 = 8000;
+
 /// How much of the Markdown of a page is held at most, in characters, as the script cuts it.
 pub const MARKDOWN_MAX: usize = 400_000;
 
 /// Give the core the browser of this system for the agent's web tools, where there is one
-/// to give (Linux: Ladybird, `ladybird::setup`), by the settings as they stand and again
+/// to give (Linux: Ladybird or Obscura, `ladybird::setup`), by the settings as they stand and again
 /// where they change. The window calls it once its settings are read, the terminal at its
 /// start; each pumps the host through `Core::tick`. Elsewhere it gives nothing here (the
 /// window of Windows and macOS has its own: WEBSCRAPEPLAN §5.2a).

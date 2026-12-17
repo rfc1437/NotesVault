@@ -2648,7 +2648,7 @@ fn the_web_is_pumped_with_each_frame() {
 }
 
 /// Where the setting of where Ladybird is changes, it is kept trimmed and the frontend's
-/// setup of the web runs again at once.
+/// setup of the web runs again at once; so for Obscura, and for the browser picked.
 #[test]
 fn where_ladybird_is_takes_effect_at_once() {
     let _dir = Dir::new("web-ladybird");
@@ -2670,4 +2670,26 @@ fn where_ladybird_is_takes_effect_at_once() {
     );
     assert_eq!(core.stored.web_ladybird, "/opt/ladybird/bin");
     assert_eq!(core.web_why, crate::web::NO_LADYBIRD_AT);
+    // (so do where Obscura is, and the browser used where both are found)
+    fn again(core: &mut Core) {
+        core.web_why = match (core.stored.web_obscura.as_str(), core.stored.web_browser) {
+            ("/opt/obscura", crate::web::WebBrowser::Obscura) => crate::web::NO_OBSCURA_AT,
+            _ => crate::web::NO_BROWSER,
+        };
+    }
+    core.web_setup = Some(again);
+    core.run(
+        Command::SetPref(crate::settings::Pref::WebObscura(" /opt/obscura ".into())),
+        &mut (),
+    );
+    assert_eq!(core.stored.web_obscura, "/opt/obscura");
+    assert_eq!(core.web_why, crate::web::NO_BROWSER);
+    core.run(
+        Command::SetPref(crate::settings::Pref::WebBrowser(
+            crate::web::WebBrowser::Obscura,
+        )),
+        &mut (),
+    );
+    assert_eq!(core.stored.web_browser, crate::web::WebBrowser::Obscura);
+    assert_eq!(core.web_why, crate::web::NO_OBSCURA_AT);
 }

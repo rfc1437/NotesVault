@@ -219,6 +219,10 @@ static DE: &[(&str, &str)] = &[
         "Agent: Beantworten, was er fragt",
     ),
     ("Agent: Base URL", "Agent: Basis-URL"),
+    (
+        "Agent: Browser for the web tools",
+        "Agent: Browser für die Webwerkzeuge",
+    ),
     ("Agent: Context size", "Agent: Kontextgröße"),
     ("Agent: Endpoint", "Agent: Endpunkt"),
     (
@@ -236,6 +240,10 @@ static DE: &[(&str, &str)] = &[
     ("Agent: List models", "Agent: Modelle auflisten"),
     ("Agent: Model", "Agent: Modell"),
     ("Agent: New session", "Agent: Neue Sitzung"),
+    (
+        "Agent: Obscura for the web tools",
+        "Agent: Obscura für die Webwerkzeuge",
+    ),
     ("Agent: Open session in tab", "Agent: Sitzung in Tab öffnen"),
     ("Agent: Reasoning effort", "Agent: Denkaufwand"),
     (
@@ -427,6 +435,7 @@ static DE: &[(&str, &str)] = &[
         "Branch “{}” → {}, branch “{}”",
         "Branch „{}“ → {}, Branch „{}“",
     ),
+    ("Browser for the web tools", "Browser für die Webwerkzeuge"),
     ("Browse…", "Durchsuchen …"),
     ("Bullet List", "Aufzählung"),
     ("Bullet list", "Aufzählung"),
@@ -1015,6 +1024,7 @@ static DE: &[(&str, &str)] = &[
         "In every list and view that is not typed into: the file tree, the search results, the bookmarks, the right sidebar, the note, a base, the file recovery, this help. h and l are left and right as each place has them (below). Where a line is typed into, no letter moves: Ctrl-j Ctrl-k (or Ctrl-n Ctrl-p, ↓ ↑) and Ctrl-f Ctrl-b do.",
         "In jeder Liste und Ansicht, in die nicht geschrieben wird: im Dateibaum, in den Suchergebnissen, den Lesezeichen, der rechten Seitenleiste, der Notiz, einer Base, der Dateiwiederherstellung, dieser Hilfe. h und l sind links und rechts, wie es jeder Ort hat (unten). Wo in eine Zeile geschrieben wird, bewegt kein Buchstabe: das tun Ctrl-j Ctrl-k (oder Ctrl-n Ctrl-p, ↓ ↑) und Ctrl-f Ctrl-b.",
     ),
+    ("In use: {}", "In Gebrauch: {}"),
     ("Incoming", "Eingehend"),
     ("Indent properties", "Eigenschaften einrücken"),
     (
@@ -1062,6 +1072,10 @@ static DE: &[(&str, &str)] = &[
     (
         "Ladybird for the web tools",
         "Ladybird für die Webwerkzeuge",
+    ),
+    (
+        "Ladybird was not found on this computer: install it (on Arch and Omarchy the package ladybird-bin), or set where it is.",
+        "Ladybird wurde auf diesem Computer nicht gefunden: Installiere es (unter Arch und Omarchy das Paket ladybird-bin) oder gib an, wo es ist.",
     ),
     ("Language", "Sprache"),
     (
@@ -1438,6 +1452,11 @@ static DE: &[(&str, &str)] = &[
     ("Numbered list", "Nummerierte Liste"),
     ("Numbers", "Zahlen"),
     ("OK", "OK"),
+    ("Obscura for the web tools", "Obscura für die Webwerkzeuge"),
+    (
+        "Obscura was not found on this computer: install it (on Arch and Omarchy the package obscura-browser-bin from the AUR), or set where it is.",
+        "Obscura wurde auf diesem Computer nicht gefunden: Installiere es (unter Arch und Omarchy das Paket obscura-browser-bin aus dem AUR) oder gib an, wo es ist.",
+    ),
     ("Off", "Aus"),
     ("On", "An"),
     ("One column", "Eine Spalte"),
@@ -2331,6 +2350,10 @@ static DE: &[(&str, &str)] = &[
         "Die älteren Runden wurden zusammengefasst, um Platz zu schaffen. Das Modell arbeitet mit der Zusammenfassung weiter; was gesagt wurde, bleibt hier lesbar.",
     ),
     (
+        "The one used where both are found; the other is used where it alone is.",
+        "Wird genommen, wo beide gefunden werden; der andere, wo nur er gefunden wird.",
+    ),
+    (
         "The open vault stays in the list.",
         "Der geöffnete Tresor bleibt in der Liste.",
     ),
@@ -2595,6 +2618,14 @@ static DE: &[(&str, &str)] = &[
     (
         "Then g: first; t, T: next, previous tab",
         "Dann g: erster Eintrag; t, T: nächster, voriger Tab",
+    ),
+    (
+        "There is no Ladybird where the agent's settings say it is: no ladybird-driver, nor a folder or a program ladybird with one beside it.",
+        "Wo Ladybird laut den Einstellungen des Agenten sein soll, ist es nicht: kein ladybird-driver und kein Ordner oder Programm ladybird mit einem daneben.",
+    ),
+    (
+        "There is no Obscura where the agent's settings say it is: no program obscura, nor a folder with one in it.",
+        "Wo Obscura laut den Einstellungen des Agenten sein soll, ist es nicht: kein Programm obscura und kein Ordner mit einem darin.",
     ),
     (
         "There is no command “/{}”. Type /help for the commands, /skills for the skills.",
@@ -2900,12 +2931,8 @@ static DE: &[(&str, &str)] = &[
         "Der Webzugang des Agenten ist in dieser Version der App auf diesem System nicht verfügbar.",
     ),
     (
-        "Web access for the agent needs the browser Ladybird, which was not found on this computer: install it (on Arch and Omarchy the package ladybird-bin), or set where it is in the agent's settings.",
-        "Der Webzugang des Agenten braucht den Browser Ladybird, der auf diesem Computer nicht gefunden wurde: Installiere ihn (unter Arch und Omarchy das Paket ladybird-bin) oder gib in den Einstellungen des Agenten an, wo er ist.",
-    ),
-    (
-        "Web access for the agent needs the browser Ladybird: where the agent's settings say it is, there is no ladybird-driver, nor a folder or a program ladybird with one beside it.",
-        "Der Webzugang des Agenten braucht den Browser Ladybird: Wo er laut den Einstellungen des Agenten ist, gibt es keinen ladybird-driver und auch keinen Ordner oder kein Programm ladybird mit einem daneben.",
+        "Web access for the agent needs a browser, Ladybird or Obscura, and neither was found on this computer: install one (on Arch and Omarchy the package ladybird-bin, or obscura-browser-bin from the AUR), or set where it is in the agent's settings.",
+        "Der Webzugang des Agenten braucht einen Browser, Ladybird oder Obscura, und keiner von beiden wurde auf diesem Computer gefunden: Installiere einen (unter Arch und Omarchy das Paket ladybird-bin oder obscura-browser-bin aus dem AUR) oder gib in den Einstellungen des Agenten an, wo er ist.",
     ),
     (
         "Web access for the agent needs the program notes-vault-web beside the app, which was not found: install the app again with all of its programs.",
@@ -2956,6 +2983,10 @@ static DE: &[(&str, &str)] = &[
     (
         "Where the endpoint is, such as http://localhost:11434/v1. Empty: there is no agent.",
         "Wo der Endpunkt ist, etwa http://localhost:11434/v1. Leer: Es gibt keinen Agenten.",
+    ),
+    (
+        "Where the program obscura is: its path, or its folder. Empty: looked for by itself.",
+        "Wo das Programm obscura ist: sein Pfad oder sein Ordner. Leer: von selbst gesucht.",
     ),
     ("Where the repository stands:", "Wie das Repository steht:"),
     ("Window", "Fenster"),
@@ -3079,6 +3110,7 @@ static DE: &[(&str, &str)] = &[
     ),
     ("more lines", "weitere Zeilen"),
     ("new tab", "neuer Tab"),
+    ("no version told", "keine Version angegeben"),
     ("none", "keiner"),
     (
         "not accepted when last offered",
@@ -3215,6 +3247,7 @@ static DE: &[(&str, &str)] = &[
     ("{} rows", "{} Datenzeilen"),
     ("{} sheets", "{} Blätter"),
     ("{} skills", "{} Skills"),
+    ("{} where both are found", "{}, wo beide gefunden werden"),
     ("{} words", "{} Wörter"),
     (
         "{}, branch “{}” → branch “{}”",

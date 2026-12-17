@@ -58,7 +58,9 @@ case ":$PATH:" in
     *) echo "Note: $BIN_DIR is not on your PATH; add it to start the programs from a shell." ;;
 esac
 # (the app looks for it the same way, or where its settings say)
-if ! command -v ladybird-driver >/dev/null 2>&1 && ! command -v ladybird >/dev/null 2>&1; then
-    echo "Note: the agent's web tools need the browser Ladybird, which was not found (on Arch"
-    echo "  and Omarchy: the package ladybird-bin). Everything else works without it."
+if ! command -v ladybird-driver >/dev/null 2>&1 && ! command -v ladybird >/dev/null 2>&1 \
+    && ! command -v obscura >/dev/null 2>&1; then
+    echo "Note: the agent's web tools need a browser, Ladybird or Obscura, and neither was found"
+    echo "  (on Arch and Omarchy: the package ladybird-bin, or obscura-browser-bin from the AUR)."
+    echo "  Everything else works without one."
 fi

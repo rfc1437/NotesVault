@@ -343,6 +343,10 @@ pub struct App {
     pub repaint: bool,
     /// when the core wants to look again (`Effect::WakeAfter`)
     pub wake_at: Option<Instant>,
+    /// what the last look for the browsers of the web found, as the settings show it: of
+    /// the same look as the host the core was given (`web::look_again`)
+    #[cfg(target_os = "linux")]
+    pub web_rows: Option<notes_web::ladybird::Rows>,
     /// the editor of each tab that was edited, by the tab (`TabS::id`), while it shows that note
     pub editors: HashMap<u64, Ed>,
     /// counts the buffers compared with their note's text (`pull`): the tests see that an
@@ -431,6 +435,8 @@ impl App {
             prompt_scrolled: (String::new(), 0),
             repaint: false,
             wake_at: None,
+            #[cfg(target_os = "linux")]
+            web_rows: None,
             editors: HashMap::new(),
             #[cfg(test)]
             compared: 0,
@@ -2602,6 +2608,9 @@ impl App {
             );
         }
         self.agent_picker_opened(&kind);
+        if kind == PKind::Settings {
+            crate::web::look_again(self);
+        }
         self.overlay = Some(Overlay::Picker(Picker {
             kind,
             field: Field::default(),
@@ -2876,7 +2885,14 @@ impl App {
                         Ok(pref) => {
                             let sel = pick::settings(self).iter().position(|(n, ..)| *n == pt.name()).unwrap_or(0);
                             then = Some(Overlay::Picker(Picker { kind: PKind::Settings, field: Field::default(), sel }));
-                            Ok(self.core.run(Command::SetPref(pref), &mut self.docs))
+                            let c = Command::SetPref(pref);
+                            let browser = crate::web::changes_browser(&c);
+                            let fx = self.core.run(c, &mut self.docs);
+                            // (where Ladybird or Obscura is: looked for again, as `run` does)
+                            if browser {
+                                crate::web::look_again(self);
+                            }
+                            Ok(fx)
                         }
                         Err(why) => Err(why),
                     },
@@ -3182,8 +3198,13 @@ impl App {
 
     /// Run a command of the core, and take in what came of it.
     pub fn run(&mut self, c: Command) {
+        let browser = crate::web::changes_browser(&c);
         let fx = self.core.run(c, &mut self.docs);
         self.take_in(fx);
+        // (what the settings show of the browsers is looked for again with the host)
+        if browser {
+            crate::web::look_again(self);
+        }
     }
 
     /// Once a turn of the loop: what changed on disk, the saves that are due (`Core::tick`),

@@ -1,8 +1,9 @@
 //! The agent's web in the terminal's settings list, as the window's settings page of the
 //! agent has it: whether the agent may use the web (or why there is no browser to give it),
-//! where Ladybird is (Linux), the engine it searches with, and the list of engines (each
-//! edited or removed, one added, the app's own list again). The engines are shared settings,
-//! changed through the core's `with_engine` and `without_engine` as in the window.
+//! the browser used and where Ladybird and Obscura are (Linux), the engine it searches with,
+//! and the list of engines (each edited or removed, one added, the app's own list again).
+//! The engines are shared settings, changed through the core's `with_engine` and
+//! `without_engine` as in the window.
 use crate::app::{App, Overlay};
 use crate::keys::Act;
 use crate::pick::{Ask, Field, Item, PKind, Picker, Prompt};
@@ -27,11 +28,20 @@ pub const ACCESS: &str = "Agent: Web access";
 pub const ENGINE: &str = "Agent: Search engine";
 pub const ENGINES: &str = "Agent: Search engines";
 #[cfg(target_os = "linux")]
+pub const BROWSER: &str = "Agent: Browser for the web tools";
+#[cfg(target_os = "linux")]
 pub const LADYBIRD: &str = "Agent: Ladybird for the web tools";
+#[cfg(target_os = "linux")]
+pub const OBSCURA: &str = "Agent: Obscura for the web tools";
 
 /// What is typed for the place of Ladybird (`PrefText::Ladybird`), under its line.
 #[cfg(target_os = "linux")]
 pub const LADYBIRD_HINT: &str = "Where Ladybird's ladybird-driver is: its path, its folder, or the program ladybird beside it. Empty: looked for by itself.";
+
+/// What is typed for the place of Obscura (`PrefText::Obscura`), under its line.
+#[cfg(target_os = "linux")]
+pub const OBSCURA_HINT: &str =
+    "Where the program obscura is: its path, or its folder. Empty: looked for by itself.";
 
 /// The entries of the settings list for the web, each with what it is now and what taking
 /// it does.
@@ -48,33 +58,72 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         Act::Cmd(Command::AgentWeb(Some(!s.agent_web))),
     )];
     #[cfg(target_os = "linux")]
-    v.push((
-        LADYBIRD,
-        ladybird(&s.web_ladybird),
-        Act::AskPref(crate::pick::PrefText::Ladybird),
-    ));
+    let rows = app
+        .web_rows
+        .clone()
+        .unwrap_or_else(|| notes_web::ladybird::rows(s));
+    #[cfg(target_os = "linux")]
+    v.extend([
+        (
+            BROWSER,
+            browser(s, &rows),
+            Act::Cmd(Command::SetPref(Pref::WebBrowser(s.web_browser.other()))),
+        ),
+        (
+            LADYBIRD,
+            place(&s.web_ladybird, &rows.ladybird_text()),
+            Act::AskPref(crate::pick::PrefText::Ladybird),
+        ),
+        (
+            OBSCURA,
+            place(&s.web_obscura, &rows.obscura_text()),
+            Act::AskPref(crate::pick::PrefText::Obscura),
+        ),
+    ]);
     v.push((ENGINE, s.engine().name, Act::Palette(PKind::WebEngine)));
     let names: Vec<String> = s.engines().into_iter().map(|e| e.name).collect();
     v.push((ENGINES, names.join(", "), Act::Palette(PKind::WebEngines)));
     v
 }
 
-/// Where Ladybird is by the setting `at`, and where it was found by it or why not: as the
-/// window's line under its field says it.
+/// Where a browser is by the setting `at`, and where it was found by it or why not (`found`,
+/// a line of `notes_web::ladybird::Rows`): as the window's line under its field says it.
 #[cfg(target_os = "linux")]
-pub fn ladybird(at: &str) -> String {
-    let found = match notes_web::ladybird::found(at) {
-        Ok((_, driver)) => {
-            notes_core::i18n::fill(tr("Found: {}"), &[&driver.display().to_string()])
-        }
-        Err(why) => tr(why).to_string(),
-    };
+pub fn place(at: &str, found: &str) -> String {
     let at = if at.is_empty() {
         tr("found by itself")
     } else {
         at
     };
     format!("{at} · {found}")
+}
+
+/// The browser the settings pick where both are found, and the one in use or why there is
+/// none: as the window's line under its choice says it.
+#[cfg(target_os = "linux")]
+pub fn browser(s: &notes_core::settings::Settings, rows: &notes_web::ladybird::Rows) -> String {
+    let first = notes_core::i18n::fill(tr("{} where both are found"), &[s.web_browser.name()]);
+    format!("{first} · {}", rows.in_use_text())
+}
+
+/// Whether `c` changes a setting of the browser (where Ladybird or Obscura is, the one picked
+/// first): after it, the browsers are looked for again (`look_again`).
+pub fn changes_browser(c: &Command) -> bool {
+    matches!(
+        c,
+        Command::SetPref(Pref::WebLadybird(_) | Pref::WebObscura(_) | Pref::WebBrowser(_))
+    )
+}
+
+/// The browsers looked for again and the host given what was found (`look_again`): where
+/// the settings are opened, and where a setting of the browser changed. Elsewhere nothing.
+pub fn look_again(app: &mut App) {
+    #[cfg(target_os = "linux")]
+    if app.core.web_setup.is_some() {
+        app.web_rows = Some(notes_web::ladybird::look_again(&mut app.core));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
 }
 
 /// The engines as the settings hold them, the app's own where the list is empty.

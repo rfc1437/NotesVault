@@ -1,6 +1,6 @@
 //! The agent's web in the terminal: the settings list has its rows as the window's page of
-//! the agent has them (the switch, where Ladybird is, the default engine, the list of
-//! engines), and a request runs to its end in the terminal's loop. That the agent asks
+//! the agent has them (the switch, the browser and where Ladybird and Obscura are, the
+//! default engine, the list of engines), and a request runs to its end in the terminal's loop. That the agent asks
 //! before it opens a page is tested with its question (`tests::agent`).
 use super::*;
 use crate::app::Overlay;
@@ -36,6 +36,29 @@ fn shows(app: &App, text: &str) {
         words.windows(want.len()).any(|w| w == want.as_slice()),
         "{text:?} is not on the screen:\n{s}"
     );
+}
+
+/// What the row of Ladybird says where the setting is `at`.
+#[cfg(target_os = "linux")]
+fn ladybird_says(at: &str) -> String {
+    let mut s = notes_core::settings::Settings::default();
+    s.web_ladybird = at.into();
+    crate::web::place(at, &notes_web::ladybird::rows(&s).ladybird_text())
+}
+
+/// The same of Obscura.
+#[cfg(target_os = "linux")]
+fn obscura_says(at: &str) -> String {
+    let mut s = notes_core::settings::Settings::default();
+    s.web_obscura = at.into();
+    crate::web::place(at, &notes_web::ladybird::rows(&s).obscura_text())
+}
+
+/// What the row of the browser says, by the settings of `app`.
+#[cfg(target_os = "linux")]
+fn browser_says(app: &App) -> String {
+    let s = &app.core.stored;
+    crate::web::browser(s, &notes_web::ladybird::rows(s))
 }
 
 /// The picker shown is `kind`.
@@ -242,7 +265,7 @@ fn where_ladybird_is_is_typed() {
     line_of(&app, "Agent: Ladybird for the web tools");
     // (found where the helper is beside the tests, else that it is missing; whole under the
     // list)
-    let says = crate::web::ladybird(&bin.display().to_string());
+    let says = ladybird_says(&bin.display().to_string());
     shows(&app, &says);
     assert!(
         says.contains(&driver.display().to_string())
@@ -254,10 +277,169 @@ fn where_ladybird_is_is_typed() {
         &mut app,
         "<Esc>:open settings<Enter>agent: ladybird<Enter>/nowhere<Enter>",
     );
-    shows(&app, &crate::web::ladybird("/nowhere"));
+    shows(&app, &ladybird_says("/nowhere"));
     assert!(
-        crate::web::ladybird("/nowhere").contains("there is no ladybird-driver")
-            || crate::web::ladybird("/nowhere").contains("notes-vault-web beside the app")
+        ladybird_says("/nowhere").contains("There is no Ladybird where")
+            || ladybird_says("/nowhere").contains("notes-vault-web beside the app")
+    );
+}
+
+/// The browser used where both are found is switched in its row, which names the one in
+/// use; where Obscura is is typed, the row saying where it was found and the version it
+/// tells, or why not — as the window's lines do.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_browser_is_picked_and_where_obscura_is_typed() {
+    use notes_core::web::WebBrowser;
+    use std::os::unix::fs::PermissionsExt;
+    let (d, mut app) = app("web-obscura", FILES, 240, 50);
+    typ(&mut app, ":open settings<Enter>agent: browser");
+    assert!(
+        line_of(&app, "Agent: Browser for the web tools").contains("Ladybird where both are found")
+    );
+    shows(&app, &browser_says(&app));
+    typ(&mut app, "<Enter>");
+    assert_eq!(app.core.stored.web_browser, WebBrowser::Obscura);
+    picking(&app, PKind::Settings);
+    assert!(
+        line_of(&app, "Agent: Browser for the web tools").contains("Obscura where both are found")
+    );
+    typ(&mut app, "<Enter>");
+    assert_eq!(app.core.stored.web_browser, WebBrowser::Ladybird);
+
+    let bin = d.0.join("ob");
+    fs::create_dir_all(&bin).unwrap();
+    let obscura = bin.join("obscura");
+    fs::write(&obscura, "#!/bin/sh\necho obscura 0.2.9-test\n").unwrap();
+    fs::set_permissions(&obscura, fs::Permissions::from_mode(0o755)).unwrap();
+    typ(&mut app, "<Esc>:open settings<Enter>agent: obscura");
+    assert!(line_of(&app, "Agent: Obscura for the web tools").contains("found by itself"));
+    typ(&mut app, &format!("<Enter>{}<Enter>", bin.display()));
+    assert_eq!(app.core.stored.web_obscura, bin.display().to_string());
+    picking(&app, PKind::Settings);
+    let says = obscura_says(&bin.display().to_string());
+    assert!(
+        says.contains(&format!("{} (0.2.9-test)", obscura.display())),
+        "{says}"
+    );
+    shows(&app, &says);
+    // a place without it: said so
+    typ(
+        &mut app,
+        "<Esc>:open settings<Enter>agent: obscura<Enter>/nowhere<Enter>",
+    );
+    let says = obscura_says("/nowhere");
+    assert!(says.contains("There is no Obscura where"), "{says}");
+    shows(&app, &says);
+}
+
+/// The settings, opened, look for the browsers again and give the core the host on what
+/// was found: a browser installed while the app runs is in the rows and in the host
+/// together; a setting of the browser changed looks again too.
+#[cfg(target_os = "linux")]
+#[test]
+fn opening_the_settings_looks_for_the_browsers_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, mut app) = app("web-look", FILES, 240, 50);
+    app.core.web_setup = Some(notes_web::ladybird::setup);
+    let (lb, ob) = (d.0.join("lb"), d.0.join("ob"));
+    fs::create_dir_all(&lb).unwrap();
+    fs::create_dir_all(&ob).unwrap();
+    app.core.stored.web_ladybird = lb.display().to_string();
+    app.core.stored.web_obscura = ob.display().to_string();
+    // (what the rows say is what the host was given)
+    let agree = |app: &App| {
+        let rows = app.web_rows.as_ref().expect("looked for");
+        assert_eq!(rows.in_use.is_ok(), app.core.web.is_some(), "{rows:?}");
+        if let Err(why) = rows.in_use {
+            assert_eq!(why, app.core.web_why);
+        }
+    };
+    typ(&mut app, ":open settings<Enter>agent: obscura");
+    agree(&app);
+    assert_eq!(
+        app.web_rows.as_ref().unwrap().obscura,
+        Err(notes_core::web::NO_OBSCURA_AT)
+    );
+    shows(
+        &app,
+        &crate::web::place(
+            &app.core.stored.web_obscura,
+            &app.web_rows.as_ref().unwrap().obscura_text(),
+        ),
+    );
+    // installed while the app runs: seen at the next opening
+    let obscura = ob.join("obscura");
+    fs::write(&obscura, "#!/bin/sh\necho obscura 0.2.9-test\n").unwrap();
+    fs::set_permissions(&obscura, fs::Permissions::from_mode(0o755)).unwrap();
+    typ(&mut app, "<Esc>:open settings<Enter>agent: obscura");
+    agree(&app);
+    assert_eq!(
+        app.web_rows.as_ref().unwrap().obscura,
+        Ok((obscura.clone(), Some("0.2.9-test".into())))
+    );
+    let says = app.web_rows.as_ref().unwrap().obscura_text();
+    assert!(says.contains("(0.2.9-test)"), "{says}");
+    shows(
+        &app,
+        &crate::web::place(&app.core.stored.web_obscura, &says),
+    );
+    // a setting of the browser changed: looked for again (Ladybird installed meanwhile)
+    let driver = lb.join("ladybird-driver");
+    fs::write(&driver, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    typ(&mut app, "<Esc>:open settings<Enter>agent: browser<Enter>");
+    assert_eq!(
+        app.core.stored.web_browser,
+        notes_core::web::WebBrowser::Obscura
+    );
+    agree(&app);
+    // (found; or, where the helper is not built beside the tests, that it is missing)
+    let ladybird = &app.web_rows.as_ref().unwrap().ladybird;
+    assert!(
+        *ladybird == Ok(driver.clone()) || *ladybird == Err(notes_core::web::NO_HELPER),
+        "{ladybird:?}"
+    );
+    // a place typed in its prompt: looked for again at once, the list open again with
+    // what was found — a place without Obscura, then the one with it, then Ladybird's
+    // emptied (looked for by itself)
+    let none = d.0.join("none");
+    fs::create_dir_all(&none).unwrap();
+    for (row, at, found) in [
+        (
+            "agent: obscura",
+            none.display().to_string(),
+            Err(notes_core::web::NO_OBSCURA_AT),
+        ),
+        (
+            "agent: obscura",
+            ob.display().to_string(),
+            Ok((obscura.clone(), Some("0.2.9-test".into()))),
+        ),
+    ] {
+        typ(&mut app, &format!("<Esc>:open settings<Enter>{row}"));
+        // (the prompt's own text is replaced by what is typed: the list is not opened again
+        // before the rows are checked)
+        typ(&mut app, &format!("<Enter>{at}<Enter>"));
+        picking(&app, PKind::Settings);
+        assert_eq!(app.core.stored.web_obscura, at);
+        agree(&app);
+        assert_eq!(app.web_rows.as_ref().unwrap().obscura, found);
+        shows(
+            &app,
+            &crate::web::place(&at, &app.web_rows.as_ref().unwrap().obscura_text()),
+        );
+    }
+    typ(
+        &mut app,
+        "<Esc>:open settings<Enter>agent: ladybird<Enter><BS><Enter>",
+    );
+    picking(&app, PKind::Settings);
+    assert_eq!(app.core.stored.web_ladybird, "");
+    agree(&app);
+    assert_eq!(
+        app.web_rows.as_ref().unwrap(),
+        &notes_web::ladybird::rows(&app.core.stored)
     );
 }
 
@@ -310,7 +492,7 @@ fn a_long_text_of_a_prompt_is_scrolled() {
 #[test]
 fn a_long_value_stands_under_the_list() {
     let at = format!("/{}", "a-rather-long-folder/".repeat(12));
-    let says = crate::web::ladybird(&at);
+    let says = ladybird_says(&at);
     for (h, whole) in [(40, true), (14, false)] {
         let (_d, mut app) = app("web-long-value", FILES, 80, h);
         app.core.stored.web_ladybird = at.clone();

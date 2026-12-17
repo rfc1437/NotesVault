@@ -63,12 +63,17 @@ pub(crate) struct AgentUi {
     imported: Option<String>,
     /// the fields of a search engine on the settings page
     engine: EngineForm,
-    /// where Ladybird is, as it is typed (none: as the settings hold it), and where it was
-    /// found by the setting it was last looked for with (Linux)
+    /// where Ladybird is, as it is typed (none: as the settings hold it) (Linux)
     #[cfg(target_os = "linux")]
     ladybird: Option<String>,
+    /// the same of Obscura
     #[cfg(target_os = "linux")]
-    ladybird_found: Option<(String, Result<std::path::PathBuf, &'static str>)>,
+    obscura: Option<String>,
+    /// what the last look for the browsers found — the one in use, where Ladybird and
+    /// Obscura were found — of the same look as the host the core was given: made where the
+    /// page is opened and where a setting of the browser changed (`look_again`)
+    #[cfg(target_os = "linux")]
+    web_rows: Option<notes_web::ladybird::Rows>,
 }
 
 /// A search engine as it is typed on the settings page: added to the list, or put in place
@@ -767,8 +772,26 @@ impl App {
 
     /// The page of the agent in the settings: the endpoint, its key and model, and what the
     /// agent is always allowed in this vault.
+    /// Look for the browsers of the web again, and give the core the host on what was found
+    /// (where the window installed one: `notes_web::install`); the settings show what this
+    /// look found.
+    #[cfg(target_os = "linux")]
+    fn look_again(&mut self) {
+        self.agent_ui.web_rows = Some(if self.core.web_setup.is_some() {
+            notes_web::ladybird::look_again(&mut self.core)
+        } else {
+            notes_web::ladybird::rows(&self.core.stored)
+        });
+    }
+
     pub(crate) fn agent_settings_ui(&mut self, ui: &mut egui::Ui, p: &Pal) {
         let tr = crate::i18n::tr;
+        // (the page opened now: what it shows of the browsers is looked for again — once,
+        // until it is closed; and where a browser's setting changes)
+        #[cfg(target_os = "linux")]
+        if self.agent_ui.web_rows.is_none() {
+            self.look_again();
+        }
         let Some(agent) = notes_agent::agent(&self.core) else {
             return;
         };
@@ -813,9 +836,13 @@ impl App {
             Engine(String),
             /// the list, and the name of the default engine with it
             Engines(Vec<notes_core::web::Engine>, String),
-            /// where Ladybird is (Linux)
+            /// where Ladybird is, where Obscura is, which is used where both are (Linux)
             #[cfg(target_os = "linux")]
             Ladybird(String),
+            #[cfg(target_os = "linux")]
+            Obscura(String),
+            #[cfg(target_os = "linux")]
+            Browser(notes_core::web::WebBrowser),
         }
         let mut todo = vec![];
         let mut key_left = false;
@@ -1000,22 +1027,25 @@ impl App {
                     todo.push(Do::Web(on));
                 }
             });
-            // where the browser is (Linux): the setting, and where it was found by it
+            // the browser (Linux): which is used where both are found, and the one in use; where
+            // each is, as set, and where it was found by it
             #[cfg(target_os = "linux")]
             {
+                use notes_core::web::WebBrowser;
+                let rows = self.agent_ui.web_rows.clone().unwrap_or_else(|| notes_web::ladybird::rows(stored));
+                let says = rows.in_use_text();
+                row(ui, tr("Browser for the web tools"), tr("The one used where both are found; the other is used where it alone is."), &mut |ui| {
+                    egui::ComboBox::from_id_salt("web browser").selected_text(stored.web_browser.name()).show_ui(ui, |ui| {
+                        for b in [WebBrowser::Ladybird, WebBrowser::Obscura] {
+                            if ui.selectable_label(b == stored.web_browser, b.name()).clicked() && b != stored.web_browser {
+                                todo.push(Do::Browser(b));
+                            }
+                        }
+                    });
+                });
+                ui.add(egui::Label::new(RichText::new(says).size(12.0).color(p.muted)).wrap());
                 let setting = &stored.web_ladybird;
-                let found = match &self.agent_ui.ladybird_found {
-                    Some((at, found)) if at == setting => found.clone(),
-                    _ => {
-                        let found = notes_web::ladybird::found(setting).map(|(_, driver)| driver);
-                        self.agent_ui.ladybird_found = Some((setting.clone(), found.clone()));
-                        found
-                    }
-                };
-                let says = match &found {
-                    Ok(driver) => notes_core::i18n::fill(tr("Found: {}"), &[&driver.display().to_string()]),
-                    Err(why) => tr(why).to_string(),
-                };
+                let says = rows.ladybird_text();
                 row(ui, tr("Ladybird for the web tools"), tr("Where Ladybird's ladybird-driver is: its path, its folder, or the program ladybird beside it. Empty: looked for by itself."), &mut |ui| {
                     let typed = self.agent_ui.ladybird.get_or_insert_with(|| setting.clone());
                     let field = ui.add(egui::TextEdit::singleline(typed).hint_text(tr("found by itself")).desired_width(260.0));
@@ -1024,6 +1054,19 @@ impl App {
                     }
                     if !field.has_focus() && typed.trim() == setting.as_str() {
                         self.agent_ui.ladybird = None;
+                    }
+                });
+                ui.add(egui::Label::new(RichText::new(says).size(12.0).color(p.muted)).wrap());
+                let setting = &stored.web_obscura;
+                let says = rows.obscura_text();
+                row(ui, tr("Obscura for the web tools"), tr("Where the program obscura is: its path, or its folder. Empty: looked for by itself."), &mut |ui| {
+                    let typed = self.agent_ui.obscura.get_or_insert_with(|| setting.clone());
+                    let field = ui.add(egui::TextEdit::singleline(typed).hint_text(tr("found by itself")).desired_width(260.0));
+                    if field.lost_focus() && typed.trim() != setting.as_str() {
+                        todo.push(Do::Obscura(typed.clone()));
+                    }
+                    if !field.has_focus() && typed.trim() == setting.as_str() {
+                        self.agent_ui.obscura = None;
                     }
                 });
                 ui.add(egui::Label::new(RichText::new(says).size(12.0).color(p.muted)).wrap());
@@ -1157,6 +1200,20 @@ impl App {
                     self.run_cmd(Command::SetPref(notes_core::settings::Pref::WebLadybird(
                         at,
                     )));
+                    self.look_again();
+                }
+                #[cfg(target_os = "linux")]
+                Do::Obscura(at) => {
+                    self.agent_ui.obscura = None;
+                    self.run_cmd(Command::SetPref(notes_core::settings::Pref::WebObscura(at)));
+                    self.look_again();
+                }
+                #[cfg(target_os = "linux")]
+                Do::Browser(browser) => {
+                    self.run_cmd(Command::SetPref(notes_core::settings::Pref::WebBrowser(
+                        browser,
+                    )));
+                    self.look_again();
                 }
                 Do::Revoke(kind) => {
                     let failed = notes_agent::with_agent(core, |agent, core| {
@@ -1192,7 +1249,7 @@ impl App {
         if let Some(form) = self.agent_ui.form.take().filter(|f| f.key_typed) {
             let _ = notes_agent::save_settings(&mut self.core, form.endpoint, Some(form.key));
         }
-        // (so is where Ladybird is)
+        // (so are where Ladybird and Obscura are)
         #[cfg(target_os = "linux")]
         if let Some(at) = self.agent_ui.ladybird.take()
             && at.trim() != self.core.stored.web_ladybird
@@ -1200,6 +1257,17 @@ impl App {
             self.run_cmd(Command::SetPref(notes_core::settings::Pref::WebLadybird(
                 at,
             )));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(at) = self.agent_ui.obscura.take()
+            && at.trim() != self.core.stored.web_obscura
+        {
+            self.run_cmd(Command::SetPref(notes_core::settings::Pref::WebObscura(at)));
+        }
+        // (what the page showed of the browsers is looked for again where it opens next)
+        #[cfg(target_os = "linux")]
+        {
+            self.agent_ui.web_rows = None;
         }
         if let Some(agent) = notes_agent::agent_mut(&mut self.core) {
             agent.close_models();
@@ -1312,9 +1380,76 @@ mod tests {
         assert!(app.settings && app.settings_page == AGENT_PAGE);
     }
 
-    /// Where Ladybird is, typed and the field never left, is kept when another page of the
-    /// settings is shown and when they are closed (the page is not drawn again to see its
-    /// field lose the focus).
+    /// The page, opened, looks for the browsers again and gives the core the host on what was
+    /// found: a browser installed while the app runs is in the three lines and in the host
+    /// together at the next opening.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_the_page_looks_for_the_browsers_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = notes_core::test_hooks::TestDir::new("nv-agent-look");
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        *app.core.vault.watch_mut() = None;
+        app.core.web_setup = Some(notes_web::ladybird::setup);
+        let ob = dir.join("ob");
+        std::fs::create_dir_all(&ob).unwrap();
+        (app.core.stored.web_ladybird, app.core.stored.web_obscura) = (
+            dir.join("lb").display().to_string(),
+            ob.display().to_string(),
+        );
+        let ctx = egui::Context::default();
+        let whole = |app: &mut App| {
+            let mut frame = eframe::Frame::_new_kittest();
+            let input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1200.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+        };
+        let agree = |app: &App| {
+            let rows = app.agent_ui.web_rows.as_ref().expect("looked for");
+            assert_eq!(rows.in_use.is_ok(), app.core.web.is_some(), "{rows:?}");
+            rows.clone()
+        };
+        app.apply(Act::AgentSettings, &ctx);
+        whole(&mut app);
+        assert_eq!(agree(&app).obscura, Err(notes_core::web::NO_OBSCURA_AT));
+        // installed while the page is open: not looked for each frame …
+        let obscura = ob.join("obscura");
+        std::fs::write(&obscura, "#!/bin/sh\necho obscura 0.2.9-test\n").unwrap();
+        std::fs::set_permissions(&obscura, std::fs::Permissions::from_mode(0o755)).unwrap();
+        whole(&mut app);
+        assert_eq!(agree(&app).obscura, Err(notes_core::web::NO_OBSCURA_AT));
+        // … but at the next opening, in the lines and the host
+        app.settings = false;
+        whole(&mut app);
+        assert!(app.agent_ui.web_rows.is_none());
+        app.apply(Act::AgentSettings, &ctx);
+        whole(&mut app);
+        let rows = agree(&app);
+        assert_eq!(
+            rows.obscura,
+            Ok((obscura.clone(), Some("0.2.9-test".into())))
+        );
+        // (the host is on it, where the helper is built beside the tests)
+        assert!(
+            rows.in_use
+                .is_ok_and(|u| u.starts_with("Obscura 0.2.9-test"))
+                || app.core.web_why == notes_core::web::NO_HELPER,
+            "{}",
+            app.core.web_why
+        );
+    }
+
+    /// Where Ladybird and Obscura are, typed and the field never left, is kept when another
+    /// page of the settings is shown and when they are closed (the page is not drawn again
+    /// to see its field lose the focus).
     #[cfg(target_os = "linux")]
     #[test]
     fn where_ladybird_is_is_kept_when_the_page_is_left() {
@@ -1348,13 +1483,18 @@ mod tests {
             whole(&mut app);
             assert!(app.agent_ui.settings_shown());
             // (typed: the field holds it, the settings do not yet)
+            let obscura = format!("{at}/obscura");
             app.agent_ui.ladybird = Some(at.to_string());
+            app.agent_ui.obscura = Some(obscura.clone());
             whole(&mut app);
             assert_ne!(app.core.stored.web_ladybird, at);
+            assert_ne!(app.core.stored.web_obscura, obscura);
             leave(&mut app);
             whole(&mut app);
             assert_eq!(app.core.stored.web_ladybird, at);
-            assert!(app.agent_ui.ladybird.is_none() && !app.agent_ui.settings_shown());
+            assert_eq!(app.core.stored.web_obscura, obscura);
+            assert!(app.agent_ui.ladybird.is_none() && app.agent_ui.obscura.is_none());
+            assert!(!app.agent_ui.settings_shown());
         }
     }
 

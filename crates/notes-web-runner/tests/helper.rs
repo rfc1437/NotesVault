@@ -1,5 +1,6 @@
 //! `notes-vault-web` as the app starts it, against a fake driver: this test program itself,
-//! started by the helper as its `ladybird-driver` (`FAKE` names what it does). It answers
+//! started by the helper as its `ladybird-driver` (`FAKE` names what it does), or as its
+//! `obscura` (`FAKE_OBSCURA`: a run that prints what the real one prints, from the address). It answers
 //! WebDriver as the plan's calls want it, writes what it was asked into a log, and starts
 //! two children of its own in process groups of their own (one that does not end at
 //! `SIGTERM`), as Ladybird's programs are. The real Ladybird in the ignored tests
@@ -27,6 +28,10 @@ mod linux {
 
     /// What the fake driver does (its value), where it is set: the program is that driver.
     const FAKE: &str = "NV_TEST_FAKE_DRIVER";
+    /// What the fake Obscura does (its value), where it is set: the program is that Obscura.
+    const FAKE_OBSCURA: &str = "NV_TEST_FAKE_OBSCURA";
+    /// The script the tests tell Obscura at its start.
+    const SCRIPT: &str = "(function () { return 1; })() // the end";
     /// Where the fake driver writes what it was asked.
     const LOG: &str = "NV_TEST_FAKE_LOG";
     /// The program is a process that waits to be ended, and nothing else.
@@ -73,13 +78,36 @@ mod linux {
             stdin_closed_during_the_start_leaves_nothing,
         ),
         (
+            "obscura_runs_once_for_each_page",
+            false,
+            obscura_runs_once_for_each_page,
+        ),
+        (
+            "obscura_failures_are_said_and_end_it",
+            false,
+            obscura_failures_are_said_and_end_it,
+        ),
+        (
+            "obscura_ends_with_stdin_mid_run",
+            false,
+            obscura_ends_with_stdin_mid_run,
+        ),
+        (
             "ladybird_loads_reads_and_shoots",
             true,
             ladybird_loads_reads_and_shoots,
         ),
+        (
+            "obscura_loads_reads_and_shoots",
+            true,
+            obscura_loads_reads_and_shoots,
+        ),
     ];
 
     pub fn main() -> ExitCode {
+        if let Ok(what) = std::env::var(FAKE_OBSCURA) {
+            return fake_obscura(&what);
+        }
         if let Ok(what) = std::env::var(FAKE) {
             fake_driver(&what);
             return ExitCode::SUCCESS;
@@ -160,6 +188,7 @@ mod linux {
         helper.start();
         helper.say(&ToHelper::Load {
             url: "https://example.org/a".into(),
+            local: false,
         });
         assert_eq!(
             helper.answer(),
@@ -211,8 +240,8 @@ mod linux {
     }
 
     /// What cannot be done is said in a sentence, and the helper ends with it, leaving
-    /// nothing: a message before `Start`, Obscura (step 2a), a driver that is not there, a
-    /// page that could not be reached, a script that failed.
+    /// nothing: a message before `Start`, a driver that is not there, a page that could not
+    /// be reached, a script that failed.
     fn what_cannot_be_done_is_said_and_ends_it() {
         let failed = |helper: &mut Helper| -> String {
             let FromHelper::Failed { text } = helper.answer() else {
@@ -225,18 +254,6 @@ mod linux {
         let mut helper = Helper::new("first", "");
         helper.say(&ToHelper::Shoot { whole: false });
         assert!(failed(&mut helper).contains("`Start` comes first"));
-
-        let mut helper = Helper::new("obscura", "");
-        helper.say(&ToHelper::Start {
-            driver: Driver::Obscura,
-            program: "/usr/bin/obscura".into(),
-            width: 1280,
-            height: 800,
-            script: None,
-            shot: None,
-            languages: vec![],
-        });
-        assert!(failed(&mut helper).contains("Obscura"));
 
         let mut helper = Helper::new("missing", "");
         helper.say(&ToHelper::Start {
@@ -255,6 +272,7 @@ mod linux {
         helper.start();
         helper.say(&ToHelper::Load {
             url: "https://unreachable.test/".into(),
+            local: false,
         });
         assert_eq!(
             failed(&mut helper),
@@ -278,6 +296,7 @@ mod linux {
         helper.start();
         helper.say(&ToHelper::Load {
             url: "https://example.org/download.zip".into(),
+            local: false,
         });
         assert_eq!(
             failed(&mut helper),
@@ -301,6 +320,7 @@ mod linux {
         helper.start();
         helper.say(&ToHelper::Load {
             url: "https://example.org/".into(),
+            local: false,
         });
         let FromHelper::Failed { text } = helper.answer() else {
             panic!("no failure")
@@ -318,6 +338,7 @@ mod linux {
         helper.start();
         helper.say(&ToHelper::Load {
             url: "https://example.org/".into(),
+            local: false,
         });
         assert!(
             helper
@@ -339,6 +360,7 @@ mod linux {
         helper.start();
         helper.say(&ToHelper::Load {
             url: "https://example.org/".into(),
+            local: false,
         });
         assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
         helper.close();
@@ -410,6 +432,7 @@ mod linux {
         helper.start();
         helper.say(&ToHelper::Load {
             url: "https://example.org/".into(),
+            local: false,
         });
         assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
         let ended = |pid: i32| until(|| !alive(pid));
@@ -489,6 +512,261 @@ mod linux {
         assert!(cut_before_session > 0, "no point met the driver's start");
     }
 
+    /// Obscura: `Start` asks its version (for the name it gives the sites), `Load` is one
+    /// run that loads, reads and takes the window's picture, `Eval` and the window's picture
+    /// give what it gave, a whole page taller than the window is a second run (capped). Each
+    /// run as §9 wants it: our user agent, no stealth, no storage, none of the user's
+    /// `OBSCURA_…`, the address after `--`, private addresses refused but for a search with
+    /// the user's own engine; in an empty folder, with the helper's home and its token.
+    fn obscura_runs_once_for_each_page() {
+        let mut helper = Helper::obscura("ob", "");
+        helper.start_obscura(Some(true));
+        helper.say(&ToHelper::Load {
+            url: "https://example.org/tall".into(),
+            local: false,
+        });
+        assert_eq!(
+            helper.answer(),
+            FromHelper::Loaded {
+                url: "https://example.org/tall#after".into()
+            }
+        );
+        helper.say(&ToHelper::Eval {
+            script: SCRIPT.into(),
+        });
+        assert_eq!(
+            helper.answer(),
+            FromHelper::Value {
+                json: "\"{\\\"title\\\":\\\"T\\\"}\"".into()
+            }
+        );
+        helper.say(&ToHelper::Shoot { whole: false });
+        assert_eq!(helper.answer().png(), Some(b"png 1280x800".to_vec()));
+        helper.say(&ToHelper::Shoot { whole: true });
+        assert_eq!(helper.answer().png(), Some(b"png 1280x8000".to_vec()));
+        helper.say(&ToHelper::End);
+        assert!(helper.ended().success());
+        helper.nothing_left();
+        let log = helper.log();
+        let both = runs(&log);
+        assert_eq!(log.matches("version\n").count(), 1, "{log}");
+        assert_eq!(both.len(), 2, "{log}");
+        for ok in ["clean ok", "home ok", "runs ok", "mark ok"] {
+            assert_eq!(log.matches(ok).count(), 3, "{ok}: {log}");
+        }
+        let agent = format!(
+            "Mozilla/5.0 (X11; Linux {}) Obscura/0.2.9-test NotesVault",
+            std::env::consts::ARCH
+        );
+        let first = &both[0];
+        assert_eq!(
+            &first[..5],
+            ["--user-agent", &agent, "fetch", "--timeout", "12"]
+        );
+        assert_eq!(first[5], "--eval");
+        assert!(first[6].contains(&format!("\n{SCRIPT}\n")), "{}", first[6]);
+        assert_eq!(first[7], "--screenshot");
+        assert!(first[8].ends_with("/runs/picture.png"), "{first:?}");
+        assert_eq!(first[9..], ["--", "https://example.org/tall"]);
+        let second = &both[1];
+        assert_eq!(second[3..5], ["--timeout", "4"]);
+        assert_eq!(
+            second[second.len() - 2..],
+            ["--", "https://example.org/tall#after"]
+        );
+        for run in &both {
+            for never in ["--stealth", "--storage-dir", "--allow-private-network"] {
+                assert!(!run.iter().any(|a| a == never), "{never}: {run:?}");
+            }
+        }
+
+        // a search with the user's own engine, on a page no taller than the window: its
+        // whole picture is the one the load took
+        let mut helper = Helper::obscura("ob-local", "");
+        helper.start_obscura(Some(true));
+        helper.say(&ToHelper::Load {
+            url: "http://192.168.1.2/search?q=short".into(),
+            local: true,
+        });
+        assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
+        helper.say(&ToHelper::Shoot { whole: true });
+        assert_eq!(helper.answer().png(), Some(b"png 1280x800".to_vec()));
+        helper.say(&ToHelper::End);
+        assert!(helper.ended().success());
+        helper.nothing_left();
+        let one = runs(&helper.log());
+        assert_eq!(one.len(), 1);
+        assert!(
+            one[0].iter().any(|a| a == "--allow-private-network"),
+            "{one:?}"
+        );
+        // a tall one: the second run, for the whole picture, may load it as the first did
+        let mut helper = Helper::obscura("ob-local-tall", "");
+        helper.start_obscura(Some(true));
+        helper.say(&ToHelper::Load {
+            url: "http://192.168.1.2/search?q=tall".into(),
+            local: true,
+        });
+        assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
+        helper.say(&ToHelper::Shoot { whole: true });
+        assert_eq!(helper.answer().png(), Some(b"png 1280x8000".to_vec()));
+        helper.say(&ToHelper::End);
+        assert!(helper.ended().success());
+        helper.nothing_left();
+        let both = runs(&helper.log());
+        assert_eq!(both.len(), 2);
+        for run in &both {
+            assert!(
+                run.iter().any(|a| a == "--allow-private-network"),
+                "{both:?}"
+            );
+        }
+        // (and a private address that is no such search is refused, by Obscura)
+        let mut helper = Helper::obscura("ob-private", "");
+        helper.start_obscura(None);
+        helper.say(&ToHelper::Load {
+            url: "http://192.168.1.2/".into(),
+            local: false,
+        });
+        let FromHelper::Failed { text } = helper.answer() else {
+            panic!("not refused")
+        };
+        assert!(text.contains("private/internal IP address"), "{text}");
+        assert!(!helper.ended().success());
+        helper.nothing_left();
+        // (no picture asked: none taken)
+        let mut helper = Helper::obscura("ob-text", "");
+        helper.start_obscura(None);
+        helper.say(&ToHelper::Load {
+            url: "https://example.org/".into(),
+            local: false,
+        });
+        assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
+        helper.say(&ToHelper::End);
+        assert!(helper.ended().success());
+        helper.nothing_left();
+        assert!(!runs(&helper.log())[0].iter().any(|a| a == "--screenshot"));
+    }
+
+    /// The runs of the fake Obscura in `log`, each its arguments.
+    fn runs(log: &str) -> Vec<Vec<String>> {
+        log.lines()
+            .filter_map(|l| l.strip_prefix("fetch "))
+            .map(|args| serde_json::from_str(args).unwrap())
+            .collect()
+    }
+
+    /// What Obscura cannot do is said in a sentence, and the helper ends with it, leaving
+    /// nothing: no version, no program, a page not reached (as Obscura says why), a download,
+    /// a script that failed or that it was not told, a page that went elsewhere for its
+    /// picture.
+    fn obscura_failures_are_said_and_end_it() {
+        let failed = |helper: &mut Helper| -> String {
+            let FromHelper::Failed { text } = helper.answer() else {
+                panic!("no failure")
+            };
+            assert!(!helper.ended().success());
+            helper.nothing_left();
+            text
+        };
+        let load = |helper: &mut Helper, url: &str| {
+            helper.say(&ToHelper::Load {
+                url: url.into(),
+                local: false,
+            })
+        };
+        let mut helper = Helper::obscura("ob-no-version", "no-version");
+        helper.start_obscura(None);
+        let why = failed(&mut helper);
+        assert!(why.starts_with("Obscura did not tell its version"), "{why}");
+
+        let mut helper = Helper::obscura("ob-missing", "");
+        helper.say(&ToHelper::Start {
+            driver: Driver::Obscura,
+            program: "/nonexistent/obscura".into(),
+            width: 1280,
+            height: 800,
+            script: Some(SCRIPT.into()),
+            shot: None,
+            languages: vec![],
+        });
+        let why = failed(&mut helper);
+        assert!(
+            why.starts_with("Obscura could not be started (/nonexistent/obscura)"),
+            "{why}"
+        );
+
+        let mut helper = Helper::obscura("ob-unreachable", "");
+        helper.start_obscura(None);
+        load(&mut helper, "https://unreachable.test/");
+        assert_eq!(
+            failed(&mut helper),
+            "The page could not be loaded: Failed to navigate to https://unreachable.test/: dns error."
+        );
+
+        let mut helper = Helper::obscura("ob-download", "");
+        helper.start_obscura(None);
+        load(&mut helper, "https://example.org/download.zip");
+        assert_eq!(
+            failed(&mut helper),
+            "The address gave no page to read (a download, or nothing to show); nothing of it is kept."
+        );
+
+        let mut helper = Helper::obscura("ob-throws", "");
+        helper.start_obscura(None);
+        load(&mut helper, "https://example.org/throws");
+        assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
+        helper.say(&ToHelper::Eval {
+            script: SCRIPT.into(),
+        });
+        assert_eq!(failed(&mut helper), "The script failed on the page: boom");
+
+        let mut helper = Helper::obscura("ob-other", "");
+        helper.start_obscura(None);
+        load(&mut helper, "https://example.org/");
+        assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
+        helper.say(&ToHelper::Eval {
+            script: "document.cookie".into(),
+        });
+        assert_eq!(
+            failed(&mut helper),
+            "Obscura runs the script it was told at the start, and no other."
+        );
+
+        let mut helper = Helper::obscura("ob-elsewhere", "");
+        helper.start_obscura(None);
+        load(&mut helper, "https://example.org/elsewhere");
+        assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
+        helper.say(&ToHelper::Shoot { whole: true });
+        assert_eq!(
+            failed(&mut helper),
+            "The page was at another address when its picture was taken."
+        );
+    }
+
+    /// A run that never ends (and starts children of its own, one that does not end at
+    /// `SIGTERM`): the app closes the helper's stdin, as where its time limit is hit or it
+    /// was killed; all ends within the second the app gives it.
+    fn obscura_ends_with_stdin_mid_run() {
+        let mut helper = Helper::obscura("ob-hangs", "");
+        helper.start_obscura(Some(false));
+        helper.say(&ToHelper::Load {
+            url: "https://example.org/hang".into(),
+            local: false,
+        });
+        assert!(until(|| helper.log().matches("child ").count() == 2));
+        assert!(
+            helper
+                .lines
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "no answer"
+        );
+        helper.close();
+        helper.ended_within(Duration::from_secs(1));
+        helper.nothing_left();
+    }
+
     /// The folder `base`, the user's alone, as the helper wants it.
     fn private(base: &Path) {
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
@@ -522,7 +800,10 @@ mod linux {
             shot: None,
             languages: ["de-DE", "de", "en"].map(String::from).to_vec(),
         });
-        helper.say(&ToHelper::Load { url: url.clone() });
+        helper.say(&ToHelper::Load {
+            url: url.clone(),
+            local: false,
+        });
         let loaded = helper.answer();
         eprintln!("ladybird: started and loaded in {:?}", t.elapsed());
         assert_eq!(loaded, FromHelper::Loaded { url: url.clone() });
@@ -590,6 +871,7 @@ mod linux {
         let mut helper = start("lb-unreachable");
         helper.say(&ToHelper::Load {
             url: "http://127.0.0.1:1/".into(),
+            local: false,
         });
         let answer = helper.answer();
         eprintln!("ladybird: unreachable: {answer:?}");
@@ -604,6 +886,7 @@ mod linux {
         let mut helper = start("lb-hangs");
         helper.say(&ToHelper::Load {
             url: format!("http://127.0.0.1:{port}/"),
+            local: false,
         });
         let _held = {
             server.set_nonblocking(true).unwrap();
@@ -633,12 +916,170 @@ mod linux {
 
         // stdin closed between two messages (the app was killed)
         let mut helper = start("lb-closed");
-        helper.say(&ToHelper::Load { url });
+        helper.say(&ToHelper::Load { url, local: false });
         assert!(matches!(helper.answer(), FromHelper::Loaded { .. }));
         let t = Instant::now();
         helper.close();
         assert!(helper.ended().success());
         eprintln!("ladybird: ended at stdin closed in {:?}", t.elapsed());
+        helper.nothing_left();
+    }
+
+    /// The real Obscura (`obscura` on `PATH`, as the app finds it): a page of the fixtures
+    /// loaded, read by the script, shot as the window and as a whole; the address of a server
+    /// that never answers, the helper's stdin closed while it loads: nothing of it is left.
+    fn obscura_loads_reads_and_shoots() {
+        let program = notes_web::obscura::find("").expect("obscura on PATH");
+        let program = program.to_string_lossy().into_owned();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../notes-web/tests/fixtures/article.html")
+            .canonicalize()
+            .unwrap();
+        let url = format!("file://{}", fixture.display());
+        let script = notes_web::extract_call();
+        let start = |name: &str, shot: Option<bool>| {
+            let mut helper = Helper::new(name, "");
+            helper.say(&ToHelper::Start {
+                driver: Driver::Obscura,
+                program: program.clone(),
+                width: 1280,
+                height: 800,
+                script: Some(script.clone()),
+                shot,
+                languages: vec![],
+            });
+            helper
+        };
+        let t = Instant::now();
+        let mut helper = start("ob-real", Some(true));
+        helper.say(&ToHelper::Load {
+            url: url.clone(),
+            local: false,
+        });
+        let loaded = helper.answer();
+        eprintln!(
+            "obscura: started, loaded, read and shot in {:?}",
+            t.elapsed()
+        );
+        assert_eq!(loaded, FromHelper::Loaded { url: url.clone() });
+        helper.say(&ToHelper::Eval {
+            script: script.clone(),
+        });
+        let FromHelper::Value { json } = helper.answer() else {
+            panic!("no value")
+        };
+        let read: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let read: serde_json::Value = match read {
+            serde_json::Value::String(inner) => serde_json::from_str(&inner).unwrap(),
+            read => read,
+        };
+        let markdown = read["markdown"].as_str().unwrap_or_default();
+        assert!(markdown.contains("# The heading"), "{read}");
+        assert!(!markdown.contains("HIDDEN"), "{markdown}");
+        for whole in [false, true] {
+            let t = Instant::now();
+            helper.say(&ToHelper::Shoot { whole });
+            let png = helper.answer().png().expect("a picture");
+            assert!(png.starts_with(b"\x89PNG"), "whole: {whole}");
+            let (w, h) = (
+                u32::from_be_bytes(png[16..20].try_into().unwrap()),
+                u32::from_be_bytes(png[20..24].try_into().unwrap()),
+            );
+            eprintln!(
+                "obscura: picture (whole: {whole}) {w}×{h}, {} bytes in {:?}",
+                png.len(),
+                t.elapsed()
+            );
+            assert_eq!(w, 1280);
+        }
+        helper.say(&ToHelper::End);
+        assert!(helper.ended().success());
+        helper.nothing_left();
+
+        // a page on this machine, 2 400 px tall (a server that answers each request with it)
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = format!("http://127.0.0.1:{}/", server.local_addr().unwrap().port());
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = asked.clone();
+        std::thread::spawn(move || {
+            let page = "<!doctype html><title>Tall</title><body style=\"margin:0\"><div style=\"height:2400px\">Tall page</div></body>";
+            for stream in server.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                );
+            }
+        });
+        // not a search with the user's own engine: Obscura refuses the address itself, and
+        // the server is never asked
+        let mut helper = start("ob-private", None);
+        helper.say(&ToHelper::Load {
+            url: local.clone(),
+            local: false,
+        });
+        let answer = helper.answer();
+        eprintln!("obscura: private: {answer:?}");
+        let FromHelper::Failed { text } = answer else {
+            panic!("not refused")
+        };
+        assert!(text.contains("private/internal IP address"), "{text}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        helper.ended();
+        helper.nothing_left();
+
+        // a search with the user's own engine: loaded, and its whole picture taken in a
+        // second run that may load it too
+        let mut helper = start("ob-local-tall", Some(true));
+        helper.say(&ToHelper::Load {
+            url: local.clone(),
+            local: true,
+        });
+        assert_eq!(helper.answer(), FromHelper::Loaded { url: local.clone() });
+        helper.say(&ToHelper::Shoot { whole: true });
+        let png = helper.answer().png().expect("the whole picture");
+        let h = u32::from_be_bytes(png[20..24].try_into().unwrap());
+        eprintln!("obscura: local page, whole picture 1280×{h}");
+        assert!(h >= 2400, "{h}");
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        helper.say(&ToHelper::End);
+        assert!(helper.ended().success());
+        helper.nothing_left();
+
+        // a server that never answers (the user's own engine, on this machine): stdin
+        // closed while Obscura waits on it
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let mut helper = start("ob-hangs", None);
+        helper.say(&ToHelper::Load {
+            url: format!("http://127.0.0.1:{port}/"),
+            local: true,
+        });
+        let _held = {
+            server.set_nonblocking(true).unwrap();
+            let asked = Instant::now();
+            loop {
+                if let Ok((held, _)) = server.accept() {
+                    break held;
+                }
+                if let Ok(line) = helper.lines.try_recv() {
+                    panic!("the helper answered before the page was asked for: {line}");
+                }
+                assert!(asked.elapsed() < WAIT, "Obscura did not ask for the page");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let t = Instant::now();
+        helper.close();
+        helper.ended_within(Duration::from_secs(1));
+        eprintln!("obscura: ended mid-load in {:?}", t.elapsed());
         helper.nothing_left();
     }
 
@@ -701,11 +1142,48 @@ mod linux {
             helper
         }
 
+        /// A helper in a runtime folder of its own, this program its fake Obscura doing
+        /// `what` (`no-version`: it tells none); the user's environment holds settings of
+        /// Obscura's own, which it must not be given.
+        fn obscura(name: &str, what: &str) -> Helper {
+            let dir = test_dir(name);
+            let mut helper = Helper::with(
+                name,
+                &dir,
+                &[
+                    (FAKE_OBSCURA, what),
+                    ("OBSCURA_STEALTH", "1"),
+                    ("OBSCURA_USER_AGENT", "Chrome"),
+                    ("OBSCURA_ALLOW_PRIVATE_NETWORK", "1"),
+                ],
+            );
+            helper.own_dir = Some(dir);
+            helper
+        }
+
+        /// Start the fake Obscura (this program), told `SCRIPT` and the picture `shot`.
+        fn start_obscura(&mut self, shot: Option<bool>) {
+            self.say(&ToHelper::Start {
+                driver: Driver::Obscura,
+                program: std::env::current_exe().unwrap().to_string_lossy().into(),
+                width: 1280,
+                height: 800,
+                script: Some(SCRIPT.into()),
+                shot,
+                languages: vec!["de-DE".into()],
+            });
+        }
+
         fn in_dir(name: &str, what: &str, dir: &Path) -> Helper {
+            Helper::with(name, dir, &[(FAKE, what)])
+        }
+
+        /// A helper in the runtime folder `dir`, with the variables `vars`.
+        fn with(name: &str, dir: &Path, vars: &[(&str, &str)]) -> Helper {
             let log = dir.join(format!("{name}.log"));
             let mut child = Command::new(env!("CARGO_BIN_EXE_notes-vault-web"))
                 .env("XDG_RUNTIME_DIR", dir)
-                .env(FAKE, what)
+                .envs(vars.iter().copied())
                 .env(LOG, &log)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -932,6 +1410,131 @@ mod linux {
             std::thread::sleep(Duration::from_millis(10));
         }
         true
+    }
+
+    // ---- the fake Obscura ----
+
+    /// Be `obscura`: `--version` tells one (`no-version`: none), `fetch` prints what the
+    /// real one prints for the wrapped script, from the address: `unreachable` is not
+    /// reached, `download` is no page, `throws` fails the script, `tall` is 20 000 pixels
+    /// tall and `short` 500, `elsewhere` ends at another address in a second run, `hang`
+    /// never ends (and starts two children, one that does not end at `SIGTERM`). It notes
+    /// what it was given: its arguments, and whether its environment is the one wanted.
+    fn fake_obscura(what: &str) -> ExitCode {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::env::var_os(LOG).expect("a log"))
+            .unwrap();
+        let mut note = |text: &str| {
+            let _ = writeln!(log, "{text}");
+        };
+        // (none of the user's settings of Obscura: the size of the picture alone, the helper's)
+        if std::env::vars().all(|(k, _)| {
+            !k.starts_with("OBSCURA_") || k == "OBSCURA_SHOT_W" || k == "OBSCURA_SHOT_H"
+        }) {
+            note("clean ok");
+        }
+        // (started in an empty folder of the helper's folder, with its home and its token)
+        let runs = std::env::current_dir().unwrap();
+        let folder = runs.parent().unwrap().to_path_buf();
+        if runs.file_name().is_some_and(|n| n == "runs")
+            && std::fs::read_dir(&runs).unwrap().next().is_none()
+        {
+            note("runs ok");
+        }
+        if std::env::var_os("HOME").is_some_and(|h| Path::new(&h) == folder.join("home")) {
+            note("home ok");
+        }
+        let token = std::fs::read_to_string(folder.join("token")).unwrap_or_default();
+        let mark = format!("{}/token-{token}", folder.display());
+        if !token.is_empty()
+            && std::env::var("XDG_DATA_DIRS").is_ok_and(|d| d.split(':').any(|d| d == mark))
+        {
+            note("mark ok");
+        }
+        if args == ["--version"] {
+            note("version");
+            if what == "no-version" {
+                return ExitCode::FAILURE;
+            }
+            println!("obscura 0.2.9-test");
+            return ExitCode::SUCCESS;
+        }
+        note(&format!("fetch {}", serde_json::to_string(&args).unwrap()));
+        let after = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .and_then(|at| args.get(at + 1))
+                .cloned()
+        };
+        let url = after("--").expect("the address after --");
+        if url.contains("://192.168.") && !args.iter().any(|a| a == "--allow-private-network") {
+            eprintln!(
+                "Error: Failed to navigate to {url}: Network error: Request blocked: Access to private/internal IP address 192.168.1.2 is not allowed"
+            );
+            return ExitCode::FAILURE;
+        }
+        if url.contains("unreachable") {
+            eprintln!("Fetching {url}...\n\u{1b}[33m WARN\u{1b}[0m noise");
+            eprintln!("Error: Failed to navigate to {url}: dns error");
+            eprintln!("Local/private network access is blocked.");
+            return ExitCode::FAILURE;
+        }
+        if url.contains("hang") {
+            for script in ["exec sleep 600", "trap '' TERM; exec sleep 600"] {
+                let child = std::os::unix::process::CommandExt::process_group(
+                    Command::new("sh").args(["-c", script]).stdin(Stdio::null()),
+                    0,
+                )
+                .spawn()
+                .unwrap();
+                note(&format!("child {}", child.id()));
+                std::thread::spawn(move || {
+                    let mut child = child;
+                    let _ = child.wait();
+                });
+            }
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        let (width, height) = (var("OBSCURA_SHOT_W"), var("OBSCURA_SHOT_H"));
+        let at = if url.contains("elsewhere") && height != "800" {
+            "https://elsewhere.test/".to_string()
+        } else if url.ends_with("#after") {
+            url.clone()
+        } else {
+            format!("{url}#after")
+        };
+        let tall = if url.contains("tall") {
+            20000
+        } else if url.contains("short") {
+            500
+        } else {
+            2000
+        };
+        let inner = serde_json::json!({
+            "url": at,
+            "kind": if url.contains("download") { "application/zip" } else { "text/html" },
+            "height": tall,
+            "value": "{\"title\":\"T\"}",
+            "error": if url.contains("throws") { Some("boom") } else { None },
+        })
+        .to_string();
+        match after("--screenshot") {
+            Some(file) => {
+                std::fs::write(file, format!("png {width}x{height}")).unwrap();
+                println!(
+                    "{}",
+                    serde_json::json!({"evaluation": inner, "captureState": {}})
+                );
+            }
+            None => println!("{inner}"),
+        }
+        ExitCode::SUCCESS
     }
 
     // ---- the fake driver ----
