@@ -29,8 +29,8 @@ so that step 3 has only to give the picture there. A Mac is at hand since, for s
 | 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | done, `cae4123` |
 | 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | done, `76b01c0` |
 | 9 | Linux 3: the Linux docs | done, `4f23986` |
-| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | open: after step 4, on the Mac (it could not be built here) |
-| 11 | This plan, step 4: screenshots, `vision`, pictures in a result | **in work** (Linux and the shared part; §9) |
+| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | **next**, built and run on the linked Mac; Windows stays unbuilt |
+| 11 | This plan, step 4: screenshots, `vision`, pictures in a result | done for Linux and the shared part, `425647e` (§9) |
 | 12 | This plan, step 6: the docs (§7), with the scene for the screenshot | open |
 
 (Beside the row: `36e1394` formatted the whole workspace, and `69e9f3c`
