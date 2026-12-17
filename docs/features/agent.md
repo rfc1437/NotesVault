@@ -31,6 +31,7 @@ Open **Settings → AI agent** (or run **Agent: Settings**).
 | Reasoning effort | **Default** sends nothing about it. **Low**, **Medium**, **High** and **Extra high** ask the model to reason that much, in the way the kind of endpoint takes it. Which levels a server knows is the server's: one it does not know it refuses, and the session says so (some know *Extra high* and no *High*) |
 | Test connection | Asks the model to call a tool, with the settings as they stand: it tells whether the address answers, the key and the model are accepted, and the model can call tools, which the agent needs |
 | Always allowed in this vault | The kinds of change you allowed for good (see below), each with **Take back** |
+| Web access, and the rows under it | Whether the agent may search the web and open pages, with which browser and which search engines: see [The web](#the-web) |
 
 The settings are saved as you change them.
 
@@ -128,7 +129,8 @@ edited and sent again.
 | `edit` | Replaces a text in a note or text file, or makes a new file. Not in a workbook, a document or a presentation: those are read only |
 | `run_python` | Runs Python it writes in the [sandbox of the scripts](scripts.md), with the same `vault` module: properties, tags, tasks, bases, canvases, renaming, moving, trashing |
 
-It reaches nothing outside the vault, and the sandbox has no network. Folders whose name
+These reach nothing outside the vault, and the sandbox has no network. Only the
+[web tools](#the-web), where you switch them on, reach the web. Folders whose name
 starts with a dot (`.obsidian`, `.trash`) are not read.
 
 ### Git
@@ -197,6 +199,73 @@ sees them, together with every secret the app knows for that remote; a secret of
 other kind that a server puts into its message cannot be recognised
 ([details](git.md#the-remote)). An "always allowed" entry for fetch, pull and push in a hand-edited
 allow file is ignored: those are asked for in every session.
+
+### The web
+
+**On Linux, for now, as text only.** On Windows and macOS the agent has no web access
+yet.
+
+With **Web access** on (off at first) the agent has two more tools:
+
+| Tool | Does |
+| --- | --- |
+| `web_search` | Searches with a search engine and gives the page of results as Markdown: titles, links and snippets |
+| `web_fetch` | Opens a page of the web (`http` or `https`) and gives its text as Markdown. A long page is given in parts |
+
+It asks you first in every session, and for every address that neither you nor a result gave
+it. It searches with **Search engine** (DuckDuckGo at first; the [web viewer](web-viewer.md)
+searches with it too) unless the model names another engine of the list, which **Search
+engines** edits. DuckDuckGo's ads are left out of its results.
+
+**A browser of your own is needed.** The pages are loaded by
+[Ladybird](https://ladybird.org) or [Obscura](https://github.com/h4ckf0r0day/obscura),
+which you install yourself (on Arch and Omarchy: `ladybird-bin`, or
+`obscura-browser-bin` from the AUR), and by the app's helper program `notes-vault-web`,
+which comes with the app. Without them everything else works, and the **Web access** row
+says what is missing.
+
+| Setting | What it is |
+| --- | --- |
+| Browser for the web tools | The one used where both are found: **Ladybird** at first. Where one alone is found, that one is used. Under it: the one in use, or why there is none |
+| Ladybird for the web tools | Where Ladybird's `ladybird-driver` is: its path, its folder, or the program `ladybird` with `ladybird-driver` beside it. Empty: `ladybird-driver` on the `PATH`, else beside the program `ladybird` on the `PATH` (Omarchy: `/opt/ladybird/bin`). Under it: where it was found |
+| Obscura for the web tools | Where the program `obscura` is: its path, or its folder. Empty: `obscura` on the `PATH`. Under it: where it was found, and its version |
+
+The browsers are looked for again when the settings are opened and when one of these rows
+changes; nothing needs a restart. In the terminal the same rows are in the settings list.
+
+**Each request has a browser of its own.** For every search and every page the browser is
+started unseen, with nothing stored, in an empty folder of its own, and ended with all it started
+once the text is read. The browser keeps nothing from one request to the next: no sign-ins,
+cookies or history, yours or its own. What the tools gave the agent is part of the session,
+and is kept with it like the rest of the conversation ([Sessions](#sessions)).
+
+Ladybird gives the agent no text for a download: it saves the file in its own temporary
+folder, which is deleted with it at the end of the request. Obscura saves
+nothing, and refuses anything that is not text, HTML or XML; a text file sent as a download
+is read as a page. A page has 20 seconds to load (Obscura gives up after 12).
+
+**What the agent cannot be held to on Linux:**
+
+- The addresses are checked before a page is loaded and where it ended, but not on the
+  way: a redirect in between, and what a page loads by itself (pictures, scripts, its own
+  requests), are not seen. In Ladybird a page of the web can reach addresses on this
+  computer or its network, as in any browser. Obscura refuses those by itself, also for
+  what a page loads, except during a search with a search engine you added yourself.
+- Ladybird asks for pages in the app's language. Obscura always asks for them in English.
+- Obscura names itself honestly (`Mozilla/5.0 (X11; Linux <arch>) Obscura/<version>
+  NotesVault`), but its `Sec-Ch-Ua` headers name Chrome; it has no switch for them. Its
+  stealth mode is never switched on (settings of yours in `OBSCURA_…` variables are not
+  passed on). A build of Obscura made with its `stealth` feature cannot be told apart from
+  the standard one, and is used as it is.
+- Page scripts run in Obscura's own process, without a sandbox. One process for each page,
+  an empty folder and no storage are the guard.
+- While a request runs, Ladybird's driver listens on a port of `127.0.0.1` without a
+  password: another program of this computer could drive that browser for those seconds.
+  It holds nothing of yours.
+- Ladybird is not started where the path of the runtime folder (`XDG_RUNTIME_DIR`) is
+  longer than 44 bytes: its driver cannot make its sockets there.
+- Some sites turn an unseen browser away; Google's search does. With Obscura, Bing gives no
+  results either.
 
 ## Before it changes anything
 
@@ -294,7 +363,8 @@ and trusted like it: open a vault from someone else as you would run their scrip
 
 - Editing a message replaces what came after it: the earlier course of the conversation is
   not kept beside the new one.
-- There is no web access.
+- [The web](#the-web) is there on Linux alone for now, and as text only: no pictures of a
+  page.
 - What a tool gives at once is cut (48 KB, 2000 lines of a file, 2000 rows of a sheet): the
   agent is told, and reads on from there. **Settings → Files & links** sets these
   [limits](text-and-data-files.md#limits); 0 turns one off.

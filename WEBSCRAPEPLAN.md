@@ -24,8 +24,8 @@ Ladybird or Obscura.** Nothing else is begun: no step is half done in the tree.
 | 6 | Linux 2 with this plan's step 5: the terminal | done, `4d29d52` |
 | 7 | Linux 2a: Obscura as a second browser (LINUXWEBVIEWPLAN §9) | done, `cae4123` |
 | 8 | Linux 2b: rules per search engine in the extractor (DuckDuckGo's ads dropped) | done, `76b01c0` |
-| 9 | Linux 3: the Linux docs | **next** |
-| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | open |
+| 9 | Linux 3: the Linux docs | done, `…` |
+| 10 | This plan, step 3: Windows and macOS on `wry` (`src/webscrape.rs`) | **next** |
 | 11 | This plan, step 4: screenshots, `vision`, pictures in a result | open |
 | 12 | This plan, step 6: the docs (§7), with the scene for the screenshot | open |
 
@@ -52,11 +52,12 @@ makes the tests leave nothing in `/tmp`.)
 - **Pictures**: the trait has `shoot` and the host its `Shooting` state; pictures go
   through unscaled, `image` is not yet a dependency of `notes-web` (step 4). The agent's
   side (the `screenshot` argument, `Given`, `vision`) is not begun.
-- **The docs still say there is no web access** (`docs/features/agent.md`, `PRIVACY.md`,
-  README): steps 9 and 12. `TUIGAP.md` is current.
-- **Limits found on the way, for the docs**: Ladybird's driver ends on an assertion where
+- **The docs say what Linux has** (step 9: `docs/features/agent.md` § The web,
+  `PRIVACY.md`, README, `web-viewer.md`); the rest of the web tools' docs is step 12
+  (LINUXWEBVIEWPLAN step 3 lists what it left).
+- **Limits found on the way** (in the docs since step 9): Ladybird's driver ends on an assertion where
   its socket's path is longer than 107 bytes (the helper refuses to start it then);
-  DuckDuckGo's ad results come through as links to `duckduckgo.com/y.js?…` until step 2b;
+  DuckDuckGo's ad results (links to `duckduckgo.com/y.js?…`) are left out since step 2b;
   pages are asked for in the app's language (`Settings.json` in the helper's profile).
   Obscura asks them in English whatever the app's language (no switch), its `Sec-Ch-Ua`
   names Chrome beside our own user agent, and page scripts run in it without a sandbox.
@@ -105,7 +106,9 @@ does instead is in LINUXWEBVIEWPLAN §4.
 | Async tool answer | The pattern exists: git's reading tools park a ticket in `Pending::GitRead` and are answered in a later frame (`Agent::watch`, `crates/notes-agent/src/lib.rs`) |
 | Search | A URL template per engine, loaded with the same scraper. No API keys |
 
-## 2. What is there today
+## 2. What was there before the work (2026-12-15)
+
+(The state this plan started from; what is built since is in §0.)
 
 - `src/panes.rs`: `sync_webviews` owns `App::webviews` (one `wry::WebView` per web tab of the
   main window), created on demand, hidden when covered. `web_address` turns typed text into

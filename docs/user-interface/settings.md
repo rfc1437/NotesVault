@@ -94,7 +94,7 @@ snapshots themselves. See [File recovery](../features/file-recovery.md).
 
 ## AI agent
 
-The endpoint the [agent](../features/agent.md) talks to, its key and model, and what it is
+The endpoint the [agent](../features/agent.md) talks to, its key and model, its web access, and what it is
 always allowed to change in this vault. The page is described [there](../features/agent.md#set-it-up).
 Empty **Base URL**: there is no agent.
 

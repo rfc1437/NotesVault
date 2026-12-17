@@ -1,8 +1,9 @@
 # The web on Linux — evaluation and plan
 
-Today the Linux window has no web view: the [web viewer](docs/features/web-viewer.md) hands
-pages to the browser, an HTML file is shown as source, and the agent's web tools of
-[WEBSCRAPEPLAN.md](WEBSCRAPEPLAN.md) have nothing to run on. This plan says what Linux gets
+Before this plan the Linux window had no web view: the [web viewer](docs/features/web-viewer.md)
+hands pages to the browser, an HTML file is shown as source, and the agent's web tools of
+[WEBSCRAPEPLAN.md](WEBSCRAPEPLAN.md) had nothing to run on (they run on Ladybird or Obscura
+now). This plan says what Linux gets
 and how, **without making the window heavier or slower**.
 
 **Target: Omarchy (Arch, Hyprland) on Wayland.** That is the main system the app is used
@@ -24,15 +25,18 @@ Written for whoever implements it. [AGENTS.md](AGENTS.md) holds for all of it.
 - Chrome/Chromium over its DevTools protocol was measured too and works, but is the worse
   choice for this (§2). It is not built. The `Browser` trait leaves room for it.
 
-**Where the work stands (paused 2026-12-16):** steps 0, 1.1, 1.2, 1.3 and 2 of §5 are
-done and committed — the agent's web tools work on Ladybird in the window and the
-terminal, text only. **Next is step 2a (Obscura), then 2b, then 3.** The whole row with
+**Where the work stands:** every step of §5 is done and committed — the agent's web tools
+work on Ladybird or Obscura in the window and the terminal, text only, and the docs say
+so. What is left is WEBSCRAPEPLAN's (Windows and macOS, pictures, the general docs). The whole row with
 its commits, what to know before going on, and how the steps are reviewed and committed,
 is in [WEBSCRAPEPLAN.md §0](WEBSCRAPEPLAN.md). The notes under each done step of §5 say
 what was found and decided while it was built; §4 is the design as it was planned, and
 where a step's note differs, the note holds.
 
-## 1. Where we stand
+## 1. Where we stood (before the work)
+
+(The state the plan started from. Since then the release holds four programs, the helper
+`notes-vault-web` among them; the work's state is in WEBSCRAPEPLAN §0.)
 
 - The window is eframe on winit. A release is a `tar.gz` of three programs
   (`packaging/release-linux.sh`) that need few system libraries. **No GTK.**
@@ -493,6 +497,46 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
    unchanged, one line why), README, TUIGAP.md, PRIVACY.md (Ladybird is started unseen on
    an empty profile for each request and ended after it; pages the agent opens are loaded
    by it; what it cannot be held to).
+   **Done.** `docs/features/agent.md` has a section **The web** under "What the agent can
+   do": Linux alone and text only; the two tools and their asking in one line each (the
+   words of the settings page); the browser to install, how each is found, the three
+   rows, Ladybird first; a browser for each request, nothing kept by it, a download no text in Ladybird (Obscura
+   refuses what is no text, HTML or XML, and reads a text attachment as a page), the
+   20 s (Obscura 12 s); and what cannot be held to — the redirect and what a page loads
+   (§4.4), Obscura's own refusal of private addresses but for the user's own engine, its
+   English, its `Sec-Ch-Ua`, stealth never on and a `stealth` build not told apart, its
+   scripts without a sandbox, the driver's port without a password, the 44-byte
+   runtime folder, sites that turn it away. "There is no web access" in its Limits is
+   gone; the settings table points to the section. `web-viewer.md`: its search goes by the
+   **Search engine** setting (it said DuckDuckGo), and one line why Linux has no tab.
+   `PRIVACY.md` said git was the only traffic, untrue since the agent (its endpoint), the
+   web viewer and the map tiles of a base: now each is named, with a point for the web
+   tools (what goes where, the browser for each request, what it cannot be held to).
+   README: the agent's web line; and what was out of date beside it — eight crates (now
+   eleven, `notes-web` and `notes-web-runner` described), "three programs" (four), the
+   archive without `notes-vault-web`. TUIGAP.md: the terminal's message on Windows and
+   macOS ("needs the window") is followed by the truth that the window has none there yet
+   either. `docs/user-interface/settings.md`: the agent's page names its web access.
+   Left to WEBSCRAPEPLAN step 6, not written here: the tools in the main table, the two
+   kinds under "Before it changes anything" (session at most, and why), the picture
+   setting, the list of what the address rules refuse, and §8's general limits (sign-ins
+   and captchas, prompt injection). **To settle with WEBSCRAPEPLAN step 3**: `NO_WINDOW`,
+   the terminal's reason on Windows and macOS, says web access needs the window, which has
+   none there yet; and the window there says `NO_BROWSER`'s "not available in this
+   version". Both are true once step 3 is in.
+   After the review, `PRIVACY.md` also names what else it lacked: the cover pictures of
+   cards that are web addresses, what goes to the endpoint besides a message (summaries,
+   `/compact`, the suggested commit message; the test and the model list send nothing of
+   the vault), the agent's sessions kept with what the tools read, the snapshots of file
+   recovery, and where secrets are kept on Linux without a password store. Obscura's
+   private addresses are allowed in a search with any engine the user added
+   (`own && fixed_host`), not only one on the user's network.
+   Then, at the user's word, `PRIVACY.md` tells the platforms apart: a section **iPhone and
+   iPad** that stands alone (it is linked from the App Store; from the code of `notes-ios`
+   and `apple/`: no agent, scripts or web viewer; vaults in the app's Documents, no iCloud;
+   git over https alone, checked by itself with no switch; MapKit and the pictures of cards;
+   no permission asked: Info.plist has no usage keys, photos through the system's picker),
+   and a section for the window and the terminal, the Linux-only parts named as such.
 
 Rough size: step 1 some 800 lines with its tests, step 2 small.
 

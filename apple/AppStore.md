@@ -40,9 +40,12 @@ no alpha channel (`sips -s format jpeg`). The build is uploaded by `apple/releas
 ## Privacy
 
 Data collection: **none**. The app has no account, no analytics, no advertising and no
-server of its own. Notes stay in the app's Documents folder. The only network traffic is
-git to a remote the user enters (clone, fetch, pull, push over https), with a sign-in the
-user enters, kept in the Keychain of the device.
+server of its own. Notes stay in the app's Documents folder. The network traffic is git to
+the remote set in a vault — one the user enters, or one already set in a vault cloned or
+copied in (clone, fetch, pull, push over https; the app also fetches by itself), with a
+sign-in the user enters, kept in the Keychain of the device; the map of a base, which
+Apple's MapKit loads from Apple; and a card picture of a base that is a web address,
+loaded from there.
 
 The privacy policy is `PRIVACY.md`:
 <https://git.rfc1437.de/hugo/NotesVault/src/branch/main/PRIVACY.md>.
@@ -158,5 +161,7 @@ iPad; it has been tested in the simulator only.
 
 **Review notes (for a public test group)**
 
-No sign-in is needed. Tap "Create vault" to start; everything works without a network. Git
-is optional and talks only to a remote the tester enters.
+No sign-in is needed. Tap "Create vault" to start; working with notes needs no network.
+The network is used only by git with a remote (optional: the remote the tester enters, or
+one already set in a vault copied in), by the map view of a base, and by card pictures of a
+base that are web addresses.

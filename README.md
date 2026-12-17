@@ -101,6 +101,10 @@ names the pages with the details.
 - It finds and reads notes, edits them, and runs Python in the scripts' sandbox for the rest.
   Before it changes anything it asks, by the kind of change: editing notes, writing scripts,
   moving and trashing files are each allowed on their own, once, for a session or for good.
+- On Linux it can search the web and read pages as text, with web access switched on and
+  [Ladybird or Obscura installed](docs/features/agent.md#the-web) (on Arch and Omarchy
+  `ladybird-bin`, or `obscura-browser-bin` from the AUR); without one everything else works.
+  It asks first in every session. Not yet on Windows and macOS.
 - The vault brings its own instructions (`AGENTS.md`) and skills (`Skills/`). `@` mentions a
   note, `/` lists commands; a session can be saved as a note. The API key is kept in the
   system's password store. In the terminal it is a tab with a prompt (see `TUIGAP.md`).
@@ -270,7 +274,7 @@ documentation has an introduction: [The terminal app](docs/advanced/terminal.md)
 ## Build and run
 
 You need a recent Rust toolchain (edition 2024; the script runner's interpreter needs Rust
-1.98). The project is a Cargo workspace of eight crates:
+1.98). The project is a Cargo workspace of eleven crates:
 
 - `notes-vault` (the top folder, `src/`): the window (eframe/egui) and the `notes-vault` program.
 - `crates/notes-core`: everything that is not drawing: vault, notes, links, search, Bases,
@@ -295,7 +299,15 @@ You need a recent Rust toolchain (edition 2024; the script runner's interpreter 
   settings of opencode on the machine.
 - `crates/notes-script-runner`: the `notes-vault-script` program, which runs one script in
   the sandbox (Monty is linked into this program alone). The frontends start it from the
-  folder their own program is in, so the three programs are shipped together.
+  folder their own program is in, so the programs are shipped together.
+- `crates/notes-web`: the agent's [web tools](docs/features/agent.md#the-web) on a browser:
+  one request after the other with their time limits and address rules, the script that
+  reads a page as Markdown (`extract.js`, with rules per search engine in `rules/`), and on
+  Linux the finding of Ladybird and Obscura. On the public interface of `notes-core`
+  (`notes_core::web::Host`).
+- `crates/notes-web-runner`: the `notes-vault-web` program (Linux; elsewhere it does
+  nothing), which starts Ladybird or Obscura unseen for one request and ends all of it
+  after, also when the app is killed. Shipped beside the others.
 - `crates/notes-ios`: what the app for iPhone and iPad calls (UniFFI), and `apple/`, that
   app. Built and tested in the simulator, not yet run on a device or released
   ([IPHONEPLAN.md](IPHONEPLAN.md)); see [below](#iphone-and-ipad).
@@ -312,8 +324,8 @@ sign in at a GitHub enterprise. `vendor/libgit2-sys/VENDORED.md` says why and ho
 
 ```sh
 cargo run --release        # start the app
-cargo build --release      # all three programs: target/release/notes-vault, notes-vault-tui and notes-vault-script
-cargo test                 # the tests of all five crates
+cargo build --release      # all four programs: target/release/notes-vault, notes-vault-tui, notes-vault-script and notes-vault-web
+cargo test                 # the tests of every crate but notes-ios; cargo test --workspace: all of them
 cargo test --workspace --features timing-tests   # also the tests that depend on real time (waits, locks held by another process)
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
@@ -440,7 +452,8 @@ packaging/release-linux.sh
 This makes the release build and packs it into `dist/NotesVault-<version>-linux-<arch>.tar.gz`
 (`<arch>` as `uname -m` names it: `x86_64`, `aarch64`). The archive holds one folder with
 `notes-vault`, `notes-vault-tui` (the terminal program), `notes-vault-script` (runs the scripts
-of a vault for both; keep it in the same folder), `NotesVault.desktop` (the entry of the app
+of a vault for both; keep it in the same folder), `notes-vault-web` (drives Ladybird or Obscura
+for the agent's web tools; the same), `NotesVault.desktop` (the entry of the app
 launcher), `notes-vault.png` (the icon), `install.sh`, `LICENSE` and `README.md`. On the other
 machine, unpack it and run `./install.sh` in the folder: it puts the programs into
 `~/.local/bin`, the entry into `~/.local/share/applications` and the icon into
