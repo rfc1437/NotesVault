@@ -225,6 +225,8 @@ pub fn scan(
     found: &mut Found,
     had: &mut HashMap<PathBuf, Note>,
 ) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_STATS); // (the listing)
     let entries: Vec<fs::DirEntry> = match fs::read_dir(dir).and_then(|rd| rd.collect()) {
         Ok(entries) => entries,
         Err(e) => {
@@ -274,6 +276,8 @@ pub fn scan(
             // ever if none comes. (A link that leads nowhere, or an entry that does not say
             // what it is, is listed as before: a note of that name is one that cannot be read.)
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
+            #[cfg(any(test, feature = "test-hooks"))]
+            crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
             let stamp = if linked {
                 fs::metadata(&p)
             } else {

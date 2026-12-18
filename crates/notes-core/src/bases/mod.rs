@@ -232,6 +232,8 @@ pub struct Base {
 
 impl Base {
     pub fn parse(text: &str) -> Base {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::BASE_PARSES);
         match YamlLoader::load_from_str(text) {
             Ok(docs) => {
                 // a base is one YAML mapping (or nothing yet); anything else would be replaced by the first edit
@@ -561,6 +563,8 @@ pub struct Results {
 }
 
 pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str) -> Results {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::BASE_RUNS);
     if let Some(error) = &base.error {
         return Results {
             cols: vec![],
@@ -895,6 +899,8 @@ pub fn summary(name: &str, vals: &[Value], base: &Base, ix: &Index) -> String {
 
 /// Property ids offered in the menus: file properties, note properties seen in the vault, formulas.
 pub fn known_props(base: &Base, ix: &Index) -> Vec<String> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
     let mut out: Vec<String> = [
         "file.name",
         "file.path",

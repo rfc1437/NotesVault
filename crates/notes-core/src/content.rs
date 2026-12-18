@@ -221,6 +221,8 @@ pub struct Facts {
 
 /// The `Facts` of the file at `path`. None: there is no such file.
 pub fn facts(path: &Path) -> Option<Facts> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
     let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     let modified = m
         .modified()

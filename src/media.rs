@@ -259,6 +259,8 @@ fn start(a: &mut Audio, path: &Path) -> Result<(), String> {
         s.log_on_drop(false);
         a.sink = Some(s);
     }
+    #[cfg(test)]
+    notes_core::test_hooks::bump(&notes_core::test_hooks::FILE_READS);
     let file = std::fs::File::open(path).map_err(|_| "The file could not be read.".to_string())?;
     let dec = rodio::Decoder::new(std::io::BufReader::new(file))
         .map_err(|_| "This audio format is not supported.".to_string())?;

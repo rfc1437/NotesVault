@@ -332,6 +332,7 @@ cargo run --release        # start the app
 cargo build --release      # all four programs: target/release/notes-vault, notes-vault-tui, notes-vault-script and notes-vault-web
 cargo test                 # the tests of every crate but notes-ios; cargo test --workspace: all of them
 cargo test --workspace --features timing-tests   # also the tests that depend on real time (waits, locks held by another process)
+cargo test --release --features timing-tests --bin notes-vault perf_bench -- --ignored --nocapture   # the benchmark of PERFPLAN.md (docs/advanced/performance.md)
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
 cargo run -- --screenshot shots/git.png --view git       # git scenes (git, git-diff, git-diff-split, git-history, settings-git): the sample vault is made a repository first

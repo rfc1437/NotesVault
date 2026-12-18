@@ -21,7 +21,11 @@ pub fn snaps_in(dirs: &[PathBuf]) -> Vec<Snap> {
     let mut v: Vec<Snap> = dirs
         .iter()
         .filter(|dir| own_dir(dir))
-        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+        .flat_map(|dir| {
+            #[cfg(any(test, feature = "test-hooks"))]
+            crate::test_hooks::bump(&crate::test_hooks::FILE_STATS); // (the listing)
+            fs::read_dir(dir).into_iter().flatten().flatten()
+        })
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
             let ts: i64 = name.strip_suffix(".md")?.parse().ok()?;
@@ -40,6 +44,8 @@ pub fn snaps_in(dirs: &[PathBuf]) -> Vec<Snap> {
 // ponytail: asked just before the folder is used, by name; a folder swapped for a link
 // between the two is not seen. Hold the folder open and work under it if that has to hold.
 pub fn own_dir(dir: &Path) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
     fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
 }
 
@@ -48,6 +54,8 @@ pub fn snapshot_meta(path: &Path) -> Option<fs::Metadata> {
     if !own_dir(path.parent()?) {
         return None;
     }
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
     fs::symlink_metadata(path).ok().filter(|m| m.is_file())
 }
 
@@ -63,6 +71,8 @@ fn open_snap(path: &Path) -> std::io::Result<fs::File> {
 
 /// The text of a snapshot, if it is (still) a file of its own (`open_snap`).
 pub fn read_snap(path: &Path) -> std::io::Result<String> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_READS);
     use std::io::Read as _;
     let mut text = String::new();
     open_snap(path)?.read_to_string(&mut text)?;
@@ -72,6 +82,8 @@ pub fn read_snap(path: &Path) -> std::io::Result<String> {
 /// The snapshot at `path` holds exactly `text` now, read as the file recovery reads it
 /// (`read_snap`: a file of its own in a folder of its own, a link not followed).
 pub fn snap_holds(path: &Path, text: &[u8]) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_READS);
     use std::io::Read as _;
     let mut bytes = vec![];
     open_snap(path)
@@ -220,6 +232,8 @@ pub const SNAP_PATH: &str = "path";
 /// it (`open_regular`): a link is not followed, and a pipe, a folder or nothing under that
 /// name says nothing. Nor does a file larger than any path is: it is not read to its end.
 pub fn snap_said(dir: &Path) -> Option<Vec<u8>> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_READS);
     use std::io::Read as _;
     const MOST: u64 = 1 << 16;
     let file = open_regular(

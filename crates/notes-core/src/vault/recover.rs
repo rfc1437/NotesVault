@@ -98,6 +98,8 @@ impl Vault {
     fn snap_folder(&self, rel: &Path) -> Option<PathBuf> {
         let (key, shortened) = snap_key(rel);
         let dir = self.recovery_dir()?.join(key);
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::FILE_WRITES); // (the folder, where it is not there)
         fs::create_dir_all(&dir).ok()?;
         if !own_dir(&dir) {
             return None; // a link stands there: no snapshot is written to where it leads
@@ -203,6 +205,8 @@ impl Vault {
                 && own.as_ref().is_some_and(|own| s.path.starts_with(own))
         }) {
             if snapshot_meta(&s.path).is_some() {
+                #[cfg(any(test, feature = "test-hooks"))]
+                crate::test_hooks::bump(&crate::test_hooks::FILE_WRITES);
                 let _ = fs::remove_file(&s.path);
             }
         }

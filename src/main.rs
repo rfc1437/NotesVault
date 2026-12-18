@@ -9,6 +9,8 @@ mod canvas;
 mod complete;
 mod extras;
 mod files;
+// the frame times shown over the notes (PERFPLAN.md, step 0)
+mod frametime;
 mod git;
 mod icons;
 mod md;
@@ -155,6 +157,8 @@ enum Act {
     FoldAll(bool),
     /// the text file shown: formatted (as a table), or as it is in the file
     ToggleFormatted,
+    /// the frame times over the notes (`frametime`): shown, or not
+    ToggleFrameTimes,
     Find(bool),
     Slides,
     RandomNote,
@@ -353,6 +357,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
             Act::RightView(RightView::History),
         ),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
+        ("Toggle frame times", String::new(), Act::ToggleFrameTimes),
         (
             "Open online documentation",
             String::new(),
@@ -462,6 +467,8 @@ struct App {
     menu_q: menu::Queue,
     edit_op: Option<complete::EditOp>,
     help: bool,
+    /// the frame times, where they are shown over the notes (`frametime`); not kept
+    frame_times: Option<frametime::Meter>,
     manage: bool,
     /// "create vault" form: name and parent folder
     new_vault: Option<(String, Option<PathBuf>)>,
@@ -620,6 +627,7 @@ impl App {
             menu_q: menu::Queue::default(),
             edit_op: None,
             help: false,
+            frame_times: None,
             manage: false,
             new_vault: None,
             show_switcher: false,
@@ -1277,7 +1285,11 @@ impl App {
             .ws
             .recent
             .iter()
-            .filter(|p| p.exists())
+            .filter(|p| {
+                #[cfg(test)]
+                notes_core::test_hooks::bump(&notes_core::test_hooks::FILE_STATS);
+                p.exists()
+            })
             .map(|p| {
                 (
                     format!("recent:{}", path_text(p)),
@@ -1576,6 +1588,12 @@ impl App {
                         None => f.push(line),
                     }
                 }
+            }
+            Act::ToggleFrameTimes => {
+                self.frame_times = match self.frame_times {
+                    Some(_) => None,
+                    None => Some(frametime::Meter::default()),
+                };
             }
             Act::ToggleFormatted => {
                 // (of a text file that is no note: `files`)

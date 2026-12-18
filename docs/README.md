@@ -99,3 +99,4 @@ in one place.
 - [The terminal app](advanced/terminal.md)
 - [The iPhone and iPad app](advanced/iphone.md): built from source; tested in the simulator, not yet on a device
 - [Obsidian compatibility](advanced/obsidian-compatibility.md)
+- [Frame times and performance checks](advanced/performance.md): how long the window takes per frame

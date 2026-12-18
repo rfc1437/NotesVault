@@ -34,6 +34,8 @@ pub fn remember(known: &mut Vec<PathBuf>, dir: &Path) {
 /// What two spellings of one vault have in common, and nothing else: `Vault/Sub/..`, a link
 /// to the vault and the vault itself are one folder, with one history.
 pub fn real(dir: &Path) -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
     let real = std::fs::canonicalize(dir).ok()?;
     // (Windows answers with a `\\?\` path: the plain one where that names the same folder)
     #[cfg(windows)]
@@ -121,8 +123,14 @@ pub fn kept_of(key: &Path) -> Option<PathBuf> {
     let dir = crate::settings::data_dir()?.join("recovery");
     let at = dir.join(kept_name(&crate::settings::below_base(key)));
     let former = dir.join(former_name(key));
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
     if std::fs::symlink_metadata(&at).is_err()
-        && std::fs::symlink_metadata(&former).is_ok()
+        && {
+            #[cfg(any(test, feature = "test-hooks"))]
+            crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
+            std::fs::symlink_metadata(&former).is_ok()
+        }
         && std::fs::rename(&former, &at).is_err()
     {
         return Some(former);

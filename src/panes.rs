@@ -1357,6 +1357,8 @@ fn page_base() -> String {
 /// file that changed on disk has another address, and is loaded anew.
 // ponytail: asked of the file system in every frame that shows the page; let the watcher say it if that shows
 fn page_address(vault: &Path, rel: &Path) -> String {
+    #[cfg(test)]
+    notes_core::test_hooks::bump(&notes_core::test_hooks::FILE_STATS);
     let state = fs::metadata(vault.join(rel))
         .map(|m| {
             (

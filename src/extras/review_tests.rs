@@ -486,6 +486,11 @@ mod git_tree;
 mod git_sync;
 // the left sidebar in a window of half the screen: closed, and shown from the ribbon
 mod narrow_window;
+// the work a frame does, counted (PERFPLAN.md, step 0)
+mod frame_counts;
+// the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
+#[cfg(feature = "timing-tests")]
+mod perf_bench;
 #[test]
 fn audit_desktop_restore_press_release() {
     let (v, mut app) = Vault::open("audit-swap-on-click", &[("A.md", b"original")]);

@@ -60,6 +60,8 @@ pub(crate) fn open_regular(
 /// The text of a file of the vault, as `fs::read_to_string` reads it, but only of a regular
 /// file (`open_regular`): whatever else has the name by now is an error, at once.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_READS);
     use std::io::Read as _;
     let mut text = String::new();
     open_regular(path, fs::OpenOptions::new().read(true), true)?.read_to_string(&mut text)?;
@@ -69,12 +71,16 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
 /// A file of the vault opened to be read piece by piece, where not all of it is wanted: of
 /// a regular file only, as `read_text`.
 pub fn open_read(path: &Path) -> std::io::Result<fs::File> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_READS);
     open_regular(path, fs::OpenOptions::new().read(true), true)
 }
 
 /// The first `max` bytes of a file of the vault, and whether it has more: of a regular file
 /// only, as `read_text`. For what is shown of a file that is no note (`crate::content`).
 pub fn read_start(path: &Path, max: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_READS);
     use std::io::Read as _;
     let mut bytes = vec![];
     // (one byte more than is kept tells whether there is more)
@@ -160,6 +166,8 @@ pub fn temp_beside(beside: &Path, private: bool) -> std::io::Result<(PathBuf, fs
 /// name only when all of them are written, and only if the name is still free. Whatever
 /// fails, nothing half-written stands under the name, and nothing was replaced.
 pub fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_WRITES);
     write_whole(to, bytes, None, place_new)
 }
 
@@ -171,6 +179,8 @@ pub fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 // ponytail: owner, ACLs, extended attributes and other hard links of the old file do not
 // carry over; that would take writing in place, which cannot be whole-or-nothing
 pub fn write_replacing(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_WRITES);
     replacing(to, bytes, false)
 }
 
@@ -178,6 +188,8 @@ pub fn write_replacing(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// the old one has besides its bytes (`sys::keep_meta`: when it was made, its tags), so that
 /// it stays the same note to the eye.
 pub fn write_over(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::FILE_WRITES);
     replacing(to, bytes, true)
 }
 

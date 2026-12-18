@@ -853,6 +853,7 @@ static DE: &[(&str, &str)] = &[
     ("Formula name", "Name der Formel"),
     ("Formula…", "Formel…"),
     ("Found: {}", "Gefunden: {}"),
+    ("Frame times: no frame yet", "Frame-Zeiten: noch kein Frame"),
     (
         "Git could not be asked whether this file is in a merge conflict ({}). If it is, this edit may take away one of its sides.",
         "Git konnte nicht gefragt werden, ob diese Datei in einem Merge-Konflikt steht ({}). Falls ja, kann diese Änderung eine ihrer Seiten entfernen.",
@@ -2827,6 +2828,7 @@ static DE: &[(&str, &str)] = &[
     ),
     ("Toggle checkbox", "Kontrollkästchen umschalten"),
     ("Toggle formatted view", "Formatierte Ansicht umschalten"),
+    ("Toggle frame times", "Frame-Zeiten ein-/ausblenden"),
     ("Toggle left sidebar", "Linke Seitenleiste ein-/ausblenden"),
     ("Toggle light / dark mode", "Hell / dunkel umschalten"),
     ("Toggle light/dark mode", "Hell-/Dunkelmodus umschalten"),

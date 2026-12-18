@@ -153,6 +153,8 @@ impl Vault {
     }
     /// The lines of the note `from` with a link to the file at `to`, of either kind.
     pub fn link_lines<'a>(&self, from: &'a Note, to: &Path) -> Vec<&'a str> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::LINK_LINES);
         let ix = self.link_index();
         crate::md::link_lines(&from.text, &|t, url| {
             if url {
@@ -229,6 +231,8 @@ impl Vault {
         }
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::MENTION_SCANS.with(|scans| scans.set(scans.get() + 1));
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
         let name = name.to_lowercase();
         let back = self.back_index();
         let linked: HashSet<usize> = back.get(rel).into_iter().flatten().copied().collect();
@@ -256,6 +260,8 @@ impl Vault {
         {
             return found.clone();
         }
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
         let mut found = vec![];
         for (i, n) in self.notes.iter().enumerate() {
             let hits: Vec<String> = n
@@ -285,6 +291,8 @@ impl Vault {
         }
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::LINE_SEARCHES.with(|n| n.set(n.get() + 1));
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
         let mut found = vec![];
         for (i, n) in self.notes.iter().enumerate() {
             let hits: Vec<(usize, String)> = n
@@ -304,6 +312,8 @@ impl Vault {
     }
     /// Every tag of the notes (lower case), with how often they carry it.
     pub fn tags(&self) -> BTreeMap<String, usize> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for n in &self.notes {
             for t in &n.tags {
@@ -315,6 +325,8 @@ impl Vault {
     /// The tags of the vault as `#tag`, each once, as the first note that has it writes it
     /// (tags differ by more than their case): what a tag typed in a note completes to.
     pub fn tag_names(&self) -> Vec<String> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
         let mut seen: BTreeMap<String, &String> = BTreeMap::new();
         for t in self.notes.iter().flat_map(|n| &n.tags) {
             seen.entry(t.to_lowercase()).or_insert(t);

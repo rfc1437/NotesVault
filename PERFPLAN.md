@@ -7,8 +7,9 @@ Sources: three read-only reviews by Gemini 4 Neon (a general performance review,
 of the sidebar-resize lag, and a review of this plan against the goals below), each checked
 against the code afterwards. Line numbers are as of commit `0324a5b` (0.4.4).
 
-**Nothing here is profiled.** Every finding comes from reading the code. Step 0 of the plan
-adds the measurements; until then severities are judgements.
+Every finding comes from reading the code. Step 0 added the measurements (see
+[Measured](#measured)); the severities of A3, B2 and D3 were raised by them, the others
+stand.
 
 ## Goals
 
@@ -105,7 +106,7 @@ the "readable line length" setting (default on, `src/main.rs:601`):
 - **Width fixed at 700 px** — readable line length on and at least 748 px available. Text
   layout is reused; the drag only pays the ordinary per-frame cost of A1, A3 and A4.
 
-#### A3. Width-dependent extras on the same path — slow, medium when present
+#### A3. Width-dependent extras on the same path — slow, high when SVGs are present
 
 - **SVG images** re-rasterise on every width change, visible or not. `picture()` asks for
   the available width (`src/md.rs:299-300`), and the SVG loader caches by requested size
@@ -117,6 +118,11 @@ the "readable line length" setting (default on, `src/main.rs:601`):
 - **Tables** recompute the column width from the available width and lay out every cell
   (`src/md.rs:1138-1161`).
 
+Measured: the SVGs are nearly all of the reported lag where a note has them (3 s a frame of
+the drag for six drawings, against 0.2 s for the same text without them); tables add some
+25 ms, Mermaid some 30 ms, raster pictures nothing. The first frame that shows the drawings
+takes 2.6 s more for them.
+
 #### A4. Disk reads inside rendering — blocks, high when embeds are present
 
 Every frame, on the UI thread:
@@ -124,6 +130,8 @@ Every frame, on the UI thread:
 - embedded `.base` files: `src/md.rs:998`
 - embedded notes: `src/md.rs:1052` (the text is already in memory in the vault)
 - link hover previews: `src/md.rs:433`
+- an HTML page in a tab: its file is stat'ed every frame that shows it, for its address
+  (`src/panes.rs`, `page_address`; found by step 0)
 
 A slow or sleeping disk, a network share or a synced folder turns each of these into a
 freeze.
@@ -162,7 +170,7 @@ R6 today, with no change of ours.
   `src/bases/ui.rs:775`, `src/bases/ui.rs:854`.
 - Embedded bases parse their YAML again every frame: `src/base_glue.rs:106`.
 
-#### B2. The base index is built on the UI thread, also when no base is shown — blocks, medium
+#### B2. The base index is built on the UI thread, also when no base is shown — blocks, high
 
 `note_view` calls `embed_base_fn` in reading and live mode (`src/view.rs:928`,
 `src/view.rs:957`), which asks for `base_index()` right away (`src/base_glue.rs:99`). After
@@ -170,6 +178,9 @@ a vault open or rescan that builds the whole index on the UI thread, with one
 `fs::metadata` per file (`crates/notes-core/src/vault/bases.rs:136-138`), in vaults that
 have no bases too. Per keystroke it is one row and one file stat: small, but a disk call in
 a frame (R1).
+
+Measured: the first frame after a rescan or reread of the reference vault takes 0.8–2 s,
+nearly all of it this index (some 4,000 file stats in that frame).
 
 ### C. Sidebars
 
@@ -186,6 +197,9 @@ a frame (R1).
   `src/view.rs:543`, `crates/notes-core/src/vault/read.rs:305`.
 - **Linking lines** are re-extracted from every backlinking note every frame:
   `src/view.rs:472`, and `src/view.rs:1058` for "Backlinks in document".
+- **Search results** (found by step 0): every result of the search panel is drawn every
+  frame, with its three lines (`src/view.rs:1591-1626`); a common word in a large vault is
+  thousands of rows, 120–170 ms a frame at rest. Not virtualised as the file tree is.
 
 ### D. The core's tick and commands: disk work on the UI thread
 
@@ -221,12 +235,13 @@ longer on a slow or synced disk; a checkout or pull triggers the worst case.
 
 Small on a fast local disk; a freeze of any length on a slow one.
 
-#### D3. Rename and move — blocks, medium
+#### D3. Rename and move — blocks, high
 
 Renaming or moving a note or folder flushes, moves the file, rewrites every note and
 canvas that links to it and rescans, all in the frame of the command
 (`crates/notes-core/src/vault/files.rs:491`, `relocate` below it). A much-linked note or a
-large folder freezes the window for the length of it.
+large folder freezes the window for the length of it: 11–22 s for a note linked from 1,000
+notes, measured.
 
 #### D4. Pasting, attaching, playing — blocks, low to medium
 
@@ -249,7 +264,7 @@ large folder freezes the window for the length of it.
 - On Windows and macOS each web request of the agent builds a web view on the UI thread
   (`src/webscrape.rs:109-150`). The system requires that thread, and that the view is not
   kept between requests is deliberate, for privacy (`src/webscrape.rs:22-26`). Whether it
-  hitches is for step 0.
+  hitches is still open: step 0 could not drive it without a window (see step 0, Built).
 
 ### E. Other views
 
@@ -262,6 +277,11 @@ already uses a worker thread.
 
 The text viewer also splits the whole file into lines every frame for the line count:
 `src/files.rs:456-459`.
+
+Found by step 0: the view of a file the app shows nothing of, and the message of a workbook
+or document that could not be read or is too large, look at the file's size in every frame
+(`notes_core::content::facts`, from `files::other_view` and through `content::too_large`
+from `files::unread`): one stat a frame.
 
 #### E2. Canvas dot grid — slow, medium, cheap to fix
 
@@ -303,6 +323,99 @@ Two kinds of checks, kept apart:
 A step is done when its counts hold and its timings meet the budget, not when the code
 looks right.
 
+#### Built
+
+- **Counters** in `notes_core::test_hooks` (`Work` reads them all): `FILE_READS`,
+  `FILE_STATS`, `FILE_WRITES` (each read or write of `notes_core::fs`, the stats of the scan
+  and of the index of Bases, the folders and files of the snapshots a save keeps,
+  `content::facts`, and the window's own places that a frame reaches),
+  `VAULT_SCANS` (search, unlinked mentions, tags, tag names, the properties a base offers),
+  `LINK_LINES`, `BASE_RUNS`, `BASE_PARSES`, `BLOCKS_DRAWN` (top-level blocks in
+  `md::render`). Compiled only for tests, as the others.
+- **Guards** in `src/extras/review_tests/frame_counts.rs`, in the default run. Each asserts
+  today's number and names the step that turns it into its target; that step changes the
+  number in the test:
+
+  | Guard | Today | Target | Step |
+  |---|---|---|---|
+  | file reads in a frame at rest (embedded note and `.base`) | 2 a frame | 0 | 1.1, 1.2 |
+  | file stats per keystroke (index of Bases) | 1 | 0 | 1.3 |
+  | file stats per frame, view of an unknown file or of a broken workbook | 1 a frame | 0 | 1.4 |
+  | base runs and parses per frame at rest, note with two bases | 2 and 2 | 0 | 2.1 |
+  | scans of all properties per frame (each base shown) | 1 a base | 0 | 2.1 |
+  | vault scans per keystroke, Search and Backlinks open | 2 | 0 | 2.5, 2.6 |
+  | vault scans per frame, Tags open | 1 | 0 | 2.7 |
+  | link lines per frame, Backlinks open | one per linking note | 0 | 2.8 |
+  | top-level blocks laid out per frame, 400 paragraphs | all (400; 801 in reading) | visible | 3.3 |
+  | file calls of the autosave in a frame (first save, with its snapshot) | 1 read, 8 stats, 3 writes | 0 | 4.2 |
+
+- **Benchmark** `perf_bench` (`src/extras/review_tests/perf_bench.rs`, the vault and notes
+  made by `perf_bench/reference.rs`), behind `timing-tests` and `#[ignore]`:
+  `cargo test --release --features timing-tests --bin notes-vault perf_bench -- --ignored
+  --nocapture`. Besides the reference note it has "Plain" (the same text without extras)
+  and one note each with only tables, pictures, SVG drawings or Mermaid charts.
+- **Frame times in the app:** the palette's "Toggle frame times" shows eframe's time of
+  each frame over the notes (`src/frametime.rs`, `docs/advanced/performance.md`); not in
+  the terminal app (TUIGAP.md).
+
+Not driven headlessly: the agent's tools, the web view, pasting a picture and playing audio
+(open question 4), and painting on the GPU.
+
+#### Measured
+
+Release build, Windows 11, one laptop; window 1600 × 1000 points at scale 1; reference vault
+of 4,000 notes with properties and links (1,000 of them link "Hub"), reference note 743 lines,
+99 KB (311 top-level blocks in Live Preview, 503 in the reading view: 30 sections with
+tables, six PNGs, six SVGs, four Mermaid charts, embedded notes and an embedded base). A
+frame is the window's drawing plus egui's tessellation. Two runs: the machine was about
+twice as slow in the second, and in both stalled at random for minutes with the CPU idle
+(also in a reread, which draws nothing), so the medians count, not the maxima.
+
+| Scenario | Run 1, median ms | Run 2, median ms | Counted per frame |
+|---|---:|---:|---|
+| Live Preview, at rest (any repaint) | 67 | 136 | 4 file reads, 1 base run, 1 property scan, 311 blocks |
+| typing in Live Preview | 60 | 144 | as at rest, 1 stat more |
+| scrolling in Live Preview | 50 | 136 | as at rest |
+| sidebar drag, width follows (A2 case 1) | 1,528 | 3,134 | as at rest |
+| sidebar drag, width fixed at 700 (A2 case 2) | 44 | 103 | as at rest |
+| reading view, at rest / scrolling | 43 / 44 | 132 / 117 | 503 blocks |
+| reading view, sidebar drag, width follows | 2,019 | 2,720 | |
+| opening the note, first frame | 2,269 | 3,172 | |
+| jump to a heading, first frame | 38 | 99 | |
+| "Plain", Live, at rest / drag, width follows | 29 / 179 | 32 / 179 | 271 blocks |
+| same text with only tables / pictures / SVGs / Mermaid: drag | | 204 / 180 / 3,049 / 210 | |
+| same text with only SVGs: first frame | | 2,783 (Plain: 173) | |
+| Hub, Backlinks open (1,000 backlinks), at rest | 48 | 47 | 1,000 link lines |
+| Search panel, each letter of a query (first: "g") | 294 (1,196) | 311 (1,218) | 1 search |
+| Search panel open, at rest / typing in the note | 233 / 283 | 257 / 363 | 0 / 1 search |
+| Tags open, at rest, more than Outline open | | +20 | 1 tag count |
+| one run of a base view, 200 of 4,000 rows | 38 | 54 | |
+| base tab, at rest | 81 | 105 | 1 run, 1 property scan |
+| opening the vault | 2,861 | 3,355 | 8,048 file calls |
+| watcher rescan | 75 | 90 | 4,048 file calls |
+| full reread | 2,724 | (stalled) | 8,048 file calls |
+| first frame after a rescan / reread | 1,115 / 1,028 | 1,954 / 813 | 4,020 file stats |
+| base index from scratch, with the rescan before it | 908 | 1,148 | 8,062 file calls |
+| autosave of the 99 KB note | 10 | 6 | 2 file calls (the snapshot's were not counted yet) |
+| rename of Hub (1,000 linking notes) | 21,986 | 10,920 | 8,047 file calls |
+| copy, split and parse of the 99 KB note | 1.3 | 1.3 | |
+
+What follows from it:
+
+- **The budgets stand, and nothing that draws the complex note meets them.** Its frame at
+  rest is 45–135 ms; the same text alone is 30 ms. The largest part of the difference is
+  the embedded base, run every frame (40–55 ms a run).
+- **A2: what makes a drag case 1 is the width that changes**, not what the note holds; with
+  SVGs that case costs 1.5–3 s a frame, nearly all of it rasterising the drawings again at
+  each width (A3, raised to high). Without SVGs case 1 costs 180–210 ms a frame, the
+  reshaping of the text (A1). Case 2, with the same SVGs, costs only what the note costs at
+  rest.
+- **B2, D3 raised to high**: 1–2 s for the first frame after a rescan or reread; 11–22 s
+  for a rename. D1 confirmed: 2.9–3.4 s to open the vault, 2.7 s to read it again.
+- **C1**: the scans are as found; also the results list itself (added to C1).
+- **D2** is small on this disk (6–10 ms), around the 8 ms of a frame of typing: over it
+  as often as not.
+
 ### 1. Take the disk out of drawing (A4, B2, E1)
 
 1. Embedded notes and hover previews read the vault's memory, through a lookup on `Rx`.
@@ -312,7 +425,9 @@ looks right.
    the scan already has (no second `fs::metadata`).
 4. Text, spreadsheet and document files load on a worker as PDFs do: the tab or embed
    shows that it is loading, at the height it will have, then the content. The text
-   viewer's line count uses the cached lines.
+   viewer's line count uses the cached lines. What is known of a file (its size, for the
+   view of a file the app does not show and for the "too large" message) is taken once
+   with the load, not asked of the disk every frame.
 5. The count "file system calls during a frame = 0" from step 0 guards all of it.
 
 ### 2. Compute once per change (A3, B1, C1)
@@ -321,7 +436,10 @@ No step here changes what is drawn; each replaces work per frame or per keystrok
 per change (R2, R3).
 
 1. **Bases:** `Results` and `known_props` kept per base, keyed by vault state, view,
-   search and the base itself. The parsed embedded base kept by its YAML.
+   search and the base itself. The parsed embedded base kept by its YAML. Step 0 measured
+   a run over 4,000 rows at 40–55 ms: more than a frame, so once per change is not enough
+   for the frame of the change. The run goes to a worker (or is made incremental), and the
+   base shows that it is computing while it does (R5).
 2. **Base tables draw visible rows only.** A base in its own tab, ungrouped, uses the
    table's row virtualisation. A grouped base and a base embedded in a note keep their
    present layout (no scroll box of their own, which would change how they behave) and
@@ -334,14 +452,17 @@ per change (R2, R3).
    shows a blurred or late-sharpening picture. The picture's room is reserved from the
    SVG's own size (step 3.3).
 5. **Search:** matching without a lowercased copy of each line; the result kept by query
-   and updated for the one note that was edited, instead of searching the vault again. If
-   a first search of a large vault still exceeds the budget it runs on a worker and the
-   panel shows that it is searching (R5); step 0 decides.
+   and updated for the one note that was edited, instead of searching the vault again.
+   Step 0 decided the worker: each letter of a query costs some 300 ms on 4,000 notes,
+   the first 1.2 s, so a search runs on a worker and the panel shows that it is searching
+   (R5). The results list draws only the rows in sight, as the file tree does (C1).
 6. **Unlinked mentions:** recomputed only when a note other than the current one changes,
    without a lowercased copy of each note.
 7. **Tags** (counts and names): kept in the vault, dropped when a note's tags change.
 8. **Linking lines:** kept per target and source note revision.
-9. **Tables in a note:** measured in step 0 before anything is changed.
+9. **Tables in a note:** step 0 measured ten tables at some 12 ms a frame at rest and 25 ms
+   more a frame of a drag; nothing of their own is done for them: their cells are inline
+   text and gain from 3.1 and 3.3.
 
 ### 3. The note view: one layout per paragraph, then draw only what is visible (A1, A2, A6)
 
@@ -457,7 +578,8 @@ tests on recovery, conflicts, quitting and git sync pin this.
   tools use the caches of step 2.
 - Scripts: take only what has already arrived instead of waiting 2 ms in the frame, and be
   woken by the worker.
-- Web view creation: measured in step 0; changed only if it shows.
+- Web view creation: not measured by step 0 (it needs a window); to be looked at with the
+  frame times shown, and changed only if it shows.
 
 ### 6. Small ones
 
@@ -469,8 +591,8 @@ tests on recovery, conflicts, quitting and git sync pin this.
 
 ### Deferred
 
-Caching the per-frame text clone and block parse (A1). Cheap next to layout and the disk
-and base work; step 0 decides.
+Caching the per-frame text clone and block parse (A1). Step 0 measured 1.3 ms a frame for
+a 99 KB note, against 30 ms and more for its layout: it stays deferred.
 
 ## Alternatives rejected
 
@@ -504,16 +626,31 @@ and base work; step 0 decides.
 
 ## Open questions
 
-Only measurement (step 0) answers these:
+Only measurement (step 0) answers these. What it answered is said under each:
 
 1. Which case of A2 the reported lag is: is readable line length on, how wide is the note
    area, and does the note have SVGs, Mermaid, tables, embedded bases or notes?
+   *The user's note is still to be looked at with the frame times shown. On the reference
+   note: a lag of seconds a frame is case 1 with SVGs; case 1 without them is some 200 ms a
+   frame, case 2 what the note costs at rest (45–135 ms).*
 2. Where the frame time goes on that note: text layout, SVG rasterising, bases, Mermaid or
    parsing. This decides how much steps 1 and 2 already give.
+   *During a drag of case 1: SVG rasterising (about 95 %), then the text's layout; tables
+   and Mermaid add 15–20 % to the text's cost, pictures nothing. At rest: the text's layout
+   (about 30 ms for 270 blocks) and the embedded base (40–55 ms). Steps 2.1 and 2.4 remove
+   most of it; step 3 the rest.*
 3. Whether a base's first run and the first base index over a large vault need a worker
    once the file stats are gone.
+   *A run over 4,000 rows takes 40–55 ms, more than a frame: once per change only (2.1) is
+   not enough for the frame of the change; the run needs a worker (R5) or incremental
+   results. The index from scratch took 0.8–1.1 s with its stats: the row measured 0.9 and
+   1.15 s with the rescan before it timed along, the rescan alone 75 and 90 ms. How much of
+   it is left without the stats was not separated.*
 4. Whether web view creation, the agent's tools and pasting a picture hitch noticeably.
+   *Not measured: these cannot be driven without a window and a network (see Built).*
 5. Whether the per-frame text clone and block parse matter on very long notes.
+   *No: 1.3 ms a frame for the 99 KB note, against 30 ms and more for its layout. Stays
+   deferred.*
 
 ## Found fine
 

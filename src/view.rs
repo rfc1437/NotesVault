@@ -20,6 +20,12 @@ impl eframe::App for App {
         let p = pal(self.dark);
         let mut acts: Vec<Act> = vec![];
         let mac = cfg!(target_os = "macos");
+        // (once a frame: a frame egui draws twice, as it does for a new grid, is one frame)
+        if let Some(m) = &mut self.frame_times
+            && ctx.current_pass_index() == 0
+        {
+            m.record(frame.info().cpu_usage);
+        }
 
         // screenshot mode: draw ~120 frames, then save and quit
         self.shot_git();
@@ -584,6 +590,9 @@ impl eframe::App for App {
         self.incoming_ui(&ctx, main, &p, &mut acts);
 
         self.floating_bars(&ctx, main, &tab, mode, &p, &mut acts);
+        if let Some(m) = &self.frame_times {
+            m.show(&ctx, main, p.muted, p.side);
+        }
 
         // the file being dragged in the tree follows the pointer
         if let (Some(src), Some(pos)) = (

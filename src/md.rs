@@ -872,6 +872,10 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
         if li < hidden_to {
             continue;
         }
+        #[cfg(test)]
+        if rx.depth == 0 {
+            notes_core::test_hooks::bump(&notes_core::test_hooks::BLOCKS_DRAWN);
+        }
         scroll(ui, prev, li);
         prev = Some((li, ui.cursor().top()));
         // folded: skip what the fold hides (needs the whole note)

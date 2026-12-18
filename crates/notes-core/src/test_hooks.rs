@@ -25,6 +25,25 @@ thread_local! {
     pub static BASE_INDEX_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Cards examined to find the ends of arrows (`canvas::by_id`).
     pub static NODE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The work PERFPLAN.md (step 0) counts, so that a guard counts work instead of timing it.
+    // Files read, looked at (their metadata) and written by this thread: each read or write
+    // of `crate::fs` counts once, whatever calls it makes inside, and so do the other places
+    // a frame of a frontend can reach (`bump` at each; the window marks its own). A frame
+    // must make none (PERFPLAN R1).
+    pub static FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static FILE_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static FILE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Passes over every note (or every row of the index of Bases) of the vault: a search, the
+    // unlinked mentions, the tags and their names, the properties a base can show. Once per
+    // change of the vault, never per frame or keystroke (PERFPLAN R2).
+    pub static VAULT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Notes searched for the lines that link to another (`Vault::link_lines`).
+    pub static LINK_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Views of a base computed (`bases::run`), and bases read from their YAML (`Base::parse`).
+    pub static BASE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static BASE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Top-level blocks of a note laid out and drawn by a frontend (the window's `md::render`).
+    pub static BLOCKS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Called with the final name once a new file's bytes are written, before it gets that name.
     pub static BEFORE_NEW_FILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     // The file system gives no locks (`settings::lock_within` finds it so).
@@ -435,6 +454,60 @@ impl Peer {
 impl Drop for Peer {
     fn drop(&mut self) {
         self.end();
+    }
+}
+
+/// One more of the work `counter` counts (`FILE_READS`, `VAULT_SCANS`, …).
+pub fn bump(counter: &'static std::thread::LocalKey<std::cell::Cell<usize>>) {
+    counter.with(|n| n.set(n.get() + 1));
+}
+
+/// What the counters of PERFPLAN.md (step 0) stand at, to compare with a later reading.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Work {
+    pub reads: usize,
+    pub stats: usize,
+    pub writes: usize,
+    pub vault_scans: usize,
+    pub link_lines: usize,
+    pub base_runs: usize,
+    pub base_parses: usize,
+    pub blocks: usize,
+}
+
+impl Work {
+    /// The counters as they stand on this thread.
+    pub fn now() -> Work {
+        Work {
+            reads: FILE_READS.get(),
+            stats: FILE_STATS.get(),
+            writes: FILE_WRITES.get(),
+            vault_scans: VAULT_SCANS.get(),
+            link_lines: LINK_LINES.get(),
+            base_runs: BASE_RUNS.get(),
+            base_parses: BASE_PARSES.get(),
+            blocks: BLOCKS_DRAWN.get(),
+        }
+    }
+
+    /// The work done since `self` was read.
+    pub fn since(self) -> Work {
+        let now = Work::now();
+        Work {
+            reads: now.reads - self.reads,
+            stats: now.stats - self.stats,
+            writes: now.writes - self.writes,
+            vault_scans: now.vault_scans - self.vault_scans,
+            link_lines: now.link_lines - self.link_lines,
+            base_runs: now.base_runs - self.base_runs,
+            base_parses: now.base_parses - self.base_parses,
+            blocks: now.blocks - self.blocks,
+        }
+    }
+
+    /// The files read, looked at and written.
+    pub fn file_calls(&self) -> usize {
+        self.reads + self.stats + self.writes
     }
 }
 

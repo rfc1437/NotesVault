@@ -42,7 +42,7 @@ whether that is a limit of a terminal or something not built yet.
 | Git | Coloured changes, the Git panel, commit, init, remote, fetch, pull, push with progress and cancel, sign-in, merge, resolve, abort, the agent's help, the history of a file, diff tabs, every **Git: …** command of the palette, the git settings; what waits on the remote (names in cyan and red, the status-line item, the panel's two groups, the background checks) | Keys in the panel where the window has buttons; the commit message is one line; a diff wraps long lines and is side by side from 100 columns on; sign-in and identity are two prompts each; the settings are entries of the settings list; what waits on the remote is told in a question, not a notice card, and its status-line item has no menu | |
 | Scripts | Running a script in the sandbox, stopping it, the output tab as Markdown with links, the question before renaming, moving and trashing | Editing is the vim-style editor on the plain text (indentation kept, no syntax colours) | |
 | Recovery | File recovery: browse, show, restore, copy snapshots; snapshot settings | | |
-| Platform | Linux (run here); hangup and terminal loss save pending edits; Ctrl-z suspends (Unix); mouse clicks and the wheel; `NO_COLOR` | Windows and macOS: compiled for Windows only, run on neither (see Platform); the clipboard is OSC 52, write-only | `notesvault://` links; split panes, stacked tabs, extra windows, the menu bar, the web viewer |
+| Platform | Linux (run here); hangup and terminal loss save pending edits; Ctrl-z suspends (Unix); mouse clicks and the wheel; `NO_COLOR` | Windows and macOS: compiled for Windows only, run on neither (see Platform); the clipboard is OSC 52, write-only | `notesvault://` links; split panes, stacked tabs, extra windows, the menu bar, the web viewer; the frame times |
 
 ## Writing
 
@@ -550,6 +550,10 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
   web viewer, Export to PDF, Share, Help ▸ Release notes and Homepage, Show Debug Info, Open
   Sandbox Vault, Clear Recent.** The panes and windows are a terminal limit (one screen); the
   others are not built. The menu bar's commands that exist here are in the palette.
+- **Not supported — frame times** (not built): the window's **Toggle frame times** (the time
+  of each frame over the notes, `docs/advanced/performance.md`) is not in the palette. A
+  terminal draws only when something changed, and what lags there is the terminal as much
+  as the app; the counts and the benchmark of PERFPLAN.md cover the window only.
 
 ## Terminal-only features
 
