@@ -5,20 +5,23 @@ use crate::bases::{prop_value, to_datetime};
 use crate::note::Note;
 use crate::paths::rel_str;
 use crate::{md, props};
-use std::fs;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::SystemTime;
+
+/// A file time as Bases have it (`to_datetime`).
+fn time(t: Option<SystemTime>) -> Option<jiff::civil::DateTime> {
+    to_datetime(t.ok_or_else(|| std::io::ErrorKind::Unsupported.into()))
+}
 
 impl Vault {
     /// The row of a note in the index for Bases.
     fn note_row(&self, n: &Note) -> Row {
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::BASE_INDEX_ROWS.with(|v| v.set(v.get() + 1));
-        #[cfg(any(test, feature = "test-hooks"))]
-        crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
-        let m = self
-            .folder()
-            .and_then(|v| fs::metadata(v.join(&n.rel)).ok());
+        // (its size and times as the scan, a save or the watcher found them: no look at the
+        // disk here, where a frame that draws a base asks for the row)
+        let m = n.facts;
         let source: Vec<(String, props::Val)> = props::parse(&n.text)
             .map(|(ps, _)| {
                 ps.into_iter()
@@ -58,9 +61,9 @@ impl Vault {
             basename: n.name.clone(),
             folder: n.rel.parent().map(rel_str).unwrap_or_default(),
             ext: "md".into(),
-            size: m.as_ref().map_or(n.text.len() as f64, |m| m.len() as f64),
-            ctime: m.as_ref().and_then(|m| to_datetime(m.created())),
-            mtime: m.as_ref().and_then(|m| to_datetime(m.modified())),
+            size: m.map_or(n.text.len() as f64, |m| m.size as f64),
+            ctime: m.and_then(|m| time(m.created)),
+            mtime: m.and_then(|m| time(m.modified)),
             tags: n.tags.clone(),
             // (a Markdown link as the path of the file it means, which is how a row is found)
             links: n
@@ -134,17 +137,12 @@ impl Vault {
         crate::fs::read_text(&self.folder()?.join(rel)).ok()
     }
 
-    /// The index read from every note and file.
+    /// The index read from every note and file (their sizes and times as last looked at:
+    /// `file_facts`).
     fn whole_index(&self) -> Rc<Index> {
-        let v = self.dir().unwrap_or_default();
-        let meta = |rel: &Path| {
-            #[cfg(any(test, feature = "test-hooks"))]
-            crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
-            fs::metadata(v.join(rel)).ok()
-        };
         let mut rows: Vec<Row> = self.notes.iter().map(|n| self.note_row(n)).collect();
         for f in &self.files {
-            let m = meta(f);
+            let m = self.facts.get(f);
             rows.push(Row {
                 rel: f.clone(),
                 path: rel_str(f),
@@ -163,9 +161,9 @@ impl Vault {
                     .extension()
                     .map(|e| e.to_string_lossy().to_lowercase())
                     .unwrap_or_default(),
-                size: m.as_ref().map_or(0.0, |m| m.len() as f64),
-                ctime: m.as_ref().and_then(|m| to_datetime(m.created())),
-                mtime: m.as_ref().and_then(|m| to_datetime(m.modified())),
+                size: m.map_or(0.0, |m| m.size as f64),
+                ctime: m.and_then(|m| time(m.created)),
+                mtime: m.and_then(|m| time(m.modified)),
                 ..Default::default()
             });
         }

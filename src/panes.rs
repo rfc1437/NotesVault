@@ -944,7 +944,7 @@ impl App {
                 {
                     let ix = self.core.vault.link_index();
                     let resolve = |t: &str| ix.resolve(t);
-                    let rx = Rx::new(p, size, &vault, &resolve);
+                    let rx = Rx::new(p, size, &vault, &resolve, &self.core.vault);
                     let vault = &self.core.vault;
                     let note_text = |f: &str| vault.note(Path::new(f)).map(|n| n.text.clone());
                     if let Some(view) = self.canvases.get_mut(&rel) {
@@ -1068,7 +1068,7 @@ impl App {
         let mut clicks = vec![];
         {
             let resolve = |t: &str| self.core.vault.resolve(t);
-            let rx = Rx::new(p, self.font_size, vault, &resolve);
+            let rx = Rx::new(p, self.font_size, vault, &resolve, &self.core.vault);
             crate::files::document_view(ui, &vault.join(rel), &rx, width, side, &mut clicks);
         }
         for c in clicks {
@@ -1141,7 +1141,8 @@ impl App {
         ui.add_space(4.0);
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
-        self.web_want.push((key, page_address(vault, rel), rect));
+        let facts = self.core.vault.file_facts(rel);
+        self.web_want.push((key, page_address(rel, facts), rect));
     }
 
     /// The address being typed in the web tab `id`, which shows `url`. Text typed over
@@ -1353,18 +1354,15 @@ fn page_base() -> String {
     }
 }
 
-/// The address of the HTML file `rel` of `vault`. It names the state of the file as well: a
-/// file that changed on disk has another address, and is loaded anew.
-// ponytail: asked of the file system in every frame that shows the page; let the watcher say it if that shows
-fn page_address(vault: &Path, rel: &Path) -> String {
-    #[cfg(test)]
-    notes_core::test_hooks::bump(&notes_core::test_hooks::FILE_STATS);
-    let state = fs::metadata(vault.join(rel))
-        .map(|m| {
+/// The address of the HTML file `rel` of the vault. It names the state of the file as well
+/// (`facts`, as the vault knows them: `Vault::file_facts`, which the watcher keeps up to
+/// date): a file that changed on disk has another address, and is loaded anew.
+fn page_address(rel: &Path, facts: Option<notes_core::note::FileFacts>) -> String {
+    let state = facts
+        .map(|f| {
             (
-                m.len(),
-                m.modified()
-                    .ok()
+                f.size,
+                f.modified
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map_or(0, |d| d.as_millis()),
             )
@@ -1486,7 +1484,8 @@ mod tests {
         fs::write(vault.join("Saved pages/a+b ü.html"), "<p>hi</p>").unwrap();
         fs::write(vault.join("Saved pages/s.css"), "p{}").unwrap();
         let rel = Path::new("Saved pages/a+b ü.html");
-        let at = page_address(&vault, rel);
+        let facts = || notes_core::note::FileFacts::read(&vault.join(rel));
+        let at = page_address(rel, facts());
         let path = at.strip_prefix(&page_base()).unwrap();
         assert!(
             path.starts_with("Saved%20pages/a%2Bb%20%C3%BC.html?v=9-"),
@@ -1525,7 +1524,7 @@ mod tests {
             None
         );
         fs::write(vault.join(rel), "<p>changed</p>").unwrap();
-        assert_ne!(page_address(&vault, rel), at);
+        assert_ne!(page_address(rel, facts()), at);
         assert!(
             PAGE_POLICY.contains("default-src 'none'")
                 && !PAGE_POLICY.contains("script-src")

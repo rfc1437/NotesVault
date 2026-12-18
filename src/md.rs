@@ -300,9 +300,45 @@ fn picture(ui: &egui::Ui, uri: String, w: f32) -> egui::Image<'static> {
     egui::Image::new(uri).fit_to_exact_size(Vec2::new(w.min(ui.available_width()), f32::INFINITY))
 }
 
+/// The room a base embedded from its file takes while the file is read (`files::embedded_text`).
+const EMBED_BASE_LOADING_H: f32 = 120.0;
+/// The room the preview of a file that is no note takes while the file is read.
+const PREVIEW_LOADING_H: f32 = 40.0;
+
+/// Whether `rel` names a note (a Markdown file).
+fn is_note(rel: &Path) -> bool {
+    rel.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
 /// Where a picture that is no file of the vault is loaded from, by the name an embed gives
 /// it (`Rx::pictures`).
 pub type Pictures<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The texts a vault holds, by vault-relative path (`Rx::texts`): what an embedded note and
+/// a hover preview show. Nothing that draws reads a file.
+pub trait Texts {
+    fn text(&self, rel: &Path) -> Option<&str>;
+}
+
+/// A note as the vault holds it now (with an edit that is not saved yet), an open canvas or
+/// base as it was read.
+impl Texts for notes_core::vault::Vault {
+    fn text(&self, rel: &Path) -> Option<&str> {
+        self.note(rel)
+            .map(|n| n.text.as_str())
+            .or_else(|| self.known().get(rel).map(String::as_str))
+    }
+}
+
+/// No texts: for what draws Markdown that embeds nothing of a vault.
+pub struct NoTexts;
+
+impl Texts for NoTexts {
+    fn text(&self, _: &Path) -> Option<&str> {
+        None
+    }
+}
 
 /// What the renderer needs to know about the vault.
 #[derive(Clone, Copy)]
@@ -312,6 +348,8 @@ pub struct Rx<'a> {
     pub vault: &'a Path,
     /// link target -> vault-relative path of a note or attachment
     pub resolve: &'a dyn Fn(&str) -> Option<PathBuf>,
+    /// vault-relative path -> the text the vault holds of it
+    pub texts: &'a dyn Texts,
     pub depth: u8,
     /// draws a base (YAML text, view name) inside a note
     pub base: Option<DrawBase<'a>>,
@@ -338,12 +376,14 @@ impl<'a> Rx<'a> {
         size: f32,
         vault: &'a Path,
         resolve: &'a dyn Fn(&str) -> Option<PathBuf>,
+        texts: &'a dyn Texts,
     ) -> Self {
         Rx {
             p,
             size,
             vault,
             resolve,
+            texts,
             depth: 0,
             base: None,
             lines: &[],
@@ -422,7 +462,25 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
         ui.add(picture(ui, file_uri(&rx.vault.join(&rel)), 380.0));
         return;
     }
-    let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
+    // A note as the vault holds it; another file (a CSV, a base) as the vault holds it where
+    // a tab has it open, else as its file holds it, read on a thread of its own and kept
+    // until it changes (`files::embedded_text`), drawn as Markdown. What is no text shows the
+    // name alone.
+    let held = rx.texts.text(&rel);
+    let text: std::borrow::Cow<str> = match held {
+        Some(t) => t.into(),
+        None if is_note(&rel) => "".into(),
+        None => match crate::files::embedded_text(ui.ctx(), &rx.vault.join(&rel)) {
+            Some(read) => read.unwrap_or_default().into(),
+            None => {
+                ui.label(bold(
+                    RichText::new(rel.file_stem().unwrap_or_default().to_string_lossy()).size(15.0),
+                ));
+                crate::loads::loading(ui, PREVIEW_LOADING_H, rx.p);
+                return;
+            }
+        },
+    };
     let ls: Vec<&str> = text.split('\n').collect();
     let body = crate::props::parse(&text)
         .map_or(0, |(_, s)| s)
@@ -999,14 +1057,41 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 if file_part.to_lowercase().ends_with(".base") {
                     match ((rx.resolve)(&file_part), rx.base) {
                         (Some(rel), Some(b)) => {
-                            let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
+                            // as the vault holds it (open in a tab), else as its file holds
+                            // it, read on a thread of its own and kept until it changes
+                            let abs = rx.vault.join(&rel);
+                            let text = match rx.texts.text(&rel) {
+                                Some(t) => Some(t.to_string()),
+                                None => crate::files::embedded_text(ui.ctx(), &abs)
+                                    .map(Option::unwrap_or_default),
+                            };
                             egui::Frame::new()
                                 .stroke(Stroke::new(1.0, p.border))
                                 .corner_radius(8.0)
                                 .inner_margin(10.0)
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    b(ui, &text, frag.as_deref(), out);
+                                    // (while it is read: the room it took when last drawn)
+                                    match &text {
+                                        Some(text) => {
+                                            let r =
+                                                ui.scope(|ui| b(ui, text, frag.as_deref(), out));
+                                            crate::files::keep_room(
+                                                &abs,
+                                                frag.as_deref().unwrap_or(""),
+                                                r.response.rect.height(),
+                                            );
+                                        }
+                                        None => crate::loads::loading(
+                                            ui,
+                                            crate::files::embed_room(
+                                                &abs,
+                                                frag.as_deref().unwrap_or(""),
+                                                EMBED_BASE_LOADING_H,
+                                            ),
+                                            p,
+                                        ),
+                                    }
                                 });
                         }
                         _ => {
@@ -1053,7 +1138,8 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                         }
                     }
                     Some(rel) if rel.extension().is_some_and(|e| e == "md") && rx.depth < 1 => {
-                        let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
+                        // the note as the vault holds it: also an edit not saved yet
+                        let text = rx.texts.text(&rel).unwrap_or_default();
                         let r = egui::Frame::new()
                             .inner_margin(egui::Margin {
                                 left: 16,
@@ -1084,7 +1170,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                                 }
                                 let ls: Vec<&str> = text.split('\n').collect();
                                 // a heading or block embeds just that part
-                                let body = crate::props::parse(&text)
+                                let body = crate::props::parse(text)
                                     .map_or(0, |(_, s)| s)
                                     .min(ls.len());
                                 let (s, e) = frag
@@ -1291,6 +1377,67 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
 mod tests {
     use super::*;
 
+    /// An embedded note and the preview of a link show the note as the vault holds it (an
+    /// edit not saved yet too), and no frame reads a file for them (PERFPLAN step 1.1). The
+    /// preview of another file shows its text, read on a thread of its own (loading until
+    /// then); of a file that is no text, its name alone.
+    #[test]
+    fn embeds_and_previews_show_the_text_the_vault_holds() {
+        struct Held;
+        impl Texts for Held {
+            fn text(&self, rel: &Path) -> Option<&str> {
+                (rel == Path::new("Other.md")).then_some("---\na: 1\n---\nTyped, not saved")
+            }
+        }
+        // (no note is a file here: what is drawn of one cannot come from a file)
+        let dir = notes_core::test_hooks::TestDir::new("nv-gui-md-previews");
+        std::fs::write(dir.join("data.csv"), "a,b\n").unwrap();
+        std::fs::write(dir.join("bin.dat"), [0xff, 0xfe, 0x00, 0xd8]).unwrap();
+        let (p, vault) = (pal(true), dir.to_path_buf());
+        let resolve = |t: &str| match t {
+            "Other" => Some(PathBuf::from("Other.md")),
+            "data.csv" | "bin.dat" => Some(PathBuf::from(t)),
+            _ => None,
+        };
+        let ctx = egui::Context::default();
+        let drawn = |add: &dyn Fn(&mut egui::Ui, &Rx)| {
+            let before = notes_core::test_hooks::Work::now();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                add(ui, &Rx::new(&p, 16.0, &vault, &resolve, &Held))
+            });
+            assert_eq!(before.since().file_calls(), 0);
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let embed = drawn(&|ui, rx| render(ui, &["![[Other]]"], 0, rx, &mut vec![]));
+        assert!(
+            embed.iter().any(|t| t == "Other") && embed.iter().any(|t| t == "Typed, not saved"),
+            "{embed:?}"
+        );
+        assert!(!embed.iter().any(|t| t.contains("a: 1")), "{embed:?}");
+        let shown = drawn(&|ui, rx| preview(ui, "Other", rx));
+        assert!(shown.iter().any(|t| t == "Typed, not saved"), "{shown:?}");
+        let gate = crate::loads::hold();
+        let csv = drawn(&|ui, rx| preview(ui, "data.csv", rx));
+        assert_eq!(csv, ["data", "Loading…"]);
+        gate.release();
+        crate::loads::settle();
+        let csv = drawn(&|ui, rx| preview(ui, "data.csv", rx));
+        assert_eq!(csv, ["data", "a,b"]);
+        drawn(&|ui, rx| preview(ui, "bin.dat", rx));
+        crate::loads::settle();
+        assert_eq!(drawn(&|ui, rx| preview(ui, "bin.dat", rx)), ["bin"]);
+        for f in ["data.csv", "bin.dat"] {
+            crate::files::forget(&dir.join(f));
+        }
+    }
+
     /// An SVG picture far down a note is drawn as one near its top is: its size follows from
     /// the width of the page, not from the height a scroll area has left there (none).
     #[test]
@@ -1392,7 +1539,7 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let rx = Rx {
                 lines: &lines,
-                ..Rx::new(&p, 16.0, &vault, &resolve)
+                ..Rx::new(&p, 16.0, &vault, &resolve, &NoTexts)
             };
             record_hits(true);
             render(ui, &lines, 0, &rx, &mut vec![]);
@@ -1453,7 +1600,7 @@ mod tests {
                     ui.set_width(300.0);
                     let rx = Rx {
                         lines: &lines,
-                        ..Rx::new(&p, 16.0, &vault, &resolve)
+                        ..Rx::new(&p, 16.0, &vault, &resolve, &NoTexts)
                     };
                     let start = ui.min_rect().left();
                     render(ui, &lines, 0, &rx, &mut vec![]);

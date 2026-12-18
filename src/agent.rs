@@ -584,7 +584,7 @@ impl App {
                         let markdown = |ui: &mut egui::Ui, text: &str, clicks: &mut Vec<Click>| {
                             let lines: Vec<&str> = text.split('\n').collect();
                             let resolve = |t: &str| self.core.vault.resolve(t);
-                            let rx = Rx { lines: &lines, ..Rx::new(p, size, vault, &resolve) };
+                            let rx = Rx { lines: &lines, ..Rx::new(p, size, vault, &resolve, &self.core.vault) };
                             md::render(ui, &lines, 0, &rx, clicks);
                         };
                         for (i, item) in session.items.iter().enumerate() {

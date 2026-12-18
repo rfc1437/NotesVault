@@ -50,7 +50,7 @@ pub(crate) fn live_frame(
 ) {
     let (palette, mut acts) = (pal(true), vec![]);
     ctx.run_ui(input, |ui| {
-        let rx = Rx::new(&palette, 14.0, dir, &|_| None);
+        let rx = Rx::new(&palette, 14.0, dir, &|_| None, &md::NoTexts);
         app.live_preview(ui, rel, &rx, &mut acts, &mut vec![], None);
     })
     .textures_delta
@@ -488,6 +488,8 @@ mod git_sync;
 mod narrow_window;
 // the work a frame does, counted (PERFPLAN.md, step 0)
 mod frame_counts;
+// what a frame shows of files comes from memory, or from a thread that reads them (PERFPLAN.md, step 1)
+mod disk_out_of_drawing;
 // the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
 #[cfg(feature = "timing-tests")]
 mod perf_bench;

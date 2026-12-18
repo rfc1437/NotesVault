@@ -532,6 +532,99 @@ fn base_index_reads_only_the_rows_of_edited_notes() {
     assert_eq!(BASE_INDEX_ROWS.get() - before, 2);
 }
 
+/// The index of Bases takes the size and times of each file from what the vault knows of it
+/// (`file_facts`: the scan, a save here, a report of the watcher), and asks the disk nothing
+/// when it is made (PERFPLAN step 1.3). Each change brings the new ones.
+#[test]
+fn the_index_takes_file_times_from_what_the_vault_knows() {
+    use crate::test_hooks::Work;
+    let dir = Dir::new("facts", &[("A.md", "a"), ("pic.png", "12345")]);
+    let mut v = dir.open();
+    let on_disk = |rel: &str| crate::note::FileFacts::read(&dir.0.join(rel));
+    let (a, pic) = (Path::new("A.md"), Path::new("pic.png"));
+    assert_eq!(v.file_facts(a), on_disk("A.md"));
+    assert_eq!(v.file_facts(pic), on_disk("pic.png"));
+    let mtime = |ix: &crate::bases::expr::Index, i: usize| ix.rows[i].mtime;
+    let before = Work::now();
+    let ix = v.base_index();
+    assert_eq!(before.since().file_calls(), 0);
+    let time = |rel: &str| crate::bases::to_datetime(Ok(on_disk(rel).unwrap().modified.unwrap()));
+    assert_eq!((ix.rows[0].size, mtime(&ix, 0)), (1.0, time("A.md")));
+    assert_eq!((ix.rows[1].size, mtime(&ix, 1)), (5.0, time("pic.png")));
+    drop(ix);
+    // a save here: what is known of the file is what it is after the write
+    assert!(v.write_checked(a, "a longer text", true).0);
+    assert_eq!(v.file_facts(a), on_disk("A.md"));
+    let before = Work::now();
+    let ix = v.base_index();
+    assert_eq!(before.since().file_calls(), 0);
+    assert_eq!(ix.rows[0].size, 13.0);
+    drop(ix);
+    // a report of the watcher: so for a file that is no note
+    fs::write(dir.0.join(pic), "1234567").unwrap();
+    let (rescan, fx) = v.outside_change(pic, &mut ());
+    assert!(!rescan);
+    assert_eq!(fx, [Effect::FileChanged(pic.into())]);
+    assert_eq!(v.file_facts(pic).map(|f| f.size), Some(7));
+    assert_eq!(v.base_index().rows[1].size, 7.0);
+}
+
+/// A rescan tells of the files that are no notes and changed on disk since the scan before
+/// (`Effect::FileChanged`), not of those that did not; a reread (`forget_stamps`) of all.
+/// "Reload from disk" in a conflict looks at the file again too.
+#[test]
+fn a_rescan_tells_of_the_files_that_changed() {
+    let dir = Dir::new(
+        "restated",
+        &[("A.md", "a"), ("same.csv", "1,2"), ("L.base", "views: []")],
+    );
+    let mut v = dir.open();
+    let told = |fx: Vec<Effect>| -> Vec<PathBuf> {
+        fx.into_iter()
+            .filter_map(|e| match e {
+                Effect::FileChanged(rel) => Some(rel),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(told(v.refresh(&mut ())), Vec::<PathBuf>::new());
+    dir.write("L.base", "views:\n  - type: table\n    name: T\n");
+    assert_eq!(told(v.refresh(&mut ())), [PathBuf::from("L.base")]);
+    assert_eq!(told(v.refresh(&mut ())), Vec::<PathBuf>::new(), "told once");
+    v.forget_stamps();
+    assert_eq!(
+        told(v.refresh(&mut ())),
+        [PathBuf::from("L.base"), PathBuf::from("same.csv")]
+    );
+    // a conflict answered with the version on disk: what is known of the file is its own
+    let a = Path::new("A.md");
+    let _ = v.add_conflict(a);
+    dir.write("A.md", "changed elsewhere, and longer");
+    let _ = v.answer_conflict(a, true, &mut ());
+    assert_eq!(
+        v.file_facts(a),
+        crate::note::FileFacts::read(&dir.0.join("A.md"))
+    );
+    assert_eq!(v.base_index().rows[0].size, 29.0);
+}
+
+/// A canvas or base that no tab holds and that changed on disk is told of as a file that
+/// changed (`Effect::FileChanged`): what shows it embedded in a note reads it anew.
+#[test]
+fn a_changed_base_no_tab_holds_is_told_of() {
+    let dir = Dir::new(
+        "embedded-base",
+        &[("A.md", "![[L.base]]"), ("L.base", "views: []")],
+    );
+    let mut v = dir.open();
+    dir.write("L.base", "views:\n  - type: table\n    name: T\n");
+    let l = Path::new("L.base");
+    assert_eq!(
+        v.outside_change(l, &mut ()),
+        (false, vec![Effect::FileChanged(l.into())])
+    );
+}
+
 /// A folder linked back into what holds it ends the scan there; one linked to another
 /// place is read as before, also twice when two links lead to it.
 #[cfg(unix)]

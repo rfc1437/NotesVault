@@ -224,6 +224,11 @@ impl App {
                     self.error = Some((msg, None));
                 }
                 Effect::Written(rel) => {
+                    // what is shown of the file elsewhere (a base embedded in a note) is of the
+                    // text it held before
+                    if let Some(v) = self.core.vault.folder() {
+                        crate::files::forget(&v.join(&rel));
+                    }
                     if self
                         .error
                         .as_ref()
@@ -254,17 +259,25 @@ impl App {
                         self.follow_edit(&rel, &text);
                     }
                 }
-                // the open canvas or base was told at once (`OpenDocs`)
-                Effect::DocReloaded(_) | Effect::Gone(_) | Effect::Released(_) => {}
+                // the open canvas or base was told at once (`OpenDocs`); what shows it
+                // elsewhere (embedded in a note) reads it anew
+                Effect::DocReloaded(rel) => {
+                    if let Some(v) = self.core.vault.folder() {
+                        crate::files::forget(&v.join(&rel));
+                    }
+                }
+                Effect::Gone(_) | Effect::Released(_) => {}
                 Effect::FileChanged(rel) => {
                     // a picture or other attachment: show the new one next time
                     // (by the path it is drawn from: the vault's folder, `Vault::folder`)
-                    if let (Some(ctx), Some(v)) = (ctx, self.core.vault.folder()) {
+                    if let Some(v) = self.core.vault.folder() {
                         let abs = v.join(&rel);
                         media::forget(&abs);
                         crate::files::forget(&abs);
-                        ctx.forget_image(&crate::md::file_uri(&abs));
-                        ctx.request_repaint();
+                        if let Some(ctx) = ctx {
+                            ctx.forget_image(&crate::md::file_uri(&abs));
+                            ctx.request_repaint();
+                        }
                     }
                 }
                 // the core read the vault again
@@ -273,13 +286,17 @@ impl App {
                     let v = self.core.vault.folder().map(Path::to_path_buf);
                     // ponytail: every attachment is shown anew, changed or not; compare time and
                     // length per file if a large vault shows it
-                    if let (Some(ctx), Some(v)) = (ctx, v) {
+                    if let Some(v) = v {
                         for abs in self.core.vault.files.iter().map(|f| v.join(f)) {
                             media::forget(&abs);
                             crate::files::forget(&abs);
-                            ctx.forget_image(&crate::md::file_uri(&abs));
+                            if let Some(ctx) = ctx {
+                                ctx.forget_image(&crate::md::file_uri(&abs));
+                            }
                         }
-                        ctx.request_repaint();
+                        if let Some(ctx) = ctx {
+                            ctx.request_repaint();
+                        }
                     }
                 }
                 Effect::WakeAfter(after) => {
@@ -334,6 +351,12 @@ impl App {
         doc_ids.retain(|rel, _| self.core.vault.note(rel).is_some());
         (self.folds, self.doc_ids) = (folds, doc_ids);
         let vault = &self.core.vault;
+        // what was read of a file that is gone is not shown for a file made there later
+        if let Some(v) = vault.folder() {
+            crate::files::forget_unless(&|abs| {
+                abs.strip_prefix(v).is_ok_and(|rel| vault.holds(rel))
+            });
+        }
         self.bases.values_mut().for_each(|(_, st)| {
             st.gone(&|p| {
                 vault.note_at(p).is_none()
@@ -399,6 +422,8 @@ impl App {
     /// another file here), nor what was asked of its files. (The core shows its first note.)
     fn opened(&mut self) {
         self.titles.clear();
+        // what was read of the files of the vault that is left
+        crate::files::forget_unless(&|_| false);
         self.focus_title = None;
         // asked of the vault that is left: the same relative path is another file in the next one
         self.confirm_delete = None;
@@ -481,7 +506,7 @@ impl App {
     /// A path changed on disk. Returns true when the file list must be read again
     /// (something appeared, vanished or was renamed).
     #[cfg(test)]
-    fn outside_change(&mut self, rel: &Path, ctx: &egui::Context) -> bool {
+    pub(crate) fn outside_change(&mut self, rel: &Path, ctx: &egui::Context) -> bool {
         let (rescan, fx) = self.with_docs(|v, d| v.outside_change(rel, d));
         self.apply_effects(fx, Some(ctx));
         rescan

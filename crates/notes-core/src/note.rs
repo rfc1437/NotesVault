@@ -40,6 +40,10 @@ pub struct Note {
     /// a scan that finds both unchanged keeps the note as it is (see `scan`). `None` for
     /// what must be read again in any case.
     pub stamp: Option<(SystemTime, u64)>,
+    /// What its file was found to be by the last look at it (the scan, a save here, a
+    /// report of the watcher): its size and times, as Bases list them. `None` while no
+    /// file was looked at (an edit whose file is gone).
+    pub facts: Option<FileFacts>,
     /// Which text it holds: another number with every text it takes (`take_file`,
     /// `take_edit`, `keep_pending`), and none is given twice while the program runs. What is
     /// made of the text of this one note (the buffer of an editor) asks this, and is made
@@ -78,6 +82,7 @@ impl Note {
             headings: vec![],
             aliases: vec![],
             stamp: None,
+            facts: None,
             rev: 0,
         };
         n.take_file(file);
@@ -196,12 +201,45 @@ impl Note {
     }
 }
 
-/// What a scan found of a vault (`scan`): its notes, its other files, its folders, the notes
-/// that cannot be read, and the folders that could not be listed.
+/// What is known of a file of the vault without reading it: its size and times, as the scan
+/// (or a later look at the file) found them. What Bases list of a file (`file.size`,
+/// `file.ctime`, `file.mtime`) and what the window says of it come from here, so that
+/// nothing that draws has to ask the disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileFacts {
+    pub size: u64,
+    pub created: Option<SystemTime>,
+    pub modified: Option<SystemTime>,
+}
+
+impl FileFacts {
+    pub fn of(m: &fs::Metadata) -> Self {
+        FileFacts {
+            size: m.len(),
+            created: m.created().ok(),
+            modified: m.modified().ok(),
+        }
+    }
+
+    /// The facts of the file at `path` as it is now (one look at it). None: no file there.
+    pub fn read(path: &Path) -> Option<Self> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
+        fs::metadata(path)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| Self::of(&m))
+    }
+}
+
+/// What a scan found of a vault (`scan`): its notes, its other files (with what is known of
+/// each, `facts`), its folders, the notes that cannot be read, and the folders that could
+/// not be listed.
 #[derive(Default)]
 pub struct Found {
     pub notes: Vec<Note>,
     pub files: Vec<PathBuf>,
+    pub facts: HashMap<PathBuf, FileFacts>,
     pub folders: Vec<PathBuf>,
     pub unreadable: Vec<PathBuf>,
     pub blind: Vec<PathBuf>,
@@ -278,15 +316,19 @@ pub fn scan(
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
             #[cfg(any(test, feature = "test-hooks"))]
             crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
-            let stamp = if linked {
+            let meta = if linked {
                 fs::metadata(&p)
             } else {
                 e.metadata()
             }
-            .ok()
-            .and_then(|m| Some((m.modified().ok()?, m.len())));
+            .ok();
+            let facts = meta.as_ref().map(FileFacts::of);
+            let stamp = meta.and_then(|m| Some((m.modified().ok()?, m.len())));
             match had.remove(&rel) {
-                Some(n) if n.stamp.is_some() && n.stamp == stamp => found.notes.push(n),
+                Some(mut n) if n.stamp.is_some() && n.stamp == stamp => {
+                    n.facts = facts; // (its creation time may be another one)
+                    found.notes.push(n)
+                }
                 before => {
                     // a note that cannot be read (not UTF-8, no permission) is listed, but never written
                     let text = read_text(&p);
@@ -305,10 +347,23 @@ pub fn scan(
                     n.stamp = stamp.filter(|(at, _)| {
                         readable && at.elapsed().is_ok_and(|age| age > Duration::from_secs(2))
                     });
+                    n.facts = facts;
                     found.notes.push(n);
                 }
             }
         } else {
+            // Its size and times, for Bases and for what the window says of it: asked here,
+            // with the listing (which carries them on Windows), and not by what draws it.
+            #[cfg(any(test, feature = "test-hooks"))]
+            crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
+            let meta = if linked {
+                fs::metadata(&p)
+            } else {
+                e.metadata()
+            };
+            if let Ok(m) = meta {
+                found.facts.insert(rel.clone(), FileFacts::of(&m));
+            }
             found.files.push(rel);
         }
     }

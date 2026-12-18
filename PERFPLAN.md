@@ -430,6 +430,50 @@ What follows from it:
    with the load, not asked of the disk every frame.
 5. The count "file system calls during a frame = 0" from step 0 guards all of it.
 
+#### Built
+
+- **1.1** `md::Rx` has a lookup of the texts the vault holds (`md::Texts`, implemented by
+  `Vault`: a note as it is now, an open canvas or base as read). Embedded notes and hover
+  previews use it; Live Preview adds it in `live_preview`, which draws while it changes the
+  app. A hover preview of a file that is no note shows its text as Markdown as before, read
+  on a worker (`files::embedded_text`, *Loading…* meanwhile); a file that is not text or
+  cannot be read shows its name only.
+- **1.2** An embedded `.base` file is the vault's text where a tab holds it, else read on a
+  worker (`files::embedded_text`) and kept until `Effect::FileChanged` (now also told for a
+  canvas or base no tab holds, for a file whose facts a rescan finds changed — Reload, git
+  pull, merge, abort — and for a file taken back from disk in a conflict), `DocReloaded`,
+  `Written`, a reread, or a rescan that no longer lists it; while read, the base says
+  *Loading…* in 120 px, or in the height it was last drawn at.
+- **1.3** The index of Bases is made in the base-drawing closure, on first use
+  (`embed_base_fn`, no longer a method of the app). File sizes and times come from
+  `Vault::file_facts` (`note::FileFacts`): taken by the scan (for files that are no notes
+  one look each, which the listing carries on Windows), by a save here, and by the watcher's
+  report (one `metadata` in place of the two `is_dir`/`is_file`). An HTML page's address
+  uses them too, so the web view no longer stats its file per frame (A4).
+- **1.4** Text, workbook and document views and embeds read on a worker (`loads::Load`: a
+  pool of three threads; a job whose load was dropped is skipped; a job that panics repaints
+  and shows an error. Awaited in tests by `loads::settle`, held by `loads::hold`, never by
+  sleeping): *Loading…* in the pane, or in an embed's room. The size for "too large" is
+  found with the read, the facts of a file the app shows nothing of on a worker of their
+  own; `Shown` (the coloured lines) is built on the worker, on load and on a switch of view.
+- **Room of an embed:** an embed while read takes the height it was last drawn at (kept per
+  path across a reload, so the text below stays where it was); one never drawn takes the
+  room it may take (360 px for a text or document, what it takes when loaded).
+- **Guards** (`frame_counts.rs`): file calls of a note with an embedded note and `.base`, from
+  its first frame and at rest, 0 (was 2 reads a frame); per keystroke 0 (was 1 stat); file
+  views (unknown, broken workbook, JSON, document, HTML page) from the first frame 0 (was 1
+  stat a frame), also a valid workbook and a CSV file; a hover preview of a note and of a CSV
+  file 0. Autosave stays at 1 read, 8 stats, 3 writes: the look at the saved file
+  moved from the next frame's index row into the save (step 4.2). Behaviour:
+  `review_tests/disk_out_of_drawing.rs`, `md::tests::embeds_and_previews_…`, core
+  `vault::tests::the_index_takes_file_times_…`.
+
+Left: the index of Bases is still built in the frame that first draws a base (B2's time
+without its stats is not measured; step 2.1); an embed read for the first time has the room
+it may take, not the room it will have, as its size is not known before it is read: the text
+below it moves once when it arrives. Above the view this is covered by the scroll anchor of
+step 3.3.
+
 ### 2. Compute once per change (A3, B1, C1)
 
 No step here changes what is drawn; each replaces work per frame or per keystroke by work
@@ -530,6 +574,8 @@ margin) is not drawn. During a resize the visible blocks reflow live at the real
   is applied a frame late and animated, which would show as a jump.
 - **Pictures** (A6): with the size known from 3.2, a picture has its room from the first
   frame, so nothing below it moves when it arrives.
+- **Embeds read on a worker** (step 1): one that arrives above the anchor with a height other
+  than its room is a height change above it, corrected the same way.
 
 Guards (R7):
 

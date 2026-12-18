@@ -934,7 +934,14 @@ impl App {
                         match mode {
                             Mode::Reading => {
                                 self.properties_ui(ui, &rel, true, p, acts);
-                                let embed = self.embed_base_fn(&rel, vault, p);
+                                let embed = App::embed_base_fn(
+                                    &self.core.vault,
+                                    &self.embed_states,
+                                    self.keys_here,
+                                    &rel,
+                                    vault,
+                                    p,
+                                );
                                 let text = self
                                     .core
                                     .vault
@@ -953,7 +960,7 @@ impl App {
                                     folded: &folded,
                                     scroll_line: scroll_to,
                                     local: Some((&rel, &local)),
-                                    ..Rx::new(p, size, vault, &resolve)
+                                    ..Rx::new(p, size, vault, &resolve, &self.core.vault)
                                 };
                                 let body =
                                     props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
@@ -963,12 +970,12 @@ impl App {
                             Mode::Live => {
                                 let ix = self.core.vault.link_index(); // not a copy of every note on each frame
                                 let resolve = |t: &str| ix.resolve(t);
-                                let embed = self.embed_base_fn(&rel, vault, p);
                                 let local = |from: &Path, place: &str| ix.url_link(from, place);
+                                // (the texts and bases of the vault are added by
+                                // `live_preview`, which draws while it changes the app)
                                 let rx = Rx {
-                                    base: Some(&embed),
                                     local: Some((&rel, &local)),
-                                    ..Rx::new(p, size, vault, &resolve)
+                                    ..Rx::new(p, size, vault, &resolve, &md::NoTexts)
                                 };
                                 self.properties_ui(ui, &rel, true, p, acts);
                                 self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);

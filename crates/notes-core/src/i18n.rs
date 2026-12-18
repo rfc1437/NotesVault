@@ -1124,6 +1124,7 @@ static DE: &[(&str, &str)] = &[
     ("Load layout…", "Layout laden…"),
     ("Load the whole file", "Ganze Datei laden"),
     ("Loading PDF…", "PDF wird geladen…"),
+    ("Loading…", "Wird geladen…"),
     ("Location", "Ort"),
     ("Location for the new vault", "Ort für den neuen Tresor"),
     (

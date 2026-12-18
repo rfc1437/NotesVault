@@ -609,7 +609,7 @@ mod tests {
         let p = md::pal(true);
         let vault = std::path::PathBuf::new();
         let resolve = |_: &str| None;
-        let rx = Rx::new(&p, 16.0, &vault, &resolve);
+        let rx = Rx::new(&p, 16.0, &vault, &resolve, &md::NoTexts);
         let mut view = View::new(doc);
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),

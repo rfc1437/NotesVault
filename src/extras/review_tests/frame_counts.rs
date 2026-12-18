@@ -18,6 +18,11 @@ const SCREEN: Vec2 = Vec2::new(1400.0, 900.0);
 
 /// A frame of the whole window with `events`, 1/60 s after the one before by the test's clock.
 pub(crate) fn window_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    painted(app, ctx, events);
+}
+
+/// `window_frame`, and the texts it painted with their places.
+fn painted(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
     let time = CLOCK.with(|c| c.replace(c.get() + 1.0 / 60.0));
     let mut input = egui::RawInput {
         time: Some(time),
@@ -32,9 +37,22 @@ pub(crate) fn window_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui:
         .or_default()
         .monitor_size = Some(Vec2::new(2560.0, 1600.0));
     let mut frame = eframe::Frame::_new_kittest();
-    ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame))
-        .textures_delta
-        .clear();
+    let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+    out.textures_delta.clear();
+    let mut texts = vec![];
+    fn collect(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                texts.push((t.galley.text().to_string(), t.visual_bounding_rect()))
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
+            _ => {}
+        }
+    }
+    out.shapes
+        .iter()
+        .for_each(|s| collect(&s.shape, &mut texts));
+    texts
 }
 
 /// The clock of the core's tick held still for a test (`AUTOSAVE_NOW`), from before its
@@ -61,9 +79,14 @@ impl Drop for Still {
     }
 }
 
-/// The work of `n` frames without input, after the window has settled.
+/// The work of `n` frames without input, after the window has settled: also what it reads
+/// on threads of its own (`loads::settle`) is there.
 fn at_rest(app: &mut App, ctx: &egui::Context, n: usize) -> Work {
-    for _ in 0..4 {
+    for _ in 0..2 {
+        window_frame(app, ctx, vec![]);
+    }
+    crate::loads::settle();
+    for _ in 0..2 {
         window_frame(app, ctx, vec![]);
     }
     let before = Work::now();
@@ -98,8 +121,9 @@ fn vault(name: &str) -> (Vault, App) {
     (vault, app)
 }
 
-/// Drawing touches no file (R1): no read, no look at a file, no write. Today each frame
-/// reads the embedded note and the embedded `.base` file again (A4).
+/// Drawing touches no file (R1): no read, no look at a file, no write. The embedded note
+/// comes from the vault's memory, the embedded `.base` file is read once on a thread of its
+/// own (PERFPLAN step 1.1, 1.2): neither the first frames nor those at rest read anything.
 #[test]
 fn a_frame_at_rest_touches_no_file() {
     let _still = Still::new();
@@ -107,10 +131,15 @@ fn a_frame_at_rest_touches_no_file() {
         let (_vault, mut app) = vault("counts-rest");
         app.core.ws.tabs[app.core.ws.active].mode = mode;
         let ctx = egui::Context::default();
+        let before = Work::now();
         let work = at_rest(&mut app, &ctx, 3);
-        // PERFPLAN step 1 (1.1, 1.2): 0 reads
-        assert_eq!(work.reads, 2 * 3, "{mode:?}: {work:?}");
-        assert_eq!((work.stats, work.writes), (0, 0), "{mode:?}: {work:?}");
+        assert_eq!(work.file_calls(), 0, "{mode:?}: {work:?}");
+        let all = before.since();
+        assert_eq!(
+            all.file_calls(),
+            0,
+            "{mode:?}, from the first frame: {all:?}"
+        );
     }
 }
 
@@ -194,13 +223,9 @@ fn a_keystroke_scans_no_vault() {
     let more = |of: fn(&Work) -> usize| of(&work) - of(&rest);
     // PERFPLAN steps 2.5 and 2.6: 0 (one search, one search for unlinked mentions)
     assert_eq!(more(|w| w.vault_scans), 2, "{work:?}, at rest {rest:?}");
-    // PERFPLAN step 1.3: 0 (the row of the edited note in the index of Bases)
-    assert_eq!(more(|w| w.stats), 1, "{work:?}, at rest {rest:?}");
-    assert_eq!(
-        (more(|w| w.reads), work.writes),
-        (0, 0),
-        "{work:?}, at rest {rest:?}"
-    );
+    // (the row of the edited note in the index of Bases takes its times from what the vault
+    // knows of its file: PERFPLAN step 1.3)
+    assert_eq!(work.file_calls(), 0, "{work:?}, at rest {rest:?}");
 }
 
 /// Autosave writes from the frame's tick (D2): it reads the file (whether another program
@@ -229,24 +254,38 @@ fn autosave_touches_no_file_in_a_frame() {
     );
     // PERFPLAN step 4.2: 0, 0 and 0 (the save goes to a worker). The read is the check
     // whether another program changed the file; the writes are the note, the folder of its
-    // snapshots and the first snapshot; the looks are the row of the saved note in the index
-    // of Bases and the snapshot folders (where they are, whether they are folders of their own).
+    // snapshots and the first snapshot; the looks are the size and times of the saved file
+    // (what the vault knows of it, `Vault::file_facts`) and the snapshot folders (where they
+    // are, whether they are folders of their own).
     assert_eq!((work.reads, work.stats, work.writes), (1, 8, 3), "{work:?}");
 }
 
-/// A file the app shows nothing of, and a workbook that could not be read: their views
-/// look at the file (its size, for what they say of it) in every frame (E1).
+/// The view of a file that is no note reads it on a thread of its own, and says what it is
+/// from what that found (a file the app shows nothing of, a workbook that could not be read:
+/// its size): no frame touches the file, the first neither (PERFPLAN step 1.4, E1). Nor does
+/// the page of an HTML file, whose address follows what the vault knows of the file (A4).
 #[test]
 fn a_file_view_at_rest_touches_no_file() {
     let _still = Still::new();
-    for file in ["Blob.xyz", "Broken.xlsx"] {
-        let (_vault, mut app) = Vault::open("counts-file-view", &[(file, b"no such content")]);
+    let docx = notes_core::content::docx::fixture::sample();
+    let xlsx = notes_core::content::sheets::fixture::xlsx(&[("One", &[&["a", "b"], &["1", "2"]])]);
+    for (file, bytes) in [
+        ("Blob.xyz", &b"no such content"[..]),
+        ("Broken.xlsx", b"no such content"),
+        ("Book.xlsx", &xlsx),
+        ("table.csv", b"a,b\n1,2\n"),
+        ("data.json", b"{\"a\": [1, 2]}"),
+        ("Letter.docx", &docx),
+        ("Page.html", b"<p>a page</p>"),
+    ] {
+        let (_vault, mut app) = Vault::open("counts-file-view", &[(file, bytes)]);
         app.open(PathBuf::from(file), false);
         let ctx = egui::Context::default();
+        let before = Work::now();
         let work = at_rest(&mut app, &ctx, 3);
-        // PERFPLAN step 1.4: 0
-        assert_eq!(work.stats, 3, "{file}: {work:?}");
-        assert_eq!((work.reads, work.writes), (0, 0), "{file}: {work:?}");
+        assert_eq!(work.file_calls(), 0, "{file}: {work:?}");
+        let all = before.since();
+        assert_eq!(all.file_calls(), 0, "{file}, from the first frame: {all:?}");
     }
 }
 
@@ -268,5 +307,49 @@ fn a_frame_lays_out_the_visible_blocks_only() {
         let work = at_rest(&mut app, &ctx, 2);
         // PERFPLAN step 3.3: what fits into the 900 points of the window, and a margin
         assert_eq!(work.blocks, 2 * drawn, "{mode:?}: {work:?}");
+    }
+}
+
+/// A link hovered shows the preview of what it leads to, and no frame touches a file for it:
+/// a note comes from the vault's memory, another file is read on a thread (PERFPLAN step 1.1).
+#[test]
+fn a_hover_preview_touches_no_file() {
+    let _still = Still::new();
+    let (_vault, mut app) = Vault::open(
+        "counts-hover",
+        &[
+            ("Main.md", b"Text with [[Other]] and [[data.csv]] in it.\n"),
+            ("Other.md", b"Words of the other note"),
+            ("data.csv", b"first,second\n"),
+        ],
+    );
+    app.open(PathBuf::from("Main.md"), false);
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
+    let ctx = egui::Context::default();
+    at_rest(&mut app, &ctx, 1);
+    for (link, shows) in [
+        ("Other", "Words of the other note"),
+        ("data.csv", "first,second"),
+    ] {
+        let shown = painted(&mut app, &ctx, vec![]);
+        let at = shown
+            .iter()
+            .filter(|(t, _)| t == link)
+            .max_by(|a, b| a.1.left().total_cmp(&b.1.left()))
+            .unwrap_or_else(|| panic!("{link} is not shown: {shown:?}"))
+            .1
+            .center();
+        let before = Work::now();
+        window_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        // (a tooltip waits for the pointer to stand still a moment)
+        for _ in 0..45 {
+            window_frame(&mut app, &ctx, vec![]);
+        }
+        crate::loads::settle();
+        window_frame(&mut app, &ctx, vec![]);
+        let seen = painted(&mut app, &ctx, vec![]);
+        assert!(seen.iter().any(|(t, _)| t == shows), "{link}: {seen:?}");
+        let work = before.since();
+        assert_eq!(work.file_calls(), 0, "{link}: {work:?}");
     }
 }

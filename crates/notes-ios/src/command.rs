@@ -730,8 +730,9 @@ pub enum Effect {
     DocGone {
         rel: String,
     },
-    /// A file that is no note, canvas or base changed on disk: what is shown of it is read
-    /// anew.
+    /// A file that is no note, and no canvas or base held open (`DocReloaded` tells of
+    /// those), changed on disk: what is shown of it is read anew (also a canvas or base
+    /// embedded in a note).
     FileChanged {
         rel: String,
     },

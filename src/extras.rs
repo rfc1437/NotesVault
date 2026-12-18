@@ -346,7 +346,7 @@ impl App {
                 let size = (inner.height() / 18.0).clamp(18.0, 40.0);
                 let rx = Rx {
                     lines: &ls,
-                    ..Rx::new(p, size, &vault, &resolve)
+                    ..Rx::new(p, size, &vault, &resolve, &self.core.vault)
                 };
                 md::render(&mut cui, &ls, 1, &rx, &mut vec![]);
                 ui.painter().text(

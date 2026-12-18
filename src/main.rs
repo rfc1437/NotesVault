@@ -13,6 +13,7 @@ mod files;
 mod frametime;
 mod git;
 mod icons;
+mod loads;
 mod md;
 mod media;
 mod menu;
@@ -36,7 +37,6 @@ use md::{Click, Pal, Rx, bold, pal};
 #[cfg(test)]
 use notes_core::clock::TEST_NOW;
 use notes_core::clock::date_time;
-use notes_core::fs::read_text;
 #[cfg(test)]
 use notes_core::fs::{copy_in, move_new};
 // (the tests that use it are Unix ones)
@@ -483,7 +483,7 @@ struct App {
     /// what the window holds of the agent beside its session: the field, the settings page
     agent_ui: agent::AgentUi,
     /// view state of bases embedded in notes
-    embed_states: std::rc::Rc<std::cell::RefCell<HashMap<String, bases::ui::BaseUi>>>,
+    embed_states: base_glue::EmbedStates,
     /// folded lines per note
     // ponytail: folds are kept by line number; edits above a fold can shift it.
     folds: HashMap<PathBuf, Vec<usize>>,
@@ -2449,6 +2449,23 @@ impl App {
             .filter(|(s, _)| *s >= body_start && !hidden(*s))
             .collect();
         let starts = md::live::line_starts(&lines);
+        // What the blocks show of the vault: the notes they embed or preview as the vault
+        // holds them, the bases they embed. Both read the vault, which is changed only
+        // after the last block is drawn (`set_text`).
+        let vault = &self.core.vault;
+        let embed = App::embed_base_fn(
+            vault,
+            &self.embed_states,
+            self.keys_here,
+            rel,
+            rx.vault,
+            rx.p,
+        );
+        let rx = &Rx {
+            texts: vault,
+            base: Some(&embed),
+            ..*rx
+        };
         for &(s, e) in &shown {
             if let Some(ed) = editing {
                 if ed.covers((s, e)) {
@@ -2529,6 +2546,7 @@ impl App {
             }
             prev_end = e;
         }
+        drop(embed);
         if let Some(ed) = editing
             && !placed
         {
@@ -2662,7 +2680,11 @@ impl App {
                                     }
                                 });
                             });
-                            i18n::set_lang(lang);
+                            if lang != i18n::lang() {
+                                i18n::set_lang(lang);
+                                // (what was read on a thread says what it says in the old language)
+                                crate::files::forget_unless(&|_| false);
+                            }
                             row(ui, crate::i18n::tr("Default view for new tabs"), "New tabs open in editing or reading view.", &mut |ui| {
                                 egui::ComboBox::from_id_salt("dv").selected_text(if self.core.ws.default_reading { "Reading view" } else { "Editing view" }).show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.core.ws.default_reading, false, "Editing view");

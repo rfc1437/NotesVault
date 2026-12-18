@@ -2,6 +2,11 @@
 //! (`notes_core::content`) as its lines in their colours or as a table, and a workbook as the
 //! tables of its sheets, a document of a word processor as the Markdown made from it. As tabs and as embeds
 //! in notes. Nothing here changes a file: these are views.
+//!
+//! No frame reads a file here (PERFPLAN.md, R1): each file is read on a thread of its own the
+//! first time it is shown (`Load`), and its view says that it is loading until then. What is
+//! read is kept until the file changes (`forget`) or the view is no longer drawn (`gc`).
+use crate::loads::Load;
 use crate::md::Pal;
 use eframe::egui::{
     self, Color32, FontId, RichText, Stroke, Vec2, text::LayoutJob, text::TextFormat,
@@ -12,6 +17,7 @@ use notes_core::content::{
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How many characters of a line are shown: a longer one (a file written as one line) is cut.
@@ -34,16 +40,50 @@ struct Shown {
     widest: usize,
 }
 
+/// a text file as read, and the lines of the view asked for then
+type Read = (Arc<Doc>, Option<Shown>);
+
 struct TextView {
-    doc: Result<Doc, String>,
-    shown: Option<Shown>,
+    /// the file, and the lines of the view that was asked for when it was read (none where
+    /// that is its table)
+    doc: Load<Result<Read, String>>,
+    /// the lines of the view shown (`Shown::formatted`), split and coloured on a thread
+    shown: Option<(bool, Load<Shown>)>,
     /// when it was last drawn
     seen: Instant,
 }
 
+/// Why a workbook or a document is not shown: what the view says, and whether it is only too
+/// large for the limit of the settings (it then offers to show it all the same). Both are
+/// found with the read, on its thread.
+#[derive(Debug)]
+pub struct Unread {
+    pub why: String,
+    pub too_large: bool,
+}
+
+impl Unread {
+    /// The read of `path` failed (`why`): is the file only larger than the limit? (One look
+    /// at it, on the reading thread: `full`, the whole file was asked for, has no limit.)
+    fn of(path: &Path, why: String, full: bool) -> Unread {
+        Unread {
+            why,
+            too_large: !full && content::too_large(path),
+        }
+    }
+
+    /// Its thread ended without a result.
+    fn failed() -> Unread {
+        Unread {
+            why: crate::i18n::tr("The file could not be read.").to_string(),
+            too_large: false,
+        }
+    }
+}
+
 /// A workbook that is shown, and which of its sheets.
 struct BookView {
-    book: Result<Book, String>,
+    book: Load<Result<Book, Unread>>,
     sheet: usize,
     /// when it was last drawn
     seen: Instant,
@@ -57,7 +97,30 @@ pub struct Document {
 }
 
 struct DocumentView {
-    doc: std::rc::Rc<Result<Document, String>>,
+    doc: DocumentLoad,
+    /// when it was last drawn
+    seen: Instant,
+}
+
+/// A document being read on its thread, or read (its pictures handed to the loader of the
+/// window: `document`).
+enum DocumentLoad {
+    Reading(Load<Result<content::docx::Converted, Unread>>),
+    Read(std::rc::Rc<Result<Document, Unread>>),
+}
+
+/// What a view of a file the app shows nothing of says of it (`other_view`): its `Facts`,
+/// looked up on a thread of its own once, not in every frame.
+struct FactsView {
+    facts: Load<Option<content::Facts>>,
+    /// when it was last drawn
+    seen: Instant,
+}
+
+/// The text of a canvas or base embedded in a note (`embedded_text`), read on a thread of
+/// its own. None: it could not be read.
+struct EmbeddedText {
+    text: Load<Option<String>>,
     /// when it was last drawn
     seen: Instant,
 }
@@ -70,6 +133,12 @@ thread_local! {
     static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TEXTS: RefCell<HashMap<PathBuf, TextView>> = RefCell::new(HashMap::new());
     static BOOKS: RefCell<HashMap<PathBuf, BookView>> = RefCell::new(HashMap::new());
+    static FACTS: RefCell<HashMap<PathBuf, FactsView>> = RefCell::new(HashMap::new());
+    static EMBEDDED: RefCell<HashMap<PathBuf, EmbeddedText>> = RefCell::new(HashMap::new());
+    /// how high each file embedded in a note was last drawn, once loaded, by its path and
+    /// the view embedded (`![[Books.base#All]]`; "" for the file): kept while it is read
+    /// again (a change on disk), so that it takes the same room meanwhile (R6)
+    static ROOM: RefCell<HashMap<(PathBuf, String), f32>> = RefCell::new(HashMap::new());
     /// the files shown as they are written, not formatted or as a table (until the app ends)
     static RAW: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     /// the pictures shown at a size chosen (1.0: a pixel a point); the others fit their pane
@@ -93,15 +162,51 @@ pub fn forget_all() {
     }
 }
 
-/// What `f` reads of the file at `path`: within the limits, or all of it where that was
-/// asked for (`load_whole`).
-fn bounded<T>(path: &Path, f: impl FnOnce() -> T) -> T {
-    if FULL.with(|s| s.borrow().contains(path)) {
-        content::whole(f)
-    } else {
-        f()
-    }
+/// Start reading the file at `path` with `read` on a thread of its own: within the limits,
+/// or all of it where that was asked for (`load_whole`). `read` is told which.
+fn bounded<T: Send + 'static>(
+    ctx: &egui::Context,
+    path: &Path,
+    read: impl FnOnce(&Path, bool) -> T + Send + 'static,
+) -> Load<T> {
+    let full = FULL.with(|s| s.borrow().contains(path));
+    let path = path.to_path_buf();
+    Load::start(ctx, move || {
+        if full {
+            content::whole(|| read(&path, true))
+        } else {
+            read(&path, false)
+        }
+    })
 }
+
+/// The room the file at `path` (its `view`, "" for the file) embedded in a note takes while
+/// it is loaded: as high as it was last drawn, else `first` (the most it can take: nothing
+/// below it then moves down).
+pub fn embed_room(path: &Path, view: &str, first: f32) -> f32 {
+    ROOM.with(|r| {
+        r.borrow()
+            .get(&(path.to_path_buf(), view.to_string()))
+            .copied()
+    })
+    .unwrap_or(first)
+}
+
+/// The file at `path` (its `view`, "" for the file) embedded in a note was drawn `height`
+/// high, loaded.
+pub fn keep_room(path: &Path, view: &str, height: f32) {
+    ROOM.with(|r| {
+        r.borrow_mut()
+            .insert((path.to_path_buf(), view.to_string()), height)
+    });
+}
+
+/// The room a file embedded in a note takes while it is loaded: as much as it may take
+/// once it is (its lines or rows are shown in a box no higher than `EMBED_H`, under a line
+/// that says what it is).
+const EMBED_LOADING_H: f32 = EMBED_H + 24.0;
+/// How high a file embedded in a note is shown at most.
+const EMBED_H: f32 = 360.0;
 
 /// `add`, and under it, where `cut` says what of the file is not shown, a line that says so
 /// and offers all of it. True: that was asked for. `max_h`: as `text_ui` has it.
@@ -150,9 +255,9 @@ fn with_notice(
 
 /// Why the file at `path` is not shown (`e`), and where it is only too large for the limit
 /// of the settings, a button that shows it all the same. True: that was asked for.
-fn unread(ui: &mut egui::Ui, p: &Pal, path: &Path, e: &str) -> bool {
-    ui.label(RichText::new(e).color(p.muted));
-    if !content::too_large(path) || FULL.with(|s| s.borrow().contains(path)) {
+fn unread(ui: &mut egui::Ui, p: &Pal, path: &Path, e: &Unread) -> bool {
+    ui.label(RichText::new(&e.why).color(p.muted));
+    if !e.too_large || FULL.with(|s| s.borrow().contains(path)) {
         return false;
     }
     ui.add_space(6.0);
@@ -169,6 +274,20 @@ pub fn gc(ctx: &egui::Context) {
         }
     });
     BOOKS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|_, v| v.seen.elapsed() < KEEP);
+        if !m.is_empty() {
+            ctx.request_repaint_after(KEEP);
+        }
+    });
+    FACTS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|_, v| v.seen.elapsed() < KEEP);
+        if !m.is_empty() {
+            ctx.request_repaint_after(KEEP);
+        }
+    });
+    EMBEDDED.with(|m| {
         let mut m = m.borrow_mut();
         m.retain(|_, v| v.seen.elapsed() < KEEP);
         if !m.is_empty() {
@@ -194,19 +313,56 @@ pub fn gc(ctx: &egui::Context) {
 }
 
 /// The pictures of `doc` are shown no longer.
-fn stale(doc: &Result<Document, String>) {
-    if let Ok(d) = doc {
+fn stale(doc: &DocumentLoad) {
+    if let DocumentLoad::Read(doc) = doc
+        && let Ok(d) = &**doc
+    {
         STALE.with(|s| s.borrow_mut().extend(d.pictures.values().cloned()));
     }
 }
 
-/// The file changed on disk: read it anew the next time it is shown.
+/// The file changed on disk (or was written here): read it anew the next time it is shown.
+/// What was being read of it is not taken either: it may be of the file as it was.
 pub fn forget(path: &Path) {
     TEXTS.with(|m| m.borrow_mut().remove(path));
     BOOKS.with(|m| m.borrow_mut().remove(path));
+    FACTS.with(|m| m.borrow_mut().remove(path));
+    EMBEDDED.with(|m| m.borrow_mut().remove(path));
     if let Some(v) = DOCUMENTS.with(|m| m.borrow_mut().remove(path)) {
         stale(&v.doc);
     }
+}
+
+/// Forget what is held of each file that is not `kept` any more (it is gone from the vault):
+/// a file made at its path later is another one.
+pub fn forget_unless(kept: &dyn Fn(&Path) -> bool) {
+    fn paths<T>(m: &RefCell<HashMap<PathBuf, T>>) -> Vec<PathBuf> {
+        m.borrow().keys().cloned().collect()
+    }
+    let mut held = TEXTS.with(paths);
+    held.extend(BOOKS.with(paths));
+    held.extend(FACTS.with(paths));
+    held.extend(EMBEDDED.with(paths));
+    held.extend(DOCUMENTS.with(paths));
+    held.iter().filter(|p| !kept(p)).for_each(|p| forget(p));
+}
+
+/// The text of the canvas or base at `path`, embedded in a note, as its file holds it: read
+/// on a thread of its own the first time, and kept until the file changes (`forget`).
+/// None: it is being read. `Some(None)`: it could not be read.
+pub fn embedded_text(ctx: &egui::Context, path: &Path) -> Option<Option<String>> {
+    EMBEDDED.with(|m| {
+        let mut m = m.borrow_mut();
+        let v = m.entry(path.to_path_buf()).or_insert_with(|| {
+            let path = path.to_path_buf();
+            EmbeddedText {
+                text: Load::start(ctx, move || notes_core::fs::read_text(&path).ok()),
+                seen: Instant::now(),
+            }
+        });
+        v.seen = Instant::now();
+        v.text.poll(|| None).cloned()
+    })
 }
 
 /// Show the file as it is written, or formatted (as a table) again: the other of its views.
@@ -282,6 +438,16 @@ fn line_job(line: &str, marks: &[Span], size: f32, p: &Pal) -> LayoutJob {
 }
 
 impl Shown {
+    /// No lines: what stands for a view whose making failed.
+    fn none(formatted: bool) -> Shown {
+        Shown {
+            formatted,
+            lines: vec![],
+            marks: vec![],
+            widest: 0,
+        }
+    }
+
     fn of(doc: &Doc, formatted: bool) -> Shown {
         let text = doc.text(formatted);
         // (the line break at the end of the file makes no empty line)
@@ -428,36 +594,76 @@ fn table_ui(ui: &mut egui::Ui, id: &Path, t: &Table, size: f32, p: &Pal, max_h: 
 }
 
 /// A text file: a line that says what it is and offers its two views, then its lines or its
-/// table. `max_h`: no higher than this (embedded in a note).
-fn text_ui(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal, max_h: Option<f32>) {
+/// table. `max_h`: no higher than this (embedded in a note), and as high as `room` while it
+/// is loaded. False: it is being loaded.
+fn text_ui(
+    ui: &mut egui::Ui,
+    path: &Path,
+    lang: Lang,
+    size: f32,
+    p: &Pal,
+    max_h: Option<f32>,
+    room: f32,
+) -> bool {
     let tr = crate::i18n::tr;
+    let raw = is_raw(path);
+    let mut drawn = true;
     let load = TEXTS.with(|m| {
         let mut m = m.borrow_mut();
-        // ponytail: read, formatted and coloured here, in the frame that first shows it (as
-        // much as the settings say); move it to a thread like the PDF's if large files stall
+        // read, formatted, split and coloured on a thread (as much as the settings say)
         let v = m.entry(path.to_path_buf()).or_insert_with(|| TextView {
-            doc: bounded(path, || content::read_text(path, lang)),
+            doc: bounded(ui.ctx(), path, move |path, _| {
+                content::read_text(path, lang).map(|doc| {
+                    let shown = (doc.table.is_none() || raw).then(|| Shown::of(&doc, !raw));
+                    (Arc::new(doc), shown)
+                })
+            }),
             shown: None,
             seen: Instant::now(),
         });
         v.seen = Instant::now();
-        let doc = match &v.doc {
-            Ok(doc) => doc,
+        let failed = || Err(tr("The file could not be read.").to_string());
+        let Some(read) = v.doc.poll(failed) else {
+            crate::loads::loading(ui, room, p);
+            drawn = false;
+            return false;
+        };
+        let doc = match read {
+            Ok((doc, first)) => {
+                if let Some(first) = first.take() {
+                    v.shown = Some((first.formatted, Load::Ready(first)));
+                }
+                doc.clone()
+            }
             Err(e) => {
-                ui.label(RichText::new(e).color(p.muted));
+                ui.label(RichText::new(&*e).color(p.muted));
                 return false;
             }
         };
-        let raw = is_raw(path);
         let table = doc.table.as_ref().filter(|_| !raw);
+        // the lines of the view asked for: split once, on a thread (`Shown`), also what is counted
+        if table.is_none() && v.shown.as_ref().is_none_or(|(f, _)| *f == raw) {
+            let (of, formatted) = (doc.clone(), !raw);
+            v.shown = Some((
+                formatted,
+                Load::start(ui.ctx(), move || Shown::of(&of, formatted)),
+            ));
+        }
+        let shown = match (table, &mut v.shown) {
+            (None, Some((formatted, l))) => {
+                let formatted = *formatted;
+                l.poll(|| Shown::none(formatted)).map(|s| &*s)
+            }
+            _ => None,
+        };
         ui.horizontal(|ui| {
             let small = |s: String| RichText::new(s).size(12.5).color(p.muted);
-            let what = match table {
-                Some(t) => tr("{} rows").replace("{}", &t.rows.len().saturating_sub(1).to_string()),
-                None => tr("{} lines").replace(
-                    "{}",
-                    &content::text::lines(doc.text(!raw)).len().to_string(),
-                ),
+            let what = match (table, shown) {
+                (Some(t), _) => {
+                    tr("{} rows").replace("{}", &t.rows.len().saturating_sub(1).to_string())
+                }
+                (None, Some(s)) => tr("{} lines").replace("{}", &s.lines.len().to_string()),
+                (None, None) => String::new(),
             };
             ui.label(small(format!(
                 "{} · {what} · {}",
@@ -495,11 +701,16 @@ fn text_ui(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal, max_h
             ui.label(RichText::new(tr("This file is empty.")).color(p.muted));
             return false;
         }
+        if table.is_none() && shown.is_none() {
+            // (the other view, being made: where it will be)
+            crate::loads::loading(ui, max_h.unwrap_or_else(|| ui.available_height()), p);
+            drawn = false;
+            return false;
+        }
         let cut = doc.truncated.then(|| {
             tr("Only the first {} MB of this file are shown.")
                 .replace("{}", &content::limits().view_text_mb.to_string())
         });
-        let shown = &mut v.shown;
         with_notice(ui, p, cut, max_h, |ui| match table {
             Some(t) => {
                 if t.cols > MAX_TABLE_COLS {
@@ -515,11 +726,8 @@ fn text_ui(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal, max_h
                 table_ui(ui, path, t, size, p, max_h);
             }
             None => {
-                if shown.as_ref().is_none_or(|s| s.formatted == raw) {
-                    *shown = Some(Shown::of(doc, !raw));
-                }
                 if let Some(shown) = shown {
-                    code_ui(ui, path, doc, shown, size, p, max_h);
+                    code_ui(ui, path, &doc, shown, size, p, max_h);
                 }
             }
         })
@@ -527,6 +735,7 @@ fn text_ui(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal, max_h
     if load {
         load_whole(path);
     }
+    drawn
 }
 
 /// A text file as a whole tab.
@@ -538,7 +747,10 @@ pub fn text_view(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal)
             top: 6,
             bottom: 0,
         })
-        .show(ui, |ui| text_ui(ui, path, lang, size, p, None));
+        .show(ui, |ui| {
+            let room = ui.available_height();
+            text_ui(ui, path, lang, size, p, None, room)
+        });
 }
 
 /// `![[data.json]]` / `![[table.csv]]` inside a note: the file in a frame that scrolls.
@@ -555,27 +767,46 @@ pub fn text_embed(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal
                     .color(p.muted),
             );
             // (each embed of a file in its own scroll place, wherever it stands)
-            ui.push_id(ui.next_auto_id(), |ui| {
-                text_ui(ui, path, lang, size * 0.95, p, Some(360.0))
+            let room = embed_room(path, "", EMBED_LOADING_H);
+            let r = ui.push_id(ui.next_auto_id(), |ui| {
+                text_ui(ui, path, lang, size * 0.95, p, Some(EMBED_H), room)
             });
+            if r.inner {
+                keep_room(path, "", r.response.rect.height());
+            }
         });
 }
 
 /// A workbook: a line that says what it is and offers its sheets, then the table of the
 /// sheet chosen. `max_h`: no higher than this (embedded in a note).
-fn book_ui(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal, max_h: Option<f32>) {
+/// (`room`, and what it gives: as `text_ui`.)
+fn book_ui(
+    ui: &mut egui::Ui,
+    path: &Path,
+    size: f32,
+    p: &Pal,
+    max_h: Option<f32>,
+    room: f32,
+) -> bool {
     let tr = crate::i18n::tr;
+    let mut drawn = true;
     let load = BOOKS.with(|m| {
         let mut m = m.borrow_mut();
-        // ponytail: read and unpacked here, in the frame that first shows it (as large as
-        // the settings say); move it to a thread like the PDF's if large workbooks stall
+        // read and unpacked on a thread of its own (as large as the settings say)
         let v = m.entry(path.to_path_buf()).or_insert_with(|| BookView {
-            book: bounded(path, || content::read_book(path)),
+            book: bounded(ui.ctx(), path, |path, full| {
+                content::read_book(path).map_err(|e| Unread::of(path, e, full))
+            }),
             sheet: 0,
             seen: Instant::now(),
         });
         v.seen = Instant::now();
         let BookView { book, sheet, .. } = v;
+        let Some(book) = book.poll(|| Err(Unread::failed())) else {
+            crate::loads::loading(ui, room, p);
+            drawn = false;
+            return false;
+        };
         let book = match book {
             Ok(book) => book,
             Err(e) => return unread(ui, p, path, e),
@@ -637,6 +868,7 @@ fn book_ui(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal, max_h: Option<f32
     if load {
         load_whole(path);
     }
+    drawn
 }
 
 /// A workbook as a whole tab.
@@ -648,7 +880,10 @@ pub fn book_view(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal) {
             top: 6,
             bottom: 0,
         })
-        .show(ui, |ui| book_ui(ui, path, size, p, None));
+        .show(ui, |ui| {
+            let room = ui.available_height();
+            book_ui(ui, path, size, p, None, room)
+        });
 }
 
 /// `![[book.xlsx]]` inside a note: the workbook in a frame that scrolls.
@@ -664,28 +899,41 @@ pub fn book_embed(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal) {
                     .size(12.5)
                     .color(p.muted),
             );
-            ui.push_id(ui.next_auto_id(), |ui| {
-                book_ui(ui, path, size * 0.95, p, Some(360.0))
+            let room = embed_room(path, "", EMBED_LOADING_H);
+            let r = ui.push_id(ui.next_auto_id(), |ui| {
+                book_ui(ui, path, size * 0.95, p, Some(EMBED_H), room)
             });
+            if r.inner {
+                keep_room(path, "", r.response.rect.height());
+            }
         });
 }
 
-/// The document at `path`, read when it is first shown: its Markdown, its pictures handed
-/// to the loader of `ctx` under addresses of their own.
-pub fn document(ctx: &egui::Context, path: &Path) -> std::rc::Rc<Result<Document, String>> {
+/// The document at `path`, read on a thread of its own when it is first shown: its
+/// Markdown, its pictures handed to the loader of `ctx` under addresses of their own once it
+/// is read. None: it is being read.
+pub fn document(ctx: &egui::Context, path: &Path) -> Option<std::rc::Rc<Result<Document, Unread>>> {
     DOCUMENTS.with(|m| {
         let mut m = m.borrow_mut();
-        // ponytail: read and converted here, in the frame that first shows it (as large as
-        // the settings say); move it to a thread like the PDF's if large documents stall
-        let v = m.entry(path.to_path_buf()).or_insert_with(|| {
-            let read = READS.with(|r| {
+        // (read and converted as large as the settings say)
+        let v = m.entry(path.to_path_buf()).or_insert_with(|| DocumentView {
+            doc: DocumentLoad::Reading(bounded(ctx, path, |path, full| {
+                content::read_document(path).map_err(|e| Unread::of(path, e, full))
+            })),
+            seen: Instant::now(),
+        });
+        v.seen = Instant::now();
+        if let DocumentLoad::Reading(load) = &mut v.doc {
+            let read =
+                std::mem::replace(load.poll(|| Err(Unread::failed()))?, Err(Unread::failed()));
+            let n = READS.with(|r| {
                 r.set(r.get() + 1);
                 r.get()
             });
-            let doc = bounded(path, || content::read_document(path)).map(|d| {
+            let doc = read.map(|d| {
                 let mut pictures = HashMap::new();
                 for pic in d.pictures {
-                    let uri = format!("bytes://document/{read}/{}", pic.name);
+                    let uri = format!("bytes://document/{n}/{}", pic.name);
                     ctx.include_bytes(uri.clone(), pic.bytes);
                     pictures.insert(pic.name, uri);
                 }
@@ -694,13 +942,12 @@ pub fn document(ctx: &egui::Context, path: &Path) -> std::rc::Rc<Result<Document
                     pictures,
                 }
             });
-            DocumentView {
-                doc: std::rc::Rc::new(doc),
-                seen: Instant::now(),
-            }
-        });
-        v.seen = Instant::now();
-        v.doc.clone()
+            v.doc = DocumentLoad::Read(std::rc::Rc::new(doc));
+        }
+        match &v.doc {
+            DocumentLoad::Read(doc) => Some(doc.clone()),
+            DocumentLoad::Reading(_) => None,
+        }
     })
 }
 
@@ -740,7 +987,18 @@ pub fn document_view(
     side: f32,
     out: &mut Vec<crate::md::Click>,
 ) {
-    let doc = document(ui.ctx(), path);
+    let Some(doc) = document(ui.ctx(), path) else {
+        let h = ui.available_height();
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 16,
+                right: 8,
+                top: 6,
+                bottom: 0,
+            })
+            .show(ui, |ui| crate::loads::loading(ui, h, rx.p));
+        return;
+    };
     let doc = match &*doc {
         Ok(doc) => doc,
         Err(e) => {
@@ -808,26 +1066,37 @@ pub fn document_embed(
                     .size(12.5)
                     .color(p.muted),
             );
-            match &*doc {
-                Err(e) => {
-                    if unread(ui, p, path, e) {
-                        load_whole(path);
+            // (while it is read: the room it took when last drawn, else the most it takes)
+            let r = ui.scope(|ui| {
+                let Some(doc) = doc else {
+                    crate::loads::loading(ui, embed_room(path, "", EMBED_H), p);
+                    return false;
+                };
+                match &*doc {
+                    Err(e) => {
+                        if unread(ui, p, path, e) {
+                            load_whole(path);
+                        }
+                    }
+                    Ok(doc) => {
+                        let sub = crate::md::Rx {
+                            depth: rx.depth + 1,
+                            size: rx.size * 0.95,
+                            ..*rx
+                        };
+                        egui::ScrollArea::vertical()
+                            .id_salt(("document embed", path, ui.next_auto_id()))
+                            .max_height(EMBED_H)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                document_ui(ui, doc, &sub, out);
+                            });
                     }
                 }
-                Ok(doc) => {
-                    let sub = crate::md::Rx {
-                        depth: rx.depth + 1,
-                        size: rx.size * 0.95,
-                        ..*rx
-                    };
-                    egui::ScrollArea::vertical()
-                        .id_salt(("document embed", path, ui.next_auto_id()))
-                        .max_height(360.0)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            document_ui(ui, doc, &sub, out);
-                        });
-                }
+                true
+            });
+            if r.inner {
+                keep_room(path, "", r.response.rect.height());
             }
         });
 }
@@ -934,7 +1203,19 @@ pub fn other_view(ui: &mut egui::Ui, path: &Path, p: &Pal) -> bool {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let facts = content::facts(path);
+    // (looked up on a thread of its own once, and kept until the file changes: `forget`)
+    let facts = FACTS.with(|m| {
+        let mut m = m.borrow_mut();
+        let v = m.entry(path.to_path_buf()).or_insert_with(|| {
+            let at = path.to_path_buf();
+            FactsView {
+                facts: Load::start(ui.ctx(), move || content::facts(&at)),
+                seen: Instant::now(),
+            }
+        });
+        v.seen = Instant::now();
+        v.facts.poll(|| None).cloned()
+    });
     let mut open = false;
     ui.add_space(48.0);
     ui.vertical_centered(|ui| {
@@ -953,13 +1234,18 @@ pub fn other_view(ui: &mut egui::Ui, path: &Path, p: &Pal) -> bool {
             row("Type", ext.to_string_lossy().to_uppercase());
         }
         match &facts {
-            Some(f) => {
+            Some(Some(f)) => {
                 row("Size", content::size_text(f.size));
                 if let Some(m) = &f.modified {
                     row("Modified", m.clone());
                 }
             }
-            None => row("Size", tr("The file could not be read.").to_string()),
+            Some(None) => row("Size", tr("The file could not be read.").to_string()),
+            // (being looked up: the rows it will have, the values still to come)
+            None => {
+                row("Size", "…".to_string());
+                row("Modified", "…".to_string());
+            }
         }
         if let Some(folder) = path.parent() {
             row(
@@ -974,7 +1260,7 @@ pub fn other_view(ui: &mut egui::Ui, path: &Path, p: &Pal) -> bool {
         ui.add_space(18.0);
         open = ui
             .add_enabled(
-                facts.is_some(),
+                matches!(facts, Some(Some(_))),
                 egui::Button::new(tr("Open in default app")),
             )
             .on_hover_text(tr("Opens the file in the program your system uses for it."))
@@ -992,25 +1278,31 @@ mod tests {
         notes_core::test_hooks::TestDir::new(&format!("nv-gui-files-{name}"))
     }
 
-    /// All that is shown in a frame of `add`, as the labels have it.
+    /// All that is shown in a frame of `add`, as the labels have it, once what it reads is
+    /// read (`frame`).
     fn texts(add: impl FnMut(&mut egui::Ui)) -> Vec<String> {
         let ctx = egui::Context::default();
         let mut add = add;
-        let mut seen = vec![];
+        frame(&ctx, &mut add);
+        crate::loads::settle();
         // (twice: a table sizes its columns in the first frame)
-        for _ in 0..2 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(900.0, 600.0),
-                )),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| add(ui));
-            out.textures_delta.clear();
-            seen.clear();
-            out.shapes.iter().for_each(|s| collect(&s.shape, &mut seen));
-        }
+        frame(&ctx, &mut add);
+        frame(&ctx, &mut add)
+    }
+
+    /// All that is shown in a frame of `add`, as the labels have it.
+    fn frame(ctx: &egui::Context, add: &mut impl FnMut(&mut egui::Ui)) -> Vec<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(900.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| add(ui));
+        out.textures_delta.clear();
+        let mut seen = vec![];
+        out.shapes.iter().for_each(|s| collect(&s.shape, &mut seen));
         seen
     }
 
@@ -1208,7 +1500,7 @@ mod tests {
         let p = crate::md::pal(false);
         let resolve = |_: &str| None;
         let seen = texts(|ui| {
-            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve);
+            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve, &crate::md::NoTexts);
             document_view(ui, &doc, &rx, 600.0, 16.0, &mut vec![]);
         });
         assert!(
@@ -1225,7 +1517,7 @@ mod tests {
                     .any(|t| t.contains("could not be found") || t.contains("image1")),
             "{seen:?}"
         );
-        let held = document(&egui::Context::default(), &doc);
+        let held = document(&egui::Context::default(), &doc).expect("read before");
         let held = held.as_ref().as_ref().unwrap();
         assert_eq!(held.pictures.keys().collect::<Vec<_>>(), ["image1.png"]);
         assert!(
@@ -1233,7 +1525,7 @@ mod tests {
                 && held.pictures["image1.png"].ends_with("/image1.png")
         );
         let seen = texts(|ui| {
-            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve);
+            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve, &crate::md::NoTexts);
             document_embed(ui, &doc, &rx, &mut vec![]);
             document_embed(ui, &bad, &rx, &mut vec![]);
         });
@@ -1247,7 +1539,7 @@ mod tests {
         let deck = d.join("Talk.pptx");
         std::fs::write(&deck, content::pptx::fixture::sample()).unwrap();
         let seen = texts(|ui| {
-            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve);
+            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve, &crate::md::NoTexts);
             document_view(ui, &deck, &rx, 600.0, 16.0, &mut vec![]);
         });
         assert!(

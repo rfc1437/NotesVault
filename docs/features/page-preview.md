@@ -11,7 +11,11 @@ be held.
 | a note | its name and its first lines; scroll for more |
 | a heading or block (`[[Note#Heading]]`) | that section |
 | a picture | the picture |
+| a text file (CSV, JSON, code, …) | its text; *Loading…* while it is read |
+| another file | its name |
 | a note that does not exist | *Not created yet* |
+
+The preview shows the note as it is in the app, also with changes that are not saved yet.
 
 Click the link to open the note.
 

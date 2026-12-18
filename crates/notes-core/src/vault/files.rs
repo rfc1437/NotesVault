@@ -150,6 +150,12 @@ impl Vault {
         // open canvases and bases: what is held of them must still be what is on disk
         let checked = self.check_open_docs(docs);
         fx.extend(checked);
+        // the other files that changed on disk: what shows them reads them anew
+        for rel in self.take_restated() {
+            if !self.known.contains_key(&rel) {
+                fx.push(Effect::FileChanged(rel));
+            }
+        }
         // told once, after the last read: what is shown follows the vault as it is at the end
         // (after a move, say, that came between two reads)
         fx.retain(|e| *e != Effect::Rescanned);

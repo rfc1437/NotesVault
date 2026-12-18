@@ -21,6 +21,10 @@ changes a file.
 Click the file in the file list. Above its text a line says what it is, how many lines (or
 rows) it has and how it is encoded.
 
+The file is read beside the window, which goes on answering meanwhile: until it is read, the
+tab or the embed says *Loading…* (an embed in the room it can take). Once read, the file is
+kept as it is until it changes on disk.
+
 - The lines are numbered. Scroll in both directions; a long line is not wrapped.
 - Text can be selected and copied. The line numbers are left out of a selection.
 - Keys, strings, numbers, comments and the names of XML elements each have their colour.

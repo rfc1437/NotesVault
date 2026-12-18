@@ -59,7 +59,9 @@ pub enum Effect {
     /// and the changes made there are dropped (`Docs::reload`). Where that text is no canvas
     /// or base, the view keeps what it shows; the file is marked unreadable and never written.
     DocReloaded(PathBuf),
-    /// A file that is no note, canvas or base changed on disk: what is shown of it is read anew.
+    /// A file that is no note, and no canvas or base held open (`DocReloaded` tells of
+    /// those), changed on disk: what is shown of it is read anew (also a canvas or base
+    /// embedded in a note).
     FileChanged(PathBuf),
     /// The open canvases and bases at this path or inside it are gone from disk, and no edit
     /// of them waits: nothing more is held of them, their views go too (`Docs::forget`).
@@ -644,14 +646,16 @@ impl Vault {
         }
         self.written
             .insert(rel.to_path_buf(), (text.to_string(), saved_now()));
+        // the file has another size and time now: what is known of it is looked up here,
+        // once, and not by what draws it (`file_facts`)
+        self.restat(rel);
         if self.note(rel).is_some() {
-            // the file has another size and time now: the row Bases made of this note before
-            // the write (the edit came first, the autosave later) is read anew
-            // (a saved .base or canvas gets its row anew when the watcher reports the write:
-            // see `outside_change`)
+            // the row Bases made of this note before the write (the edit came first, the
+            // autosave later) is made anew
             self.edited(rel);
-        } else if self.watch.is_none() {
-            // (no report will come: what it would have brought for this file is done here)
+        } else {
+            // a saved .base or canvas: its row is another one now, not only once the watcher
+            // reports the write (`outside_change`, which does it again)
             self.file_changed();
         }
         true
@@ -808,6 +812,8 @@ impl Vault {
     /// Another program can have replaced it with a text as long and put its time back.
     pub fn forget_stamps(&mut self) {
         self.notes.iter_mut().for_each(|n| n.stamp = None);
+        // (and every other file is read anew where it is shown)
+        self.restate_all = true;
     }
 
     /// Take the change notifications the system delivered, once a burst has settled, and
@@ -869,16 +875,22 @@ impl Vault {
         let listed = |paths: &[PathBuf]| paths.binary_search_by(|p| p.as_path().cmp(rel)).is_ok();
         let folder = listed(&self.folders);
         let known = self.note(rel).is_some() || listed(&self.files) || folder;
+        // (one look at what is there: what kind of entry, and what is known of a file)
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::bump(&crate::test_hooks::FILE_STATS);
+        let meta = fs::metadata(&abs).ok();
         // a folder where a file was listed, or a file where a folder was, is another entry
-        if abs.is_dir() {
+        if meta.as_ref().is_some_and(|m| m.is_dir()) {
             return !folder;
         }
-        if !abs.is_file() {
+        let Some(meta) = meta.filter(|m| m.is_file()) else {
             return known;
-        }
+        };
         if !known || folder {
             return true;
         }
+        // its size and times are other ones now (Bases list them; the window says them)
+        self.set_facts(rel, Some(crate::note::FileFacts::of(&meta)));
         let s = rel_str(rel).to_lowercase();
         if s.ends_with(".md") {
             let Ok(text) = read_text(&abs) else {
@@ -901,14 +913,19 @@ impl Vault {
                     .is_some_and(|(_, t)| saved_for(*t) < JUST_SAVED);
             if editing_here {
                 self.conflict(rel, fx);
+                self.edited(rel); // (the row Bases has of it: its time is another one)
             } else {
                 self.reload_note_into(rel, text, fx);
             }
         } else {
-            if s.ends_with(".canvas") || s.ends_with(".base") || crate::script::is_script(rel) {
+            let doc =
+                s.ends_with(".canvas") || s.ends_with(".base") || crate::script::is_script(rel);
+            if doc && self.known.contains_key(rel) {
+                // its tab takes the new text (`DocReloaded`), or asks (a conflict)
                 self.check_doc(rel, docs, fx);
             } else {
-                // a picture or other attachment: show the new one next time
+                // a picture or other attachment, or a canvas or base no tab holds (shown
+                // embedded in a note): show the new one next time
                 fx.push(Effect::FileChanged(rel.to_path_buf()));
             }
             // Bases list it with its size and times, which are other ones now.
@@ -1111,9 +1128,14 @@ impl Vault {
         match read_text(&v.join(rel)) {
             Ok(text) if self.note(rel).is_some() => {
                 self.unreadable.retain(|p| p != rel);
+                self.restat(rel); // (its size and times are the file's now: `edited` follows)
                 self.reload_note_into(rel, text, fx);
             }
-            Ok(text) => self.reload_doc(rel, text, docs, fx),
+            Ok(text) => {
+                self.restat(rel);
+                self.file_changed(); // (its row in the index of Bases)
+                self.reload_doc(rel, text, docs, fx)
+            }
             Err(e) => {
                 // nothing to take: the version here stays, held back, and the question stays open
                 fx.push(failed(

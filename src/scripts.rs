@@ -260,7 +260,7 @@ impl App {
                         let resolve = |t: &str| self.core.vault.resolve(t);
                         let rx = Rx {
                             lines: &lines,
-                            ..Rx::new(p, size, vault, &resolve)
+                            ..Rx::new(p, size, vault, &resolve, &self.core.vault)
                         };
                         md::render(ui, &lines, 0, &rx, &mut clicks);
                         ui.add_space(60.0);

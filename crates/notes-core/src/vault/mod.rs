@@ -5,7 +5,7 @@
 //! the frontend keeps what it shows beside it (open canvases and bases: see `Docs`) up to date
 //! from what that tells (`Effect`).
 use crate::index::{NoteIndex, find_note};
-use crate::note::{Note, reconcile_saved_notes, scan};
+use crate::note::{FileFacts, Note, reconcile_saved_notes, scan};
 use crate::paths::rel_str;
 use crate::watch::Watch;
 use std::cell::RefCell;
@@ -231,6 +231,15 @@ pub struct Vault {
     pub config: Config,
     notes: Vec<Note>,
     pub files: Vec<PathBuf>,
+    /// what is known of each of `files` (`file_facts`): as the scan found it, and since then
+    /// as a save here or a report of the watcher found it
+    facts: HashMap<PathBuf, FileFacts>,
+    /// files that are no notes and that a scan found changed (other size or times than the
+    /// scan before; every one after `forget_stamps`): told of by the next `refresh`
+    /// (`Effect::FileChanged`), so that what shows them reads them anew
+    restated: Vec<PathBuf>,
+    /// trust nothing remembered of the files: the next scan finds every one changed
+    restate_all: bool,
     pub folders: Vec<PathBuf>,
     /// notes, canvases and bases whose text is not on disk yet, each with the time its save is
     /// due. An entry leaves only when the text is written, put into a draft, or given up by
@@ -313,6 +322,9 @@ impl Default for Vault {
             config: Config::default(),
             notes: vec![],
             files: vec![],
+            facts: HashMap::new(),
+            restated: vec![],
+            restate_all: false,
             folders: vec![],
             dirty: HashMap::new(),
             watch: None,
@@ -384,6 +396,8 @@ impl Vault {
         self.unreadable.clear();
         self.blind.clear();
         self.files.clear(); // (a folder of this vault that cannot be listed keeps nothing of the last one)
+        self.facts.clear();
+        self.restated.clear();
         self.folders.clear();
     }
 
@@ -472,6 +486,20 @@ impl Vault {
             &mut had,
         );
         let blind = found.blind;
+        let old_facts = std::mem::replace(&mut self.facts, found.facts);
+        // what changed of the files that are no notes (a pull, a sync, a reload): what shows
+        // them reads them anew; an unchanged one is kept as read (R2)
+        let all = std::mem::take(&mut self.restate_all);
+        self.restated.extend(
+            found
+                .files
+                .iter()
+                .filter(|f| match (old_facts.get(*f), self.facts.get(*f)) {
+                    (Some(old), Some(new)) => all || old != new,
+                    (_, new) => all && new.is_some(),
+                })
+                .cloned(),
+        );
         (self.notes, self.files, self.folders) = (found.notes, found.files, found.folders);
         self.unreadable.extend(found.unreadable);
         // What could not be listed this time stays as it was last seen: its notes with their
@@ -484,6 +512,8 @@ impl Vault {
                 .extend(had.drain().map(|(_, n)| n).filter(|n| under(&n.rel)));
             self.files
                 .extend(old_files.into_iter().filter(|f| under(f)));
+            self.facts
+                .extend(old_facts.into_iter().filter(|(f, _)| under(f)));
             self.folders.extend(
                 old_folders
                     .into_iter()
@@ -535,6 +565,45 @@ impl Vault {
     /// The notes, sorted by their paths (lower case).
     pub fn notes(&self) -> &[Note] {
         &self.notes
+    }
+
+    /// What is known of the file at `rel` (a note or another file) without asking the disk:
+    /// its size and times as last looked at (`FileFacts`). None: no such file is listed, or
+    /// nothing could be learnt of it.
+    pub fn file_facts(&self, rel: &Path) -> Option<FileFacts> {
+        match self.note(rel) {
+            Some(n) => n.facts,
+            None => self.facts.get(rel).copied(),
+        }
+    }
+
+    /// Look at the file at `rel` again (it was written here, or reported as changed): what
+    /// is known of it (`file_facts`) is what it is now. One look at the disk, in the call
+    /// that wrote or took in the change, never in drawing.
+    pub(super) fn restat(&mut self, rel: &Path) {
+        let Some(v) = self.dir() else { return };
+        let facts = FileFacts::read(&v.join(rel));
+        self.set_facts(rel, facts);
+    }
+
+    /// What is known of the file at `rel` is `facts` now.
+    fn set_facts(&mut self, rel: &Path, facts: Option<FileFacts>) {
+        if let Some(n) = self.note_mut(rel) {
+            n.facts = facts;
+        } else if let Some(f) = facts {
+            self.facts.insert(rel.to_path_buf(), f);
+        } else {
+            self.facts.remove(rel);
+        }
+    }
+
+    /// The files that are no notes found changed since they were last told of
+    /// (`Effect::FileChanged`, by `refresh`).
+    pub(super) fn take_restated(&mut self) -> Vec<PathBuf> {
+        let mut changed = std::mem::take(&mut self.restated);
+        changed.sort();
+        changed.dedup();
+        changed
     }
 
     /// The open canvases and bases as last read from or written to disk.

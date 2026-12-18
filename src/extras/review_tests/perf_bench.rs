@@ -75,10 +75,11 @@ impl Bench {
     }
 
     /// Frames until the pictures, drawings and pages are loaded (the loaders work on threads
-    /// of their own): not measured.
+    /// of their own), and the files the views read (`loads::settle`): not measured.
     fn settle(&mut self) {
         for _ in 0..30 {
             self.frame(vec![]);
+            crate::loads::settle();
             std::thread::sleep(Duration::from_millis(5));
         }
     }

@@ -1220,7 +1220,15 @@ fn file_size_and_time_in_the_index_follow_an_autosave_that_came_after_it() {
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(3 * 86400))
         .unwrap();
+    // (as a report of the watcher has it read: the vault knows the file's time from then on)
+    app.rescan();
     let rel = std::path::Path::new("A.md");
+    assert!(
+        app.core.vault.base_index().rows[0].mtime.unwrap()
+            < notes_core::bases::to_datetime(Ok(SystemTime::now() - Duration::from_secs(86400)))
+                .unwrap(),
+        "the backdated time"
+    );
     let old = app.core.vault.base_index().rows[0].mtime.unwrap();
     // typed in the editor; a base is drawn before the autosave has written it
     app.set_text(rel, "a much longer text".into());

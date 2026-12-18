@@ -2,6 +2,10 @@
 //! coming out of a base view. The file index formulas run on is the core's (`Vault::base_index`).
 use super::*;
 
+/// What the bases embedded in notes keep between frames (their view, their scroll place),
+/// by note, base and view.
+pub(crate) type EmbedStates = std::rc::Rc<std::cell::RefCell<HashMap<String, bases::ui::BaseUi>>>;
+
 /// Where the user wants an export saved (asked in a dialog).
 fn ask_csv(name: &str) -> Option<PathBuf> {
     #[cfg(test)]
@@ -90,19 +94,28 @@ impl App {
     }
 
     /// Draws bases embedded in the note `rel` (code blocks and ![[File.base]]); read-only views.
+    /// The index of the vault's files for Bases is asked for only when a base is drawn, and
+    /// once per frame (`Vault::base_index`): a note without a base asks nothing of it.
+    /// (Parts of the app, not the app: Live Preview draws with it while it changes the rest.)
     pub(crate) fn embed_base_fn<'a>(
-        &mut self,
+        vault: &'a notes_core::vault::Vault,
+        states: &EmbedStates,
+        keys: bool,
         rel: &Path,
-        vault: &Path,
+        folder: &Path,
         p: &'a md::Pal,
     ) -> impl Fn(&mut egui::Ui, &str, Option<&str>, &mut Vec<Click>) + 'a {
-        let ix = self.core.vault.base_index();
-        let this = ix.rel_index(rel);
-        let states = self.embed_states.clone();
-        let vault = vault.to_path_buf();
-        let note = rel_str(rel);
-        let keys = self.keys_here;
+        let ix = std::cell::OnceCell::new();
+        let rel = rel.to_path_buf();
+        let states = states.clone();
+        let folder = folder.to_path_buf();
+        let note = rel_str(&rel);
         move |ui: &mut egui::Ui, yaml: &str, view: Option<&str>, clicks: &mut Vec<Click>| {
+            let (ix, this) = ix.get_or_init(|| {
+                let ix = vault.base_index();
+                let this = ix.rel_index(&rel);
+                (ix, this)
+            });
             let mut b = bases::Base::parse(yaml);
             let key = format!("{note}\u{1}{yaml}\u{1}{}", view.unwrap_or(""));
             let mut map = states.borrow_mut();
@@ -111,9 +124,9 @@ impl App {
             if fresh && let Some(v) = view {
                 st.view = b.views.iter().position(|x| x.name == v).unwrap_or(0);
             }
-            bases::ui::set_vault(&vault);
+            bases::ui::set_vault(&folder);
             ui.push_id(("embedded-base", yaml.len(), view), |ui| {
-                for o in bases::ui::show(ui, &mut b, st, &ix, this, "", p, true, keys) {
+                for o in bases::ui::show(ui, &mut b, st, ix, *this, "", p, true, keys) {
                     match o {
                         bases::ui::Out::Open(path, _) => clicks.push(Click::Open(path)),
                         bases::ui::Out::ExportCsv(csv) => clicks.push(Click::ExportCsv(csv)),
