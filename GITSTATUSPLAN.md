@@ -1,7 +1,9 @@
 # Git status: remote changes that wait to be pulled — the plan
 
-**Status:** steps 1–5 and §8 are done on Windows (window and terminal, with their docs).
-Step 6 (iPhone and iPad) is open: start with §9 **Left open by steps 1–5**.
+**Status (2026-12-18):** steps 1–5 and §8 are done (window and terminal, with their docs);
+§2–§8 below are kept as the record of what was built. **Only step 6 (iPhone and iPad) is
+open**, and it needs the Apple tools. What is still to do is the list of boxes in §9
+**Still to do**: one decision, then the bridge, the Swift app, and the docs.
 
 Today a remote is only asked when the user runs Fetch, Pull or Push. Nothing fetches by
 itself, and besides `↓n` in the Git panel nothing shows that commits wait. This plan adds a
@@ -12,11 +14,11 @@ Written for whoever implements it, step by step. [AGENTS.md](AGENTS.md) holds fo
 it: core/UI split through commands, a palette entry per command, TUI parity (gaps into
 [TUIGAP.md](TUIGAP.md)), README and `docs/` current, the clippy gate.
 
-Steps 1–5 are desktop and terminal. Step 6 (iPhone and iPad) is last and separate: the
-Apple tools are not at hand now. Steps 1–5 must keep `notes-ios` compiling (the clippy gate
+Steps 1–5 are desktop and terminal, and done. Step 6 (iPhone and iPad) is last and
+separate: it needs the Apple tools. Steps 1–5 had to keep `notes-ios` compiling (the clippy gate
 is `--workspace`): new `Command`/`Effect` variants get the smallest mapping there, nothing more.
 
-## 0. How this plan is run
+## 0. How steps 1–5 were run (done)
 
 Agents own every task of steps 1–5 and §8, on Windows; no task waits for a person. The
 person comes in once, at the end, to try the finished Windows build.
@@ -204,17 +206,72 @@ file: `repo::compare` takes a rev of the form `a..b`, the tab is titled `Note.md
 An added file shows as all added, a deleted one as all removed. Tests beside those of the
 existing diff tab, window and terminal.
 
-## 9. Step 6 — iPhone and iPad (not part of this run; needs the Apple tools)
+## 9. Step 6 — iPhone and iPad (open; needs the Apple tools)
 
-The core of steps 1–2 does the work; this step bridges and draws it.
+The core of steps 1–2 does the work; this step bridges and draws it. Nothing of it is
+begun but the bindings (see **Done** below): `notes-ios` knows `Command::GitCheck` and
+nothing else of the remote changes, and `apple/Sources` has nothing of them.
 
-**Left open by steps 1–5 (do these first).**
+### Still to do
 
-- `apple/Generated` is out of date since step 1: `Command::GitCheck` was added to the
-  uniffi command enum of `notes-ios` (its palette test demands every catalogue command;
-  the counts there went 53 → 54 and 17 → 18). Run `apple/generate_bindings.bash` before
-  anything else, and build the Swift app once to see that it still compiles: a `switch`
-  over the commands may need the new case.
+In this order. The notes under **Left open by steps 1–5** and the lists under **Bridge**
+and **Swift** say how; tick a box here when its part is committed.
+
+**Decide first**
+
+- [ ] Periodic checks on iOS. Today the core checks every `git_fetch_minutes` while the app
+  is in the foreground (see the third note below), though this plan says "No timer". Either
+  keep it and say so in `IPHONEGAP.md`, or leave the periodic checks out on iOS
+  (`cfg(target_os = "ios")` in `Git::schedule`, or a flag the bridge sets).
+
+**Bridge (`crates/notes-ios`)**
+
+- [ ] `Effect::GitIncoming { commits, files, clashes, upstream }` gets its mapping (today
+  `command.rs` drops it with `return None`).
+- [ ] `NotesApp::foreground()` runs `check(announce: true)` where `git_auto_fetch` is on.
+- [ ] The rows and the Git view carry what waits: the `Mark` on `TreeRow`, and
+  `GitView.incoming`, `.clashes`, `.checking`, `.checked`, `.check_failed`.
+- [ ] `notes_core::git::incoming_said` and `Sync::said` are bridged, so that Swift writes
+  no text of its own.
+- [ ] `Pref::GitAutoFetch` in the bridge's own `Pref` enum, and in its mapping back.
+- [ ] A tap on an incoming row opens `Tab::Diff { rel, rev: Some(Repo::incoming_rev()) }`,
+  only where the file is in the vault.
+- [ ] Tests in `src/tests/git.rs`: foreground checks and announces; rows carry the marks.
+- [ ] `apple/generate_bindings.bash` once more, after all of the above.
+
+**Swift (`apple/Sources/App`)**
+
+- [ ] The alert for what waits: **Pull**, **Show changes**, **Later**; the commit-first
+  message in place of **Pull** where `!git.canPull`.
+- [ ] Pull to refresh on the file list (`.gitCheck`).
+- [ ] `↓` in blue and `↕` in red on the rows of the tree, the folder's dot in the colour
+  of its mark.
+- [ ] The Git panel: the checked line, the two groups, the tap that opens the incoming diff.
+- [ ] `↓n` on the branch button that opens the Git sheet.
+- [ ] Settings: the switch **Check the remote in the background** (no interval).
+- [ ] UI tests in `apple/Tests/UI/GitTests.swift`: the alert at start and on foreground,
+  the gesture, pull from the alert, row marks.
+
+**Docs**
+
+- [ ] `IPHONEGAP.md`: the alert in place of the card, and what was decided on periodic checks.
+- [ ] `docs/advanced/iphone.md`: remote changes on the iPhone and iPad, with screenshots
+  (`apple/sim.bash`).
+- [ ] `docs/features/git.md`: say that the iPhone and iPad show them too.
+- [ ] `PRIVACY.md`: the iPhone and iPad section names the switch once it exists.
+- [ ] Then set the **Status** at the top to done, or remove this plan.
+
+**Done**
+
+- [x] `apple/Generated` written again for `Command::GitCheck` (commit `6ff6d0c`). Until
+  then every git command after it in the enum was sent under its neighbour's number.
+
+### Left open by steps 1–5 (the notes the tasks above rest on)
+
+- `Command::GitCheck` was added to the uniffi command enum of `notes-ios` in step 1 (its
+  palette test demands every catalogue command; the counts there went 53 → 54 and
+  17 → 18). The bindings are written again for it (see **Done**); a `switch` over the
+  commands in Swift may still want the new case where it is to do something.
 - `notes-ios` drops `Effect::GitIncoming` for now, and `Host::check` is not called from
   it. Both get their real mapping below.
 - Since step 2 the core checks the remote by itself in `notes-ios` too, as it does
@@ -259,6 +316,8 @@ The core of steps 1–2 does the work; this step bridges and draws it.
   these up to date with step 6.
 - Whatever later steps add to `notes-ios` in the same smallest way (new `Command`, `Effect`
   or `Pref` variants, new fields the bridge copies) is listed here by the step that adds it.
+
+### How it is to be built
 
 **Bridge (`crates/notes-ios`, then `apple/generate_bindings.bash`).**
 
