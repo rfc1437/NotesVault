@@ -160,3 +160,49 @@ fn the_closed_left_sidebar_is_shown_while_the_pointer_is_on_the_ribbon() {
     }
     assert_eq!(app.current(), Some(PathBuf::from("Beta.md")));
 }
+
+/// Dragging the edge of the left sidebar to its narrowest moves that edge alone: the text of
+/// the note, which comes to lie where the drag began, is not opened and nothing in it is
+/// selected, and the sidebar goes on following the pointer.
+#[test]
+fn resizing_the_left_sidebar_opens_no_block_of_the_note() {
+    let text = "word ".repeat(800);
+    let (_vault, mut app) = Vault::open("narrow-resize", &[("Alpha.md", text.as_bytes())]);
+    app.open(PathBuf::from("Alpha.md"), false);
+    let ctx = egui::Context::default();
+    let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for _ in 0..3 {
+        frame(&mut app, &ctx, 1900.0, None);
+    }
+    assert!(app.left && app.live_edit.is_none());
+    let wide = app.left_w;
+    let edge = Pos2::new(37.0 + wide, 300.0);
+    frame(&mut app, &ctx, 1900.0, Some(edge));
+    frame_with(&mut app, &ctx, 1900.0, vec![button(edge, true)]);
+    // (well past the narrowest, as a hand does)
+    let mut at = edge;
+    for _ in 0..10 {
+        at.x -= 25.0;
+        frame(&mut app, &ctx, 1900.0, Some(at));
+    }
+    assert_eq!(app.left_w, 180.0, "the sidebar is at its narrowest");
+    assert!(app.live_edit.is_none(), "no block was opened by the drag");
+    // back out again: the edge still follows the pointer
+    for _ in 0..6 {
+        at.x += 25.0;
+        frame(&mut app, &ctx, 1900.0, Some(at));
+    }
+    frame_with(&mut app, &ctx, 1900.0, vec![button(at, false)]);
+    frame(&mut app, &ctx, 1900.0, None);
+    assert!(app.live_edit.is_none());
+    assert!(
+        app.left_w > 180.0 && app.left_w < wide,
+        "the drag went on resizing: {}",
+        app.left_w
+    );
+}

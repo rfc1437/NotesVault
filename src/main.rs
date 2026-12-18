@@ -2314,6 +2314,22 @@ impl App {
         let live_id = self.editor_id(ui.ctx(), "live", rel);
         // rendered text is not selectable here: dragging over a block opens it and selects in the editor
         ui.style_mut().interaction.selectable_labels = false;
+        // (a drag is one over a block only if the button went down on that block: the drag of
+        // a sidebar's edge moves the text under the place it began at, and is not one)
+        let press_id = live_id.with("press");
+        let in_view =
+            |o: Pos2| ui.ctx().layer_id_at(o) == Some(ui.layer_id()) && ui.clip_rect().contains(o);
+        let pressed_at = ui
+            .input(|i| {
+                i.pointer
+                    .primary_pressed()
+                    .then(|| i.pointer.press_origin())
+                    .flatten()
+            })
+            .filter(|o| in_view(*o));
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            ui.data_mut(|d| d.insert_temp(press_id, false));
+        }
         let drag_from = ui
             .input(|i| {
                 if i.pointer.primary_down() && i.pointer.is_decidedly_dragging() {
@@ -2325,8 +2341,8 @@ impl App {
             .filter(|o| {
                 !focus
                     && ui.ctx().dragged_id() != Some(live_id)
-                    && ui.ctx().layer_id_at(*o) == Some(ui.layer_id())
-                    && ui.clip_rect().contains(*o)
+                    && in_view(*o)
+                    && ui.data(|d| d.get_temp(press_id)) == Some(true)
             });
         // the selection runs on into the neighbouring blocks: the editor grows over them,
         // so the selected text is always one continuous piece of Markdown
@@ -2483,6 +2499,9 @@ impl App {
             {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = ui.input(|i| i.pointer.interact_pos()).map(at);
+            }
+            if pressed_at.is_some_and(|o| r.rect.expand2(Vec2::new(0.0, 3.0)).contains(o)) {
+                ui.data_mut(|d| d.insert_temp(press_id, true));
             }
             if let Some(o) =
                 drag_from.filter(|o| !is_base && r.rect.expand2(Vec2::new(0.0, 3.0)).contains(*o))
