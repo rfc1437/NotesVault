@@ -50,6 +50,10 @@ Each done step has its "Built" note under the step, with what is left of it.
 | opening the vault / rescan / reread | 112 / 99 / 99 | 121 / 100 / 100 | in the frame: step 4 |
 | rename of Hub | 1,206–1,615 | 1,170 | in the frame: step 4 |
 
+On macOS (M5 Max) the baseline for 2.7 and later is under
+[Measured on a third machine](#measured-on-a-third-machine-macos-after-step-26); two tests
+of the Search list failed there by a pixel and were set right in `c78ba68`.
+
 **To take it up on another machine:**
 
 1. `cargo test --workspace --locked` must pass before anything else.
@@ -565,6 +569,46 @@ What follows from it:
   one: either this system's scan, or what the scan takes or the counters count since step 1
   (the file facts of 1.3). Not yet found which. The rename counts 15,065 against 8,047, by
   the same change or by the snapshots now counted.
+
+#### Measured on a third machine, macOS, after step 2.6
+
+The baseline for steps 2.7 and later where the work goes on on this machine, at commit
+`c78ba68`. Release build, macOS on an Apple M5 Max (arm64, APFS), the machine not idle (load
+4–5 of its cores); the same window, vault and note. Two runs, which agree within 3 % but for
+the rescan. The text is laid out in the system's font (SF), not Noto as on Linux.
+
+| Scenario | Run 1, median ms | Run 2, median ms |
+|---|---:|---:|
+| Live Preview, at rest / typing / scrolling | 4.8 / 6.2 / 4.8 | 4.8 / 6.2 / 4.7 |
+| sidebar drag, width follows / fixed at 700 | 31.8 / 5.8 | 31.0 / 5.7 |
+| reading view, at rest / drag, width follows | 5.9 / 31.7 | 6.0 / 31.6 |
+| opening the note, first frame / frames while pictures load | 76.0 / 5.2 | 75.0 / 5.1 |
+| jump to a heading, first frame | 5.6 | 5.4 |
+| "Plain", Live: first frame / at rest / drag | 25.0 / 3.6 / 26.4 | 25.3 / 3.6 / 26.6 |
+| only tables / pictures / SVGs / Mermaid: at rest | 5.1 / 3.7 / 3.5 / 3.6 | 5.3 / 3.5 / 3.5 / 3.6 |
+| the same: drag, width follows | 29.2 / 26.6 / 26.6 / 26.4 | 28.9 / 26.1 / 26.4 / 26.4 |
+| the note at rest: no panel / Outline / Backlinks / Tags | 5.7 / 5.7 / 5.8 / 8.3 | 5.5 / 5.5 / 5.9 / 8.3 |
+| Hub, Backlinks open (1,000 link lines), at rest / typing | 6.9 / 6.8 | 6.6 / 6.7 |
+| Search: a letter of the query / the frame the result comes in / after | 6.8 / 15.2 / 7.7 | 7.0 / 15.3 / 7.5 |
+| Search open, at rest / typing in the note | 5.3 / 6.8 | 5.4 / 6.9 |
+| Search on its thread: texts copied / searched | 1.0 / 5.8 | 1.0 / 5.7 |
+| one run of a base view / base tab first frame / at rest | 2.7 / 1.7 / 0.22 | 2.7 / 1.6 / 0.22 |
+| base index: copied in the frame / read on its thread | 3.0 / 41.4 | 2.7 / 40.6 |
+| opening the vault / rescan / reread | 143 / 140 / 139 | 142 / 162 / 138 |
+| first frame after a rescan / reread | 28.4 / 15.2 | 25.5 / 15.2 |
+| autosave of the 99 KB note | 5.9 | 6.2 |
+| rename of Hub (1,000 linking notes) | 10,002 | 9,971 |
+
+What follows from it:
+
+- **The same scenarios are over the budgets as on Linux**: the drag where the width follows
+  (26 ms for the text alone), opening the note (75 ms), the first frame after a rescan, and
+  everything of step 4. Tags open cost 2.6–2.8 ms a frame (step 2.7).
+- **The rename takes 10 s here**, against 1.2–1.6 s on Linux, with the same 15,065 file
+  calls: the disk's work in the frame costs most on this system, which speaks for step 4.3.
+  Autosave is 6 ms (Linux 2–3).
+- **A rescan counts 8,069 file calls here too**: the two calls a note are not the Linux
+  system's; left are the file facts of 1.3 or the counters.
 
 ### 1. Take the disk out of drawing (A4, B2, E1)
 
