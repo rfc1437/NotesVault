@@ -26,18 +26,7 @@ impl Window {
         app: &mut App,
         events: Vec<egui::Event>,
     ) -> (Vec<(String, Rect)>, Vec<String>) {
-        let mut input = egui::RawInput {
-            focused: true,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
-            events,
-            ..Default::default()
-        };
-        // (what the window's raw input hook does for Bases; its trackpad coasting is not wanted)
-        app.base_keys_hook(&self.ctx, &mut input);
-        let mut out = self
-            .ctx
-            .run_ui(input, |ui| eframe::App::ui(app, ui, &mut self.frame));
-        out.textures_delta.clear();
+        let out = self.frame(app, events);
         let copied = (out.platform_output.commands.iter())
             .filter_map(|c| match c {
                 egui::OutputCommand::CopyText(t) => Some(t.clone()),
@@ -55,6 +44,35 @@ impl Window {
             })
             .collect();
         (texts, copied)
+    }
+
+    /// One frame of the whole app: all it gave.
+    fn frame(&mut self, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            focused: true,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        // (what the window's raw input hook does for Bases; its trackpad coasting is not wanted)
+        app.base_keys_hook(&self.ctx, &mut input);
+        let mut out = self
+            .ctx
+            .run_ui(input, |ui| eframe::App::ui(app, ui, &mut self.frame));
+        out.textures_delta.clear();
+        out
+    }
+
+    /// Where `needle` is painted (`md::painted`), the window standing still.
+    pub(super) fn painted(&mut self, app: &mut App, needle: &str) -> Rect {
+        self.run(app, vec![]);
+        md::painted(&self.frame(app, vec![]).shapes, needle)
+    }
+
+    /// A point a little inside the first character of `needle` (`md::painted_at`).
+    pub(super) fn at(&mut self, app: &mut App, needle: &str) -> Pos2 {
+        self.run(app, vec![]);
+        md::painted_at(&self.frame(app, vec![]).shapes, needle)
     }
 
     pub(super) fn click(&mut self, app: &mut App, pos: Pos2) {
@@ -88,10 +106,11 @@ impl Window {
             .iter()
             .filter(|(t, at)| t == label && over.is_none_or(|r| r.contains_rect(*at)))
             .max_by(|a, b| a.1.area().total_cmp(&b.1.area()));
-        let pos = largest
-            .unwrap_or_else(|| panic!("“{label}” is not shown"))
-            .1
-            .center();
+        // (or a piece of a text: a span of a paragraph)
+        let pos = match largest {
+            Some((_, at)) => at.center(),
+            None => self.painted(app, label).center(),
+        };
         self.click(app, pos);
     }
 
@@ -977,22 +996,6 @@ fn live_panes_on_one_note_each_select_and_type_in_their_own_block() {
     assert_eq!(app.selected_range(&ctx), Some((0, 5)));
 }
 
-/// Where the text `label` is painted: once, or the test stops.
-fn painted(shown: &[(String, Rect)], label: &str) -> Rect {
-    let found: Vec<Rect> = shown
-        .iter()
-        .filter(|(t, _)| t == label)
-        .map(|(_, r)| *r)
-        .collect();
-    assert_eq!(
-        found.len(),
-        1,
-        "“{label}” in {:?}",
-        shown.iter().map(|(t, _)| t).collect::<Vec<_>>()
-    );
-    found[0]
-}
-
 /// The files of a vault, by name.
 fn files_of(vault: &Vault) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(&vault.0)
@@ -1043,10 +1046,10 @@ fn a_link_with_a_label_in_a_table_is_one_cell_and_a_click_opens_its_note() {
             mode,
         );
         let (title, value, one, link) = (
-            painted(&shown, "Title"),
-            painted(&shown, "Value"),
-            painted(&shown, "one"),
-            painted(&shown, "Read this"),
+            win.painted(&mut app, "Title"),
+            win.painted(&mut app, "Value"),
+            win.painted(&mut app, "one"),
+            win.painted(&mut app, "Read this"),
         );
         assert!(
             one_column(title, one) && one_column(value, link) && !one_column(one, link),
@@ -1110,9 +1113,9 @@ fn the_cells_of_a_table_are_drawn_split_at_the_pipes_that_are_not_escaped() {
     let text = "| Title | Value | More |\n|:--|--:|:-:|\n| a \\| b | `x\\|y` | [[Book#Part\\|p \\| q]] |\n| C:\\\\| end\\\\\\| | C:\\dir\\ |\n|| mid ||\n| **bold** | [[Book#Part]] | [web](https://example.com)\n\ntext between\n\n| `u|v` | [[Book|Split]] |\n";
     let (vault, mut app, mut win, shown) = drawn_with_book("table-cells", text, Mode::Reading);
     let heads = [
-        painted(&shown, "Title"),
-        painted(&shown, "Value"),
-        painted(&shown, "More"),
+        win.painted(&mut app, "Title"),
+        win.painted(&mut app, "Value"),
+        win.painted(&mut app, "More"),
     ];
     assert!(
         heads[0].right() < heads[1].left() && heads[1].right() < heads[2].left(),
@@ -1130,7 +1133,7 @@ fn the_cells_of_a_table_are_drawn_split_at_the_pipes_that_are_not_escaped() {
             .iter()
             .enumerate()
             .filter(|(_, t)| !t.is_empty())
-            .map(|(c, t)| (c, painted(&shown, t)))
+            .map(|(c, t)| (c, win.painted(&mut app, t)))
             .collect();
         for (c, at) in &cells {
             assert!(
@@ -1154,7 +1157,7 @@ fn the_cells_of_a_table_are_drawn_split_at_the_pipes_that_are_not_escaped() {
         shown.iter().map(|(t, _)| t).collect::<Vec<_>>()
     );
     // not escaped: the code and the link are cut in two, four cells of text in one row
-    let halves = ["`u", "v`", "[[Book", "Split]]"].map(|t| painted(&shown, t));
+    let halves = ["`u", "v`", "[[Book", "Split]]"].map(|t| win.painted(&mut app, t));
     assert!(
         halves
             .windows(2)
@@ -1184,14 +1187,65 @@ fn the_cells_of_a_table_are_drawn_split_at_the_pipes_that_are_not_escaped() {
     }
 }
 
+/// A link in a list item, on a row the item wraps to, opens its note in the reading view and
+/// in the live preview. A click on the text beside it does nothing in the reading view; in
+/// the live preview it opens the item in the editor with the cursor before the character
+/// clicked.
+#[test]
+fn a_link_and_the_text_on_the_wrapped_row_of_a_list_item_answer_a_click() {
+    let note = format!(
+        "- an item with {}marker [[Book|the book]] at its end\n",
+        "many words ".repeat(20)
+    );
+    for mode in [Mode::Reading, Mode::Live] {
+        let (vault, mut app, mut win, _) = drawn_with_book("item-rows", &note, mode);
+        let (item, marker) = (win.at(&mut app, "an item"), win.at(&mut app, "marker"));
+        assert!(marker.y > item.y + 10.0, "{mode:?}: the item wraps");
+        win.click(&mut app, marker);
+        win.run(&mut app, vec![egui::Event::Text("|".into())]);
+        win.run(&mut app, vec![]);
+        let typed = note.replace("marker", "|marker");
+        assert_eq!(
+            (app.current(), text(&app, "Welcome.md")),
+            (
+                Some(PathBuf::from("Welcome.md")),
+                if mode == Mode::Live {
+                    typed
+                } else {
+                    note.clone()
+                }
+            ),
+            "{mode:?}"
+        );
+        // (out of the editor again)
+        win.run(
+            &mut app,
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let book = win.at(&mut app, "the book");
+        win.click(&mut app, book);
+        assert_eq!(
+            (app.current(), app.error.is_none()),
+            (Some(PathBuf::from("Book.md")), true),
+            "{mode:?}"
+        );
+        assert_eq!(files_of(&vault), ["Book.md", "Welcome.md"], "{mode:?}");
+    }
+}
+
 /// Outside a table a link with a label is what it was, and the spelling of a table means the
 /// same there: a click on either opens the note, and none called `Book\` is made.
 #[test]
 fn a_link_with_a_label_outside_a_table_opens_its_note_in_either_spelling() {
     let text = "Plain [[Book|Read this]], escaped [[Book\\|As in a table]], bare [[Book]].\n\n- item [[Book|In a list]]\n";
     for label in ["Read this", "As in a table", "In a list"] {
-        let (vault, mut app, mut win, shown) =
-            drawn_with_book("alias-outside", text, Mode::Reading);
+        let (vault, mut app, mut win, _) = drawn_with_book("alias-outside", text, Mode::Reading);
         for l in [
             "Plain ",
             "Read this",
@@ -1200,7 +1254,7 @@ fn a_link_with_a_label_outside_a_table_opens_its_note_in_either_spelling() {
             ", bare ",
             "In a list",
         ] {
-            painted(&shown, l);
+            win.painted(&mut app, l);
         }
         win.click_text(&mut app, label);
         assert_eq!(
@@ -1250,21 +1304,21 @@ fn a_link_of_a_table_is_counted_and_renamed_in_the_cell_it_is_drawn_in() {
     );
     for mode in [Mode::Reading, Mode::Live] {
         for label in ["Read this", "p | q | r", "the row"] {
-            let (vault, mut app, mut win, shown) = drawn_with_book("cell-links", text, mode);
+            let (vault, mut app, mut win, _) = drawn_with_book("cell-links", text, mode);
             // one row: the link between the two cells that have a backtick each
             let (left, link, right) = (
-                painted(&shown, "a `"),
-                painted(&shown, "Read this"),
-                painted(&shown, "` z"),
+                win.painted(&mut app, "a `"),
+                win.painted(&mut app, "Read this"),
+                win.painted(&mut app, "` z"),
             );
             assert!(
-                one_column(painted(&shown, "Value"), link)
+                one_column(win.painted(&mut app, "Value"), link)
                     && left.right() < link.left()
                     && link.right() < right.left(),
                 "{mode:?}: {left:?} {link:?} {right:?}"
             );
             for t in ["[[Book", "Halved]]", "[[Book|code]]"] {
-                painted(&shown, t);
+                win.painted(&mut app, t);
             }
             assert_eq!(
                 app.core.vault.note(Path::new("Welcome.md")).unwrap().links,

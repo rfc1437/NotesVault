@@ -25,7 +25,8 @@ this machine or another.
 | 2.5, 2.6 Search on a worker, unlinked mentions | done | `1300b5a` |
 | 2.7 Tags, 2.8 Linking lines | done (on macOS) | see `git log` |
 | 2.9 Tables in a note | nothing of its own (see 3.1, 3.3) | |
-| 3. The note view (3.1, 3.2, 3.3) | **next** | |
+| 3.1 One layout per paragraph | done (on macOS) | see `git log` |
+| 3.2 Heights without drawing, 3.3 Only what is visible | **next** | |
 | 4. Disk out of the tick | open; its design is to be written first | |
 | 5. Agent sidebar, tick's other work | open | |
 | 6. Small ones | open | |
@@ -1211,6 +1212,55 @@ a section per span, and paints one galley.
   and titles) pin it, and are extended before the change where they have gaps.
 
 This alone makes drawing and reshaping a paragraph several times cheaper, visible or not.
+
+##### Built (3.1)
+
+- **One layout job per paragraph** (`md::para`, `inline_styled`): the inline Markdown of a
+  paragraph is one `LayoutJob`, a section of its own per span and per find match (the
+  `RichText` each label had, `append_to`), laid out as a label in a wrapping row lays it out
+  (`first_row_min_height = interact_size.y`, the wrap width), and painted as one galley
+  (selectable in the reading view). Text with no span lays out nothing, as no label was
+  there. `para` takes no `Ui`: 3.2 measures with it. Links, tags and footnote marks are each
+  a widget on the rows of the galley they are on (`rows_of`), with an id of the part and its
+  row within the part, so clicks, the hand, hover line, previews, tooltips, Tab focus (kept
+  across a reflow) and Enter are as they were; a web link for the browser is done as
+  `egui::Hyperlink` does. Where each part is among the glyphs (`glyphs_of`): as its
+  characters, but where egui 0.37 lays out more glyphs than characters (a right-to-left run
+  gets a glyph of no width for each character but one), counted by laying out each section
+  alone. Live's `Hit` holds the glyphs of its part; a web link for the browser is no place
+  in the Markdown, as before.
+- **Drawn differently:** glyphs up to 1 px sideways (label rects were rounded); inline code
+  or a footnote mark at the start of a row centred in it (2–4 px lower); a `%%comment%%` in
+  a paragraph, or two find matches touching, no longer draw the rest of the row over its
+  start (an empty label sent the row back to its left); a word with a format boundary inside
+  it (`pre**processing**`) is no longer broken at the boundary when it wraps: the whole word
+  goes to the next row; copy gives the paragraph as shown (no space or line break between
+  labels); in the reading view a double-click selects the whole word across a format
+  boundary, a triple-click the whole paragraph, not the span; an empty numbered item at size
+  13 is a quarter of a point higher.
+- **Guards:** `md::tests` `a_click_on_a_span_does_what_its_kind_does`,
+  `pointing_at_a_span_shows_where_it_leads`,
+  `links_are_reached_with_tab_and_followed_with_enter`,
+  `a_focused_link_keeps_the_focus_when_it_wraps_to_another_row`,
+  `links_after_text_from_right_to_left_are_where_they_are_drawn`,
+  `inline_text_without_spans_takes_no_row`,
+  `a_paragraph_is_selected_and_copied_as_it_is_shown`, `the_matches_of_find_are_marked`,
+  `a_click_is_where_its_text_is_written` (extended);
+  `agent::tests::the_links_of_an_answer_are_followed`;
+  `links_and_titles::a_link_and_the_text_on_the_wrapped_row_of_a_list_item_answer_a_click`.
+  Tests find a span in a paragraph with `md::painted` (by glyphs).
+- **Measured** (macOS, M5 Max; one run before, one after, the machine faster than at its
+  baseline): reference note, Live at rest 3.3 → 2.9 ms, typing 4.4 → 3.8, drag with the
+  width following 27.5 → 22.6, first frame 69 → 65; reading view at rest 3.5 → 2.8; plain
+  note, Live first frame 24 → 20, drag 22.4 → 19.2.
+
+Left: during a drag every glyph is still reshaped at the new width: 15–30 %, not the several
+times expected; step 3.3 culls. In Live a click on a web link for the browser also opens the
+editor before it, as before. Right-to-left text is drawn and selected as egui 0.37 lays it
+out (reversed, with its extra glyphs): a selection after such a run in the same galley
+copies text some characters off (egui takes glyphs for characters) — before only within one
+span, now within the paragraph. For 3.2: text with no span has no job to measure; its room
+is that of an empty wrapping row.
 
 #### 3.2 A height for every block without drawing it
 

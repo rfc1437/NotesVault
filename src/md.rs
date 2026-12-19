@@ -2,7 +2,9 @@
 use eframe::egui::{
     self, Align, Color32, FontId, RichText, Sense, Stroke, TextFormat, Vec2, text::LayoutJob,
 };
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub struct Pal {
     pub bg: Color32,
@@ -512,10 +514,12 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
 
 // ---------- where a click on drawn text is in its Markdown ----------
 
-/// A piece of text as it was drawn and the Markdown it shows (`live::Piece`).
+/// A piece of text as it was drawn, the characters `chars` of a galley (as egui counts them,
+/// `glyphs_of`), and the Markdown it shows (`live::Piece`).
 pub struct Hit {
     pos: egui::Pos2,
-    galley: std::sync::Arc<egui::Galley>,
+    galley: Arc<egui::Galley>,
+    chars: Range<usize>,
     piece: live::Piece,
 }
 
@@ -526,6 +530,18 @@ thread_local! {
 /// Note the text drawn from now on (`on`) or stop doing so; returns what was noted so far.
 pub fn record_hits(on: bool) -> Vec<Hit> {
     HITS.with(|h| h.replace(on.then(Vec::new)).unwrap_or_default())
+}
+
+fn recording() -> bool {
+    HITS.with(|h| h.borrow().is_some())
+}
+
+fn note_hit(hit: Hit) {
+    HITS.with(|h| {
+        if let Some(h) = h.borrow_mut().as_mut() {
+            h.push(hit);
+        }
+    });
 }
 
 fn hit_count() -> usize {
@@ -549,8 +565,8 @@ fn rebase_hits(from: usize, copy: &str, src: &str) {
 pub fn hit_at(hits: &[Hit], at: egui::Pos2, block: &str) -> Option<usize> {
     // the row first (pieces of one row differ a little in height), then the place along it
     let dist = |h: &Hit| {
-        let rows = h.galley.rows.iter().map(|r| {
-            let r = r.rect_without_leading_space().translate(h.pos.to_vec2());
+        let rows = rows_of(&h.galley, &h.chars).into_iter().map(|(.., r)| {
+            let r = r.translate(h.pos.to_vec2());
             let dy = (at.y - at.y.clamp(r.top(), r.bottom())).abs();
             (
                 if dy < 4.0 { 0.0 } else { dy },
@@ -570,17 +586,102 @@ pub fn hit_at(hits: &[Hit], at: egui::Pos2, block: &str) -> Option<usize> {
                 .partial_cmp(&dist(b))
                 .unwrap_or(std::cmp::Ordering::Equal)
         })?;
+    // (beside the piece: its nearer end)
+    let c = h.galley.cursor_from_pos(at - h.pos).index.0;
     h.piece
-        .cursor(block, h.galley.cursor_from_pos(at - h.pos).index.0)
+        .cursor(block, c.clamp(h.chars.start, h.chars.end) - h.chars.start)
 }
 
-/// A label that shows the Markdown `src`, noted as such while hits are recorded.
-fn lbl(ui: &mut egui::Ui, label: egui::Label, src: &str) -> egui::Response {
-    lbl_at(ui, label, live::Piece::of(src))
+/// Where the characters `chars` of `galley` are, row by row (relative to the galley): the
+/// row, its glyphs that they are, and the rectangle from the left of the first to the right
+/// of the last, as high as the row. An empty row among them, and no characters, stand where
+/// they are, as wide as nothing.
+fn rows_of(galley: &egui::Galley, chars: &Range<usize>) -> Vec<(usize, Range<usize>, egui::Rect)> {
+    let mut out = vec![];
+    let mut first = 0;
+    for (i, row) in galley.rows.iter().enumerate() {
+        let n = row.glyphs.len();
+        let (a, b) = (
+            chars.start.clamp(first, first + n) - first,
+            chars.end.clamp(first, first + n) - first,
+        );
+        let empty_row = n == 0 && chars.contains(&first);
+        let here = chars.is_empty() && out.is_empty() && (first..=first + n).contains(&chars.start);
+        if a < b || empty_row || here {
+            let left = row.glyphs.get(a).map_or(row.size.x, |g| g.pos.x);
+            let right = row.glyphs[..b]
+                .last()
+                .filter(|_| b > a)
+                .map_or(left, |g| g.pos.x + g.advance_width);
+            let rect = egui::Rect::from_x_y_ranges(left..=right, 0.0..=row.size.y);
+            out.push((i, a..b, rect.translate(row.pos.to_vec2())));
+        }
+        first += row.char_count_including_newline().0;
+    }
+    out
 }
 
+/// A line below what is painted of the characters `rows` (`rows_of`) of a galley at `pos`, on
+/// each row, as egui underlines a text of its own; `bg`: how far their background reaches.
+fn underline(
+    ui: &egui::Ui,
+    pos: egui::Pos2,
+    galley: &egui::Galley,
+    rows: &[(usize, Range<usize>, egui::Rect)],
+    bg: Option<f32>,
+    stroke: Stroke,
+) {
+    for (i, glyphs, _) in rows {
+        let row = &galley.rows[*i];
+        let ink = row.glyphs[glyphs.clone()]
+            .iter()
+            .flat_map(|g| {
+                let quad = (!g.uv_rect.is_nothing())
+                    .then(|| egui::Rect::from_min_size(g.pos + g.uv_rect.offset, g.uv_rect.size));
+                quad.into_iter()
+                    .chain(bg.map(|e| g.logical_rect().expand(e)))
+            })
+            .reduce(|a, b| a.union(b));
+        if let Some(ink) = ink {
+            let ink = ink.translate(pos.to_vec2() + row.pos.to_vec2());
+            ui.painter()
+                .line_segment([ink.left_bottom(), ink.right_bottom()], stroke);
+        }
+    }
+}
+
+/// Where each section of `galley` is among its glyphs, which egui counts as its characters
+/// (`CCursor`). That is where its characters are, but in a run of right-to-left text, for
+/// which egui 0.37 lays out a glyph of no width more for each character but one: there the
+/// glyphs of each section are counted by laying it out alone, as each is shaped alone.
+fn glyphs_of(ui: &egui::Ui, galley: &egui::Galley) -> Vec<Range<usize>> {
+    let count = |g: &egui::Galley| -> usize {
+        (g.rows.iter())
+            .map(|r| r.char_count_including_newline().0)
+            .sum()
+    };
+    let job = &galley.job;
+    let even = count(galley) == job.text.chars().count();
+    let mut at = 0;
+    (job.sections.iter())
+        .map(|s| {
+            let text = &job.text[s.byte_range.start.0..s.byte_range.end.0];
+            let n = if even {
+                text.chars().count()
+            } else {
+                let alone = LayoutJob::single_section(text.to_string(), s.format.clone());
+                count(&ui.fonts_mut(|f| f.layout_job(alone)))
+            };
+            at += n;
+            at - n..at
+        })
+        .collect()
+}
+
+/// A label of a code block that shows the Markdown `piece`, noted as such while hits are
+/// recorded.
 fn lbl_at(ui: &mut egui::Ui, label: egui::Label, piece: live::Piece) -> egui::Response {
-    if HITS.with(|h| h.borrow().is_none()) {
+    if !recording() {
         return ui.add(label);
     }
     // (as `Label::ui` draws one that is not selectable, which no text is while a block opens)
@@ -593,20 +694,227 @@ fn lbl_at(ui: &mut egui::Ui, label: egui::Label, piece: live::Piece) -> egui::Re
             ui.visuals().text_color(),
         ));
     }
-    HITS.with(|h| {
-        if let Some(h) = h.borrow_mut().as_mut() {
-            h.push(Hit { pos, galley, piece });
-        }
+    let chars = 0..galley.text().chars().count();
+    note_hit(Hit {
+        pos,
+        galley,
+        chars,
+        piece,
     });
     r
+}
+
+/// What a part of a paragraph does when it is pointed at (`Para`).
+enum Does {
+    /// nothing: text, emphasis, code, math
+    Nothing,
+    /// a footnote's mark: shows the footnote's text
+    Foot(Option<String>),
+    /// a wiki link: its target, the colour it is drawn in
+    Wiki(String, Color32),
+    /// a Markdown link to a file of the vault: the wiki link it means, its address
+    Local(String, String),
+    /// a web link opened in the app
+    Web(String),
+    /// a web link opened in the browser, as `egui::Hyperlink` does
+    Browser(String),
+    Tag(String),
+}
+
+/// A part of a paragraph: what was a label of its own before PERFPLAN step 3.1.
+struct Part {
+    /// its characters in the paragraph's text
+    chars: Range<usize>,
+    /// the Markdown it shows
+    src: live::Piece,
+    does: Does,
+    /// how far its background reaches past its text, where it has one
+    bg: Option<f32>,
+}
+
+/// A paragraph of inline Markdown laid out as one text (`para`): the job, and its parts.
+pub(crate) struct Para {
+    pub(crate) job: LayoutJob,
+    parts: Vec<Part>,
+}
+
+/// The inline Markdown `s` as one text that wraps at `width`, a section for each of its spans
+/// and each find match, as `inline_styled` draws it in a row of a wrapping layout: what
+/// is drawn, and what is measured, without a `Ui`. `strong` draws it bold, `done` struck
+/// through and muted (checked tasks).
+pub(crate) fn para(
+    s: &str,
+    size: f32,
+    strong: bool,
+    done: bool,
+    rx: &Rx,
+    style: &egui::Style,
+    width: f32,
+) -> Para {
+    let p = rx.p;
+    let s = strip_block_id(s);
+    let q = find_q();
+    // (a row of a wrapping layout centres what is in it)
+    let valign = style.override_text_valign.unwrap_or(Align::Center);
+    let (mut job, mut parts) = (LayoutJob::default(), Vec::<Part>::new());
+    let mut add = |rich: RichText, src: &str, does: Does| {
+        let start = parts.last().map_or(0, |p| p.chars.end);
+        let chars = start..start + rich.text().chars().count();
+        let (sections, from) = (job.sections.len(), job.text.len());
+        rich.append_to(&mut job, style, egui::FontSelection::Default, valign);
+        // (a section of its own, also where it looks as the one before: `glyphs_of`)
+        if job.sections.len() == sections
+            && let Some(last) = job.sections.last_mut()
+        {
+            let mut own = last.clone();
+            last.byte_range.end = egui::text::ByteIndex(from);
+            own.byte_range.start = egui::text::ByteIndex(from);
+            job.sections.push(own);
+        }
+        let bg = (job.sections.last())
+            .filter(|s| s.format.background != Color32::TRANSPARENT)
+            .map(|s| s.format.expand_bg);
+        parts.push(Part {
+            chars,
+            src: live::Piece::of(src),
+            does,
+            bg,
+        });
+    };
+    // where the Markdown of the span before ends in `s`
+    let mut at = 0;
+    for sp in spans(s) {
+        let own = match &sp {
+            Span::Text(t)
+            | Span::Bold(t)
+            | Span::Italic(t)
+            | Span::Code(t)
+            | Span::Strike(t)
+            | Span::Mark(t)
+            | Span::Tag(t)
+            | Span::Math(t)
+            | Span::Url(t, _) => Some(*t),
+            _ => None,
+        };
+        let before = at;
+        if let Some(t) = own.filter(|t| !t.is_empty()) {
+            at = t.as_ptr() as usize + t.len() - s.as_ptr() as usize;
+        }
+        let rt = |t: &str| {
+            let r = RichText::new(t).size(size).line_height(Some(size * 1.5));
+            let r = if done {
+                r.strikethrough().color(p.muted)
+            } else {
+                r
+            };
+            if strong { bold(r) } else { r }
+        };
+        match sp {
+            Span::Text(t) => {
+                let mut at = 0;
+                for (a, b) in find_ranges(t, &q) {
+                    add(rt(&t[at..a]), &t[at..a], Does::Nothing);
+                    add(
+                        rt(&t[a..b]).background_color(FIND_BG),
+                        &t[a..b],
+                        Does::Nothing,
+                    );
+                    at = b;
+                }
+                add(rt(&t[at..]), &t[at..], Does::Nothing);
+            }
+            Span::Bold(t) => add(bold(rt(t)), t, Does::Nothing),
+            Span::Italic(t) => add(rt(t).italics(), t, Does::Nothing),
+            Span::Strike(t) => add(rt(t).strikethrough().color(p.muted), t, Does::Nothing),
+            Span::Mark(t) => add(
+                rt(t).background_color(Color32::from_rgba_unmultiplied(255, 208, 0, 70)),
+                t,
+                Does::Nothing,
+            ),
+            Span::Code(t) => add(
+                RichText::new(t)
+                    .monospace()
+                    .size(size * 0.88)
+                    .background_color(p.code_bg),
+                t,
+                Does::Nothing,
+            ),
+            Span::Math(t) => add(rt(&crate::mathtext::to_text(t)).italics(), t, Does::Nothing),
+            Span::Foot(id) => {
+                let (n, body) = match id.strip_prefix('\u{1}') {
+                    Some(txt) => (
+                        footnote_num(rx.lines, &format!("^{}", inline_note_index(rx.lines, txt))),
+                        Some(txt.to_string()),
+                    ),
+                    None => (
+                        footnote_num(rx.lines, &id),
+                        footnote_def(rx.lines, &id).map(String::from),
+                    ),
+                };
+                let label = if n > 0 {
+                    n.to_string()
+                } else {
+                    id.trim_start_matches('\u{1}').chars().take(3).collect()
+                };
+                add(
+                    RichText::new(format!("[{label}]"))
+                        .size(size * 0.7)
+                        .raised()
+                        .color(p.accent),
+                    &s[before..before],
+                    Does::Foot(body),
+                );
+            }
+            Span::Wiki(t, l) => {
+                let file = t.split('#').next().unwrap_or("");
+                let exists = file.is_empty() || (rx.resolve)(file).is_some();
+                let color = if exists {
+                    p.accent
+                } else {
+                    p.accent.gamma_multiply(0.55)
+                };
+                // (the label is written in the link, but for one like `Note > Heading`)
+                let src = s[before..]
+                    .find(l.as_str())
+                    .map_or(&s[before..before], |i| &s[before + i..before + i + l.len()]);
+                at = before + (src.as_ptr() as usize - s[before..].as_ptr() as usize) + src.len();
+                add(rt(&l).color(color), src, Does::Wiki(t, color));
+            }
+            Span::Url(l, u) => match rx.local.and_then(|(from, link)| link(from, u)) {
+                // a file of the vault: followed as a wiki link is
+                Some(t) => add(rt(l).color(p.accent), l, Does::Local(t, u.to_string())),
+                None if WEB_LINKS.with(|w| w.get()) && u.starts_with("http") => add(
+                    rt(l).color(p.accent).underline(),
+                    l,
+                    Does::Web(u.to_string()),
+                ),
+                None => add(rt(l).color(p.accent), l, Does::Browser(u.to_string())),
+            },
+            Span::Tag(t) => add(
+                rt(t)
+                    .color(p.accent)
+                    .background_color(p.accent.gamma_multiply(0.15)),
+                t,
+                Does::Tag(t.to_string()),
+            ),
+        }
+    }
+    // (as a label in a row of a wrapping layout is laid out: its first row as high as the row)
+    job.wrap.max_width = width;
+    job.first_row_min_height = style.spacing.interact_size.y;
+    job.halign = Align::LEFT;
+    job.justify = false;
+    Para { job, parts }
 }
 
 pub fn inline(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, rx: &Rx, out: &mut Vec<Click>) {
     inline_styled(ui, s, size, strong, false, rx, out);
 }
 
-/// Inline Markdown that wraps at the available width; `done` draws it struck through and
-/// muted (checked tasks).
+/// Inline Markdown that wraps at the available width, laid out and painted as one text
+/// (`para`); `done` draws it struck through and muted (checked tasks). What its links,
+/// tags and footnotes do is found by where they are in it: each is a widget of its own
+/// there, as each was a label, so the tab key reaches the links.
 pub fn inline_styled(
     ui: &mut egui::Ui,
     s: &str,
@@ -616,126 +924,87 @@ pub fn inline_styled(
     rx: &Rx,
     out: &mut Vec<Click>,
 ) {
-    let p = rx.p;
-    let s = strip_block_id(s);
-    let q = find_q();
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ui.spacing_mut().interact_size.y = size * 1.5;
-        // where the Markdown of the span before ends in `s`
-        let mut at = 0;
-        for sp in spans(s) {
-            let own = match &sp {
-                Span::Text(t)
-                | Span::Bold(t)
-                | Span::Italic(t)
-                | Span::Code(t)
-                | Span::Strike(t)
-                | Span::Mark(t)
-                | Span::Tag(t)
-                | Span::Math(t)
-                | Span::Url(t, _) => Some(*t),
-                _ => None,
+        let Para { job, parts } = para(s, size, strong, done, rx, ui.style(), ui.available_width());
+        // (no spans, no text: nothing, as there was no label)
+        if parts.is_empty() {
+            return;
+        }
+        let (pos, galley, whole) = egui::Label::new(job).layout_in_ui(ui);
+        whole.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
+        });
+        let recording = recording();
+        // (as `Label::ui` draws it; not selectable while a block opens)
+        if ui.is_rect_visible(whole.rect) {
+            let color = ui.visuals().text_color();
+            let line = if whole.has_focus() || whole.highlighted() {
+                Stroke::new(1.0, color)
+            } else {
+                Stroke::NONE
             };
-            let before = at;
-            if let Some(t) = own.filter(|t| !t.is_empty()) {
-                at = t.as_ptr() as usize + t.len() - s.as_ptr() as usize;
+            if ui.style().interaction.selectable_labels && !recording {
+                egui::text_selection::LabelSelectionState::label_text_selection(
+                    ui,
+                    &whole,
+                    pos,
+                    galley.clone(),
+                    color,
+                    line,
+                );
+            } else {
+                ui.painter().add(
+                    egui::epaint::TextShape::new(pos, galley.clone(), color).with_underline(line),
+                );
             }
-            let rt = |t: &str| {
-                let r = RichText::new(t).size(size).line_height(Some(size * 1.5));
-                let r = if done {
-                    r.strikethrough().color(p.muted)
-                } else {
-                    r
-                };
-                if strong { bold(r) } else { r }
+        }
+        let glyphs = glyphs_of(ui, &galley);
+        for (k, (part, glyphs)) in parts.into_iter().zip(glyphs).enumerate() {
+            // (a web link for the browser is no place in the Markdown, as its label was not)
+            if recording && !matches!(part.does, Does::Browser(_)) {
+                note_hit(Hit {
+                    pos,
+                    galley: galley.clone(),
+                    chars: glyphs.clone(),
+                    piece: part.src,
+                });
+            }
+            let sense = match part.does {
+                Does::Nothing => continue,
+                Does::Foot(_) => Sense::hover(),
+                _ => Sense::click(),
             };
-            match sp {
-                Span::Text(t) => {
-                    let mut at = 0;
-                    for (a, b) in find_ranges(t, &q) {
-                        lbl(ui, egui::Label::new(rt(&t[at..a])), &t[at..a]);
-                        lbl(
-                            ui,
-                            egui::Label::new(rt(&t[a..b]).background_color(FIND_BG)),
-                            &t[a..b],
-                        );
-                        at = b;
-                    }
-                    lbl(ui, egui::Label::new(rt(&t[at..])), &t[at..]);
-                }
-                Span::Bold(t) => {
-                    lbl(ui, egui::Label::new(bold(rt(t))), t);
-                }
-                Span::Italic(t) => {
-                    lbl(ui, egui::Label::new(rt(t).italics()), t);
-                }
-                Span::Strike(t) => {
-                    lbl(
-                        ui,
-                        egui::Label::new(rt(t).strikethrough().color(p.muted)),
-                        t,
-                    );
-                }
-                Span::Mark(t) => {
-                    lbl(
-                        ui,
-                        egui::Label::new(
-                            rt(t)
-                                .background_color(Color32::from_rgba_unmultiplied(255, 208, 0, 70)),
-                        ),
-                        t,
-                    );
-                }
-                Span::Code(t) => {
-                    lbl(
-                        ui,
-                        egui::Label::new(
-                            RichText::new(t)
-                                .monospace()
-                                .size(size * 0.88)
-                                .background_color(p.code_bg),
-                        ),
-                        t,
-                    );
-                }
-                Span::Math(t) => {
-                    lbl(
-                        ui,
-                        egui::Label::new(rt(&crate::mathtext::to_text(t)).italics()),
-                        t,
-                    );
-                }
-                Span::Foot(id) => {
-                    let (n, body) = match id.strip_prefix('\u{1}') {
-                        Some(txt) => (
-                            footnote_num(
-                                rx.lines,
-                                &format!("^{}", inline_note_index(rx.lines, txt)),
-                            ),
-                            Some(txt.to_string()),
-                        ),
-                        None => (
-                            footnote_num(rx.lines, &id),
-                            footnote_def(rx.lines, &id).map(String::from),
-                        ),
-                    };
-                    let label = if n > 0 {
-                        n.to_string()
-                    } else {
-                        id.trim_start_matches('\u{1}').chars().take(3).collect()
-                    };
-                    let r = lbl(
-                        ui,
-                        egui::Label::new(
-                            RichText::new(format!("[{label}]"))
-                                .size(size * 0.7)
-                                .raised()
-                                .color(p.accent),
-                        )
-                        .sense(Sense::hover()),
-                        &s[before..before],
-                    );
+            // a widget on each row it is on, as a label that wraps has; its first row is the
+            // same widget wherever the part wraps to
+            let rows = rows_of(&galley, &glyphs);
+            let Some(r) = (rows.iter().enumerate())
+                .map(|(j, (.., rect))| {
+                    ui.interact(rect.translate(pos.to_vec2()), whole.id.with((k, j)), sense)
+                })
+                .reduce(|a, b| a | b)
+            else {
+                continue;
+            };
+            let role = match part.does {
+                Does::Browser(_) => egui::Role::Link,
+                _ => egui::Role::Label,
+            };
+            r.widget_info(|| {
+                let text: String = (galley.text().chars())
+                    .skip(part.chars.start)
+                    .take(part.chars.len())
+                    .collect();
+                egui::WidgetInfo::labeled(role, ui.is_enabled(), text)
+            });
+            // a focused link is underlined, as a label that is
+            let focused = r.has_focus() || r.highlighted();
+            if focused && !recording && !matches!(part.does, Does::Browser(_) | Does::Foot(_)) {
+                let color = ui.style().interact(&r).text_color();
+                underline(ui, pos, &galley, &rows, part.bg, Stroke::new(1.0, color));
+            }
+            match part.does {
+                Does::Nothing => {}
+                Does::Foot(body) => {
                     if let Some(b) = body {
                         r.on_hover_ui(|ui| {
                             ui.set_max_width(360.0);
@@ -743,26 +1012,7 @@ pub fn inline_styled(
                         });
                     }
                 }
-                Span::Wiki(t, l) => {
-                    let file = t.split('#').next().unwrap_or("");
-                    let exists = file.is_empty() || (rx.resolve)(file).is_some();
-                    let color = if exists {
-                        p.accent
-                    } else {
-                        p.accent.gamma_multiply(0.55)
-                    };
-                    // (the label is written in the link, but for one like `Note > Heading`)
-                    let src = s[before..]
-                        .find(l.as_str())
-                        .map_or(&s[before..before], |i| &s[before + i..before + i + l.len()]);
-                    at = before
-                        + (src.as_ptr() as usize - s[before..].as_ptr() as usize)
-                        + src.len();
-                    let r = lbl(
-                        ui,
-                        egui::Label::new(rt(&l).color(color)).sense(Sense::click()),
-                        src,
-                    );
+                Does::Wiki(t, color) => {
                     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.hovered() {
                         ui.painter().hline(
@@ -775,51 +1025,44 @@ pub fn inline_styled(
                         out.push(Click::Link(t.clone()));
                     }
                     // page preview on hover
+                    let file = t.split('#').next().unwrap_or("");
                     if rx.depth < 2 && !file.is_empty() {
                         r.on_hover_ui(|ui| preview(ui, &t, rx));
                     }
                 }
-                // a file of the vault: followed as a wiki link is
-                Span::Url(l, u) if rx.local.is_some_and(|(from, link)| link(from, u).is_some()) => {
-                    let r = lbl(
-                        ui,
-                        egui::Label::new(rt(l).color(p.accent)).sense(Sense::click()),
-                        l,
-                    )
-                    .on_hover_text(u);
-                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-                        && let Some(t) = rx.local.and_then(|(from, link)| link(from, u))
-                    {
+                Does::Local(t, u) => {
+                    let r = r.on_hover_text(u);
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         out.push(Click::Link(t));
                     }
                 }
-                Span::Url(l, u) if WEB_LINKS.with(|w| w.get()) && u.starts_with("http") => {
-                    let r = lbl(
-                        ui,
-                        egui::Label::new(rt(l).color(p.accent).underline()).sense(Sense::click()),
-                        l,
-                    )
-                    .on_hover_text(u);
+                Does::Web(u) => {
+                    let r = r.on_hover_text(&u);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        out.push(Click::Url(u.to_string()));
+                        out.push(Click::Url(u));
                     }
                 }
-                Span::Url(l, u) => {
-                    ui.hyperlink_to(rt(l).color(p.accent), u);
+                Does::Browser(u) => {
+                    if r.hovered() || r.has_focus() {
+                        let width = ui.style().interact(&r).fg_stroke.width;
+                        let line = Stroke::new(width, ui.visuals().hyperlink_color);
+                        underline(ui, pos, &galley, &rows, part.bg, line);
+                    }
+                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let new_tab = r.clicked_with_open_in_background();
+                    if new_tab || r.clicked() {
+                        ui.open_url(egui::OpenUrl {
+                            url: u.clone(),
+                            new_tab,
+                        });
+                    }
+                    if ui.style().url_in_tooltip {
+                        r.on_hover_text(u);
+                    }
                 }
-                Span::Tag(t) => {
-                    let r = lbl(
-                        ui,
-                        egui::Label::new(
-                            rt(t)
-                                .color(p.accent)
-                                .background_color(p.accent.gamma_multiply(0.15)),
-                        )
-                        .sense(Sense::click()),
-                        t,
-                    );
+                Does::Tag(t) => {
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        out.push(Click::Tag(t.to_string()));
+                        out.push(Click::Tag(t));
                     }
                 }
             }
@@ -1373,9 +1616,515 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
     scroll(ui, prev, first + lines.len());
 }
 
+/// Where `needle` is painted among `shapes`: the place of its characters (of their first row
+/// where they wrap), as a text of its own or a piece of one (a span of a paragraph). It is
+/// painted once, else the test stops.
+#[cfg(test)]
+pub(crate) fn painted(shapes: &[egui::epaint::ClippedShape], needle: &str) -> egui::Rect {
+    use egui::text::CCursor;
+    let texts: Vec<&egui::epaint::TextShape> = (shapes.iter())
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    // (the characters as egui counts them: its glyphs, more than the text has where it lays
+    // out text from right to left)
+    let laid = |t: &egui::epaint::TextShape| -> String {
+        (t.galley.rows.iter())
+            .flat_map(|r| {
+                (r.glyphs.iter().map(|g| g.chr)).chain(r.ends_with_newline.then_some('\n'))
+            })
+            .collect()
+    };
+    let own: Vec<_> = (texts.iter())
+        .filter(|t| t.galley.text() == needle)
+        .map(|t| (t, 0))
+        .collect();
+    let found: Vec<_> = if own.len() == 1 {
+        own
+    } else {
+        (texts.iter())
+            .flat_map(|t| {
+                let laid = laid(t);
+                let at: Vec<usize> = (laid.match_indices(needle))
+                    .map(|(b, _)| laid[..b].chars().count())
+                    .collect();
+                at.into_iter().map(move |c| (t, c))
+            })
+            .collect()
+    };
+    assert_eq!(
+        found.len(),
+        1,
+        "{needle:?} is painted {} times",
+        found.len()
+    );
+    let (t, c) = found[0];
+    // (where a row wraps: the character at the start of the next one)
+    let a = t.galley.pos_from_cursor(CCursor {
+        index: c.into(),
+        prefer_next_row: true,
+    });
+    let z = t
+        .galley
+        .pos_from_cursor(CCursor::new(c + needle.chars().count()));
+    let right = if (z.center().y - a.center().y).abs() < 1.0 {
+        z.left()
+    } else {
+        a.left() + 1.0
+    };
+    egui::Rect::from_min_max(a.min, egui::pos2(right, a.max.y)).translate(t.pos.to_vec2())
+}
+
+/// A point a little inside the first character of `needle`, where it is painted (`painted`).
+#[cfg(test)]
+pub(crate) fn painted_at(shapes: &[egui::epaint::ClippedShape], needle: &str) -> egui::Pos2 {
+    painted(shapes, needle).left_center() + Vec2::new(1.0, 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Markdown drawn as the note view draws it, 300 wide (or as set), beside a note `Note`: in the reading
+    /// view (its text can be selected) or as a block of the live preview (it cannot, and what
+    /// is drawn where is noted).
+    struct Page {
+        ctx: egui::Context,
+        text: String,
+        live: bool,
+        width: std::cell::Cell<f32>,
+    }
+
+    /// What a frame of a `Page` gave: its output, the clicks (as words), what was drawn where.
+    type Frame = (egui::FullOutput, Vec<String>, Vec<Hit>);
+
+    impl Page {
+        fn new(text: &str, live: bool) -> Self {
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+            Page {
+                ctx,
+                text: text.to_string(),
+                live,
+                width: std::cell::Cell::new(300.0),
+            }
+        }
+
+        fn frame(&self, events: Vec<egui::Event>) -> Frame {
+            struct Held;
+            impl Texts for Held {
+                fn text(&self, rel: &Path) -> Option<&str> {
+                    (rel == Path::new("Note.md")).then_some("the text of the note")
+                }
+            }
+            let (p, vault) = (pal(true), PathBuf::new());
+            let resolve = |t: &str| (t == "Note").then(|| PathBuf::from("Note.md"));
+            let local = |_: &Path, u: &str| (u == "Note.md").then(|| "Note".to_string());
+            let lines: Vec<&str> = self.text.split('\n').collect();
+            let (mut clicks, mut hits) = (vec![], vec![]);
+            let input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(800.0, 1000.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = self.ctx.run_ui(input, |ui| {
+                ui.allocate_ui(Vec2::new(self.width.get(), 1000.0), |ui| {
+                    ui.set_width(self.width.get());
+                    let rx = Rx {
+                        lines: &lines,
+                        local: Some((Path::new("Here.md"), &local)),
+                        ..Rx::new(&p, 16.0, &vault, &resolve, &Held)
+                    };
+                    if self.live {
+                        ui.style_mut().interaction.selectable_labels = false;
+                    }
+                    record_hits(self.live);
+                    render(ui, &lines, 0, &rx, &mut clicks);
+                    hits = record_hits(false);
+                });
+            });
+            out.textures_delta.clear();
+            let said = clicks
+                .iter()
+                .map(|c| match c {
+                    Click::Link(t) => format!("link {t}"),
+                    Click::Tag(t) => format!("tag {t}"),
+                    Click::Url(u) => format!("url {u}"),
+                    Click::Task(l) => format!("task {l}"),
+                    Click::Fold(l) => format!("fold {l}"),
+                    Click::Open(_) | Click::ExportCsv(_) => "other".to_string(),
+                })
+                .collect();
+            (out, said, hits)
+        }
+
+        /// Frames until the page stands still: the last one.
+        fn settle(&self, events: Vec<egui::Event>) -> Frame {
+            self.frame(events);
+            self.frame(vec![]);
+            self.frame(vec![])
+        }
+
+        /// Where `needle` is painted.
+        fn at(&self, needle: &str) -> egui::Pos2 {
+            let (out, ..) = self.settle(vec![]);
+            painted_at(&out.shapes, needle)
+        }
+
+        /// A click at `pos`: what it clicked, and the addresses it asked to open.
+        fn click(&self, pos: egui::Pos2) -> (Vec<String>, Vec<String>) {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (mut clicks, mut urls) = (vec![], vec![]);
+            for events in [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![button(true)],
+                vec![button(false)],
+                vec![],
+            ] {
+                let (out, said, _) = self.frame(events);
+                clicks.extend(said);
+                urls.extend(out.platform_output.commands.iter().filter_map(|c| match c {
+                    egui::OutputCommand::OpenUrl(u) => Some(u.url.clone()),
+                    _ => None,
+                }));
+            }
+            (clicks, urls)
+        }
+    }
+
+    /// The texts a frame painted.
+    fn texts(out: &egui::FullOutput) -> Vec<String> {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a line is drawn below the text at `at`: a line of its own, or the underline of
+    /// the text painted there.
+    fn underlined(out: &egui::FullOutput, at: egui::Pos2) -> bool {
+        out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::LineSegment { points, .. } => {
+                (points[0].x..=points[1].x).contains(&at.x)
+                    && (1.0..20.0).contains(&(points[0].y - at.y))
+            }
+            // (or a text of its own drawn with a line: a web link in the app)
+            egui::Shape::Text(t) if t.visual_bounding_rect().contains(at) => {
+                let job = &t.galley.job;
+                let c = t.galley.cursor_from_pos(at - t.pos).index.0;
+                let b = job
+                    .text
+                    .char_indices()
+                    .nth(c)
+                    .map_or(job.text.len(), |(b, _)| b);
+                t.underline != Stroke::NONE
+                    || job.sections.iter().any(|s| {
+                        (s.byte_range.start.0..s.byte_range.end.0).contains(&b)
+                            && s.format.underline != Stroke::NONE
+                    })
+            }
+            _ => false,
+        })
+    }
+
+    /// The note of the tests of spans: every kind of span, a link that wraps over two rows,
+    /// links in a list item, a task, a table cell and a quote.
+    const SPANS: &str = "Plain **bold** *italic* `code` ~~gone~~ ==marked== $x^2$ note[^1] #tag [[Note|wiki]] [[Missing]] [local](Note.md) [web](https://example.com) and [[Note|a long label of a link that wraps over two rows]] end\n\n- item [[Note|in a list]]\n- [ ] task [[Note|in a task]]\n\n| head |\n| - |\n| [[Note\\|in a cell]] |\n\n> quote [[Note|in a quote]]\n\n[^1]: the footnote";
+
+    /// A click on each kind of span does what it did when each was a label of its own: a
+    /// link opens its note (one that is not there too), a Markdown link to a file of the
+    /// vault opens that, a web link opens in the app or the browser as set, a tag searches,
+    /// and text, emphasis, code, math and a footnote's mark do nothing. Also on the second
+    /// row of a link that wraps, in a list item, a task, a table cell and a quote; in the
+    /// reading view and in the live preview.
+    #[test]
+    fn a_click_on_a_span_does_what_its_kind_does() {
+        let math = crate::mathtext::to_text("x^2");
+        for live in [false, true] {
+            for web in [false, true] {
+                set_web_links(web);
+                let page = Page::new(SPANS, live);
+                // (the link wraps: its last word is on a row below its first)
+                assert!(page.at("rows").y > page.at("long label").y + 10.0);
+                let link = &["link Note"][..];
+                let url = if web {
+                    (&["url https://example.com"][..], &[][..])
+                } else {
+                    (&[][..], &["https://example.com"][..])
+                };
+                for (needle, clicks, urls) in [
+                    ("Plain", &[][..], &[][..]),
+                    ("bold", &[], &[]),
+                    ("italic", &[], &[]),
+                    ("code", &[], &[]),
+                    ("gone", &[], &[]),
+                    ("marked", &[], &[]),
+                    (math.as_str(), &[], &[]),
+                    ("[1]", &[], &[]),
+                    ("#tag", &["tag #tag"], &[]),
+                    ("wiki", link, &[]),
+                    ("Missing", &["link Missing"], &[]),
+                    ("local", link, &[]),
+                    ("web", url.0, url.1),
+                    ("rows", link, &[]),
+                    ("in a list", link, &[]),
+                    ("in a task", link, &[]),
+                    ("in a cell", link, &[]),
+                    ("in a quote", link, &[]),
+                ] {
+                    assert_eq!(
+                        page.click(page.at(needle)),
+                        (
+                            clicks.iter().map(|c| c.to_string()).collect(),
+                            urls.iter().map(|u| u.to_string()).collect()
+                        ),
+                        "{needle} (live {live}, web links {web})"
+                    );
+                }
+            }
+        }
+        set_web_links(false);
+    }
+
+    /// Pointing at a span shows what it leads to: the hand over a link and a tag, a preview of
+    /// the note of a link, where a Markdown link leads, a line below a link, the text of a
+    /// footnote over its mark; over text none of it. In the reading view and in the live
+    /// preview.
+    #[test]
+    fn pointing_at_a_span_shows_where_it_leads() {
+        for live in [false, true] {
+            for web in [false, true] {
+                set_web_links(web);
+                for (needle, hand, shown, line) in [
+                    ("wiki", true, Some("the text of the note"), true),
+                    ("rows", true, Some("the text of the note"), true),
+                    (
+                        "Missing",
+                        true,
+                        Some(crate::i18n::tr("Not created yet")),
+                        true,
+                    ),
+                    ("local", true, Some("Note.md"), false),
+                    (
+                        "web",
+                        true,
+                        web.then_some("https://example.com"),
+                        // (in the app: underlined always; in the browser: while pointed at)
+                        true,
+                    ),
+                    ("#tag", true, None, false),
+                    ("[1]", false, Some("the footnote"), false),
+                    ("in a cell", true, Some("the text of the note"), true),
+                ] {
+                    let page = Page::new(SPANS, live);
+                    let at = page.at(needle);
+                    let (out, ..) = page.settle(vec![egui::Event::PointerMoved(at)]);
+                    let painted = texts(&out);
+                    let what = format!("{needle} (live {live}, web links {web})");
+                    assert_eq!(
+                        out.platform_output.cursor_icon == egui::CursorIcon::PointingHand,
+                        hand,
+                        "{what}"
+                    );
+                    if let Some(shown) = shown {
+                        assert!(painted.iter().any(|t| t == shown), "{what}: {painted:?}");
+                    }
+                    assert_eq!(underlined(&out, at), line, "{what}");
+                    // pointed at no more: no preview, no line (but under a web link in the app)
+                    let (out, ..) =
+                        page.settle(vec![egui::Event::PointerMoved(egui::pos2(790.0, 990.0))]);
+                    for gone in ["the text of the note", "the footnote", "Note.md"] {
+                        assert_eq!(
+                            texts(&out).iter().filter(|t| *t == gone).count(),
+                            usize::from(gone == "the footnote"),
+                            "{what}: {gone}"
+                        );
+                    }
+                    assert_eq!(underlined(&out, at), needle == "web" && web, "{what}");
+                }
+            }
+        }
+        set_web_links(false);
+    }
+
+    /// The links of a paragraph are reached with the tab key, in the order they are written,
+    /// and a focused one is followed with enter. Text is not reached.
+    #[test]
+    fn links_are_reached_with_tab_and_followed_with_enter() {
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        set_web_links(true);
+        for live in [false, true] {
+            let page = Page::new(
+                "Some text, a #tag, [[Note|a link]] and [web](https://example.com).",
+                live,
+            );
+            page.settle(vec![]);
+            for expected in ["tag #tag", "link Note", "url https://example.com"] {
+                page.settle(vec![key(egui::Key::Tab)]);
+                let (_, said, _) = page.frame(vec![key(egui::Key::Enter)]);
+                assert_eq!(said, [expected], "live {live}");
+            }
+        }
+        set_web_links(false);
+    }
+
+    /// The text of a paragraph dragged over in the reading view is selected and copied as it
+    /// is shown, its emphasis and links with it.
+    #[test]
+    fn a_paragraph_is_selected_and_copied_as_it_is_shown() {
+        let page = Page::new("Plain **bold** and [[Note|a link]] text; more", false);
+        // (from before its first character to before the semicolon)
+        let (from, to) = (page.at("Plain"), page.at(";"));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        page.settle(vec![egui::Event::PointerMoved(from)]);
+        page.frame(vec![button(from, true)]);
+        page.frame(vec![egui::Event::PointerMoved(from + Vec2::new(10.0, 0.0))]);
+        page.settle(vec![egui::Event::PointerMoved(to)]);
+        page.frame(vec![button(to, false)]);
+        let (out, ..) = page.frame(vec![egui::Event::Copy]);
+        let copied: Vec<&String> = (out.platform_output.commands.iter())
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copied, ["Plain bold and a link text"]);
+    }
+
+    /// A link focused with the tab key keeps the focus when the paragraph is laid out anew
+    /// and the link goes to the next row: enter then follows it.
+    #[test]
+    fn a_focused_link_keeps_the_focus_when_it_wraps_to_another_row() {
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for live in [false, true] {
+            let page = Page::new("Read the latest project notes in [[Note|Archive]]", live);
+            page.width.set(800.0);
+            let before = page.at("Archive");
+            page.settle(vec![key(egui::Key::Tab)]);
+            // (narrower: the link alone goes to the next row)
+            page.width.set(before.x + 10.0);
+            assert!(page.at("Archive").y > before.y + 10.0, "live {live}");
+            let (_, said, _) = page.frame(vec![key(egui::Key::Enter)]);
+            assert_eq!(said, ["link Note"], "live {live}");
+        }
+    }
+
+    /// Text laid out from right to left before links, for which egui lays out more glyphs
+    /// than it has characters, moves none of them: a click on each link opens it, and in the
+    /// live preview a click is where its text is written.
+    #[test]
+    fn links_after_text_from_right_to_left_are_where_they_are_drawn() {
+        for live in [false, true] {
+            let page = Page::new("**שלום** [[One]] [[Two]] end", live);
+            let (out, _, hits) = page.settle(vec![]);
+            // (the case: more glyphs than characters)
+            let laid = (out.shapes.iter())
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with("end") => Some(&t.galley),
+                    _ => None,
+                })
+                .expect("the paragraph is drawn");
+            let glyphs: usize = laid.rows.iter().map(|r| r.glyphs.len()).sum();
+            assert!(glyphs > laid.text().chars().count(), "{glyphs} glyphs");
+            if live {
+                let text = page.text.as_str();
+                for word in ["One", "Two", "end"] {
+                    let at = hit_at(&hits, painted_at(&out.shapes, word), text).expect("a hit");
+                    let from: String = text.chars().skip(at).collect();
+                    assert!(from.starts_with(word), "{word}: {from}");
+                }
+            }
+            for link in ["One", "Two"] {
+                assert_eq!(
+                    page.click(page.at(link)),
+                    (vec![format!("link {link}")], vec![]),
+                    "live {live}"
+                );
+            }
+        }
+    }
+
+    /// Inline text with no span in it (an empty line of a quote or a callout, an empty
+    /// heading, list item, task or table cell) takes the room an empty
+    /// row takes and paints nothing, as when each span was a label of its own: no row of
+    /// text, which would move what is below it.
+    #[test]
+    fn inline_text_without_spans_takes_no_row() {
+        let (p, vault, resolve) = (pal(true), PathBuf::new(), |_: &str| None);
+        let ctx = egui::Context::default();
+        for done in [false, true] {
+            let s = "";
+            let mut sizes = vec![];
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rx = Rx::new(&p, 16.0, &vault, &resolve, &NoTexts);
+                let mut drawn = |add: &mut dyn FnMut(&mut egui::Ui)| {
+                    sizes.push(ui.scope(|ui| add(ui)).response.rect.size())
+                };
+                drawn(&mut |ui| inline_styled(ui, s, 16.0, false, done, &rx, &mut vec![]));
+                drawn(&mut |ui| drop(ui.horizontal_wrapped(|_| {})));
+            });
+            out.textures_delta.clear();
+            assert_eq!(sizes[0], sizes[1], "done {done}");
+            assert!(texts(&out).is_empty(), "done {done}");
+        }
+    }
+
+    /// What the find bar asks for is marked in the text of a paragraph, in every match of its
+    /// plain text and nowhere else.
+    #[test]
+    fn the_matches_of_find_are_marked() {
+        set_find("bold");
+        for live in [false, true] {
+            let page = Page::new("bold, **bold**, Bolder and [[Note|bold link]]", live);
+            let (out, ..) = page.settle(vec![]);
+            let marked: Vec<String> = (out.shapes.iter())
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t),
+                    _ => None,
+                })
+                .flat_map(|t| {
+                    let job = &t.galley.job;
+                    (job.sections.iter())
+                        .filter(|s| s.format.background == FIND_BG)
+                        .map(|s| job.text[s.byte_range.start.0..s.byte_range.end.0].to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(marked, ["bold", "Bold"], "live {live}");
+        }
+        set_find("");
+    }
 
     /// An embedded note and the preview of a link show the note as the vault holds it (an
     /// edit not saved yet too), and no frame reads a file for them (PERFPLAN step 1.1). The
@@ -1528,34 +2277,18 @@ mod tests {
     }
 
     /// A click on drawn text is at the character of the Markdown that shows it, whatever
-    /// the Markdown around it takes up.
+    /// the Markdown around it takes up: in every kind of span, on a wrapped row, in a list
+    /// item, a quote, a table's cell and a code block.
     #[test]
     fn a_click_is_where_its_text_is_written() {
-        let text = "## A **bold** [[Note|link]] word\n| a | b |\n| - | - |\n| one | `two` |\n```rust\nlet x = 1;\n```";
-        let lines: Vec<&str> = text.split('\n').collect();
-        let (p, vault, resolve) = (pal(true), std::path::PathBuf::new(), |_: &str| None);
-        let ctx = egui::Context::default();
-        let mut hits = vec![];
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let rx = Rx {
-                lines: &lines,
-                ..Rx::new(&p, 16.0, &vault, &resolve, &NoTexts)
-            };
-            record_hits(true);
-            render(ui, &lines, 0, &rx, &mut vec![]);
-            hits = record_hits(false);
-        });
-        out.textures_delta.clear();
-        // the left edge of the piece that shows `word`, a little inside it
+        let text = "## A **bold** [[Note|link]] word\n| a | b |\n| - | - |\n| one | `two` |\n```rust\nlet x = 1;\n```\nThen *slanted* ~~struck~~ ==marked== `inline` $x^2$ mark[^1] #tag [[Plain]] [label](https://example.com) and words enough to wrap the row over to its tail\n- item *listed*\n> quoted *phrase*\n\n[^1]: foot";
+        let page = Page::new(text, true);
+        let (out, _, hits) = page.settle(vec![]);
+        // (the block is the page's text: what is drawn shows it)
+        let text = page.text.as_str();
+        // a little inside the first character of `word`, where it is drawn
         let click = |word: &str| {
-            let h = hits
-                .iter()
-                .find(|h| h.galley.text() == word)
-                .unwrap_or_else(|| panic!("{word} is not drawn"));
-            let r = h.galley.rows[0]
-                .rect_without_leading_space()
-                .translate(h.pos.to_vec2());
-            let at = hit_at(&hits, r.left_center() + Vec2::new(1.0, 0.0), text).expect("a hit");
+            let at = hit_at(&hits, painted_at(&out.shapes, word), text).expect("a hit");
             text.chars().skip(at).collect::<String>()
         };
         assert!(click("bold").starts_with("bold** [[Note"));
@@ -1563,6 +2296,25 @@ mod tests {
         assert!(click("one").starts_with("one | `two`"));
         assert!(click("two").starts_with("two` |"));
         assert!(click("let x = 1;").starts_with("let x = 1;\n```"));
+        assert!(click("slanted").starts_with("slanted* ~~struck"));
+        assert!(click("struck").starts_with("struck~~ =="));
+        assert!(click("marked").starts_with("marked== `"));
+        assert!(click("inline").starts_with("inline` $"));
+        assert!(click(&crate::mathtext::to_text("x^2")).starts_with("x^2$ mark"));
+        // (a footnote's mark is none of its Markdown: the click is where it is written)
+        assert!(click("[1]").starts_with("[^1] #tag"));
+        assert!(click("#tag").starts_with("#tag [[Plain"));
+        assert!(click("Plain").starts_with("Plain]] [label]"));
+        // (a link opened in the browser is no place in the Markdown: the click is where the
+        // text before it ends)
+        assert!(click("label").starts_with("[label](https"));
+        assert!(
+            painted_at(&out.shapes, "tail").y > painted_at(&out.shapes, "Then").y + 10.0,
+            "the paragraph wraps"
+        );
+        assert!(click("tail").starts_with("tail\n- item"));
+        assert!(click("listed").starts_with("listed*\n> quoted"));
+        assert!(click("phrase").starts_with("phrase*\n\n[^1]"));
         // text of another note (an embed, a copy) is none of this block
         let other = String::from(text);
         assert_eq!(hit_at(&hits, egui::Pos2::ZERO, &other), None);

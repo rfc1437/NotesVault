@@ -23,6 +23,22 @@ pub(crate) fn window_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui:
 
 /// `window_frame`, and the texts it painted with their places.
 fn painted(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+    let mut texts = vec![];
+    fn collect(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                texts.push((t.galley.text().to_string(), t.visual_bounding_rect()))
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
+            _ => {}
+        }
+    }
+    (frame_out(app, ctx, events).shapes.iter()).for_each(|s| collect(&s.shape, &mut texts));
+    texts
+}
+
+/// `window_frame`: all it gave.
+fn frame_out(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
     let time = CLOCK.with(|c| c.replace(c.get() + 1.0 / 60.0));
     let mut input = egui::RawInput {
         time: Some(time),
@@ -40,20 +56,7 @@ fn painted(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<
     let mut frame = eframe::Frame::_new_kittest();
     let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
     out.textures_delta.clear();
-    let mut texts = vec![];
-    fn collect(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
-        match shape {
-            egui::Shape::Text(t) => {
-                texts.push((t.galley.text().to_string(), t.visual_bounding_rect()))
-            }
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
-            _ => {}
-        }
-    }
-    out.shapes
-        .iter()
-        .for_each(|s| collect(&s.shape, &mut texts));
-    texts
+    out
 }
 
 /// The clock of the core's tick held still for a test (`AUTOSAVE_NOW`), from before its
@@ -467,18 +470,12 @@ fn a_hover_preview_touches_no_file() {
     app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
     let ctx = egui::Context::default();
     at_rest(&mut app, &ctx, 1);
+    // (the links where the note shows them, not the names in the list of files)
     for (link, shows) in [
-        ("Other", "Words of the other note"),
-        ("data.csv", "first,second"),
+        ("Other and", "Words of the other note"),
+        ("data.csv in", "first,second"),
     ] {
-        let shown = painted(&mut app, &ctx, vec![]);
-        let at = shown
-            .iter()
-            .filter(|(t, _)| t == link)
-            .max_by(|a, b| a.1.left().total_cmp(&b.1.left()))
-            .unwrap_or_else(|| panic!("{link} is not shown: {shown:?}"))
-            .1
-            .center();
+        let at = md::painted_at(&frame_out(&mut app, &ctx, vec![]).shapes, link);
         let before = Work::now();
         window_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
         // (a tooltip waits for the pointer to stand still a moment)

@@ -1464,6 +1464,73 @@ mod tests {
         }
     }
 
+    /// The links of an answer do in the sidebar what they do in a note: a link opens its note
+    /// (also on the second row of one that wraps), a tag searches, a web link opens in the
+    /// app; its text does nothing.
+    #[test]
+    fn the_links_of_an_answer_are_followed() {
+        let (_dir, mut app) = vault("answer-links", &[("A.md", "a")]);
+        configured(&mut app);
+        agent(&mut app).session.items.push(Item::Text(
+            "See [[A|the note]], the tag #topic and [the web](https://example.com), and then \
+             [[A|a link long enough to wrap over two rows]]."
+                .into(),
+        ));
+        md::set_web_links(true);
+        let ctx = egui::Context::default();
+        // a frame of the panel, 300 wide: what it painted, what it asked for
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let mut acts = vec![];
+            let input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(300.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.agent_view(ui, Path::new(""), &md::pal(true), &mut acts, false)
+            });
+            out.textures_delta.clear();
+            let acts: Vec<String> = acts
+                .iter()
+                .map(|a| match a {
+                    Act::OpenLink(t) => format!("open {t}"),
+                    Act::Search(t) => format!("search {t}"),
+                    Act::OpenWeb(u) => format!("web {u}"),
+                    _ => "other".into(),
+                })
+                .collect();
+            (out, acts)
+        };
+        frame(&mut app, vec![]);
+        let (out, _) = frame(&mut app, vec![]);
+        assert!(md::painted_at(&out.shapes, "rows").y > md::painted_at(&out.shapes, "long").y);
+        for (needle, expected) in [
+            ("the note", &["open A"][..]),
+            ("#topic", &["search #topic"]),
+            ("the web", &["web https://example.com"]),
+            ("rows", &["open A"]),
+            ("See", &[]),
+        ] {
+            let (out, _) = frame(&mut app, vec![]);
+            let pos = md::painted_at(&out.shapes, needle);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut acts = frame(&mut app, vec![egui::Event::PointerMoved(pos)]).1;
+            acts.extend(frame(&mut app, vec![button(true)]).1);
+            acts.extend(frame(&mut app, vec![button(false)]).1);
+            assert_eq!(acts, expected, "{needle}");
+        }
+        md::set_web_links(false);
+    }
+
     /// What the end of the field completes: a command at its start, a mention anywhere.
     #[test]
     fn the_field_completes_commands_and_mentions() {
