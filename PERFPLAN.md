@@ -955,7 +955,7 @@ rasters): the rescan does not report a path it finds again as changed (so at HEA
   ones between passed over in their room. That room is a function of the result, the width
   and the scale alone, never read back from where drawing ended: its texts laid out as the
   label lays them out (`galleys`), or, not measured yet, one row a text (`Guess`), taken up
-  to a whole number of the screen's pixels (`pixels`; a sixteenth of a pixel over counts as
+  to a whole number of the screen's pixels (`pixels`; a 1,024th of a pixel over counts as
   none, what `f32` sums leave). Places in the list and the offset are counted in whole
   pixels below the pixel egui puts the top of its content on (as egui rounds an offset), so
   every result begins on a pixel, sums are exact at any length, and a result that does not

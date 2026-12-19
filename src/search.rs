@@ -409,7 +409,10 @@ const MARGIN: f32 = 6.0;
 const GAP: f32 = 8.0;
 /// How much of a pixel a room may reach past a whole number of pixels and still take that
 /// number (what sums of `f32` points leave: a room of 57.5 points at 120 % is 69 pixels).
-const SLACK: f64 = 1.0 / 16.0;
+/// No more: egui lays texts out in 1/32 of a point, which leaves real rooms a few 1/128 of a
+/// pixel past a whole number (at 125 %: 132.8125 points are 166.016 pixels); a result drawn
+/// past its room makes egui's content, and its largest offset, longer than the list.
+const SLACK: f64 = 1.0 / 1024.0;
 
 /// `points` taken up to a whole number of pixels at `ppp` pixels a point.
 fn pixels(points: f32, ppp: f32) -> i64 {
@@ -1158,6 +1161,8 @@ mod tests {
     /// asked for another frame.
     struct Shown {
         texts: Vec<(String, Rect)>,
+        /// each text where its galley is put (painted: at the pixel nearest to its place)
+        placed: Vec<(String, Pos2)>,
         length: f32,
         more: bool,
     }
@@ -1193,7 +1198,7 @@ mod tests {
             .is_some_and(|v| v.repaint_delay.is_zero());
         // (each text where the painter puts it: at the pixel nearest to its place)
         let ppp = ctx.pixels_per_point();
-        let mut texts = vec![];
+        let (mut texts, mut placed) = (vec![], vec![]);
         let mut collect = |shape: &egui::Shape| {
             let mut shapes = vec![shape];
             while let Some(shape) = shapes.pop() {
@@ -1203,7 +1208,8 @@ mod tests {
                         let rect = t
                             .visual_bounding_rect()
                             .translate(painted - t.pos.to_vec2());
-                        texts.push((t.galley.text().to_string(), rect))
+                        texts.push((t.galley.text().to_string(), rect));
+                        placed.push((t.galley.text().to_string(), painted.to_pos2()));
                     }
                     egui::Shape::Vec(v) => shapes.extend(v),
                     _ => {}
@@ -1213,6 +1219,7 @@ mod tests {
         out.shapes.iter().for_each(|s| collect(&s.shape));
         let shown = Shown {
             texts,
+            placed,
             length,
             more,
         };
@@ -1762,16 +1769,20 @@ mod tests {
             let ctx = context(zoom);
             let (mut list, mut acts) = (List::default(), vec![]);
             let mut new = new(&mut list, &found, &p, &mut acts);
-            let top = at_a_name(&ctx, 260.0, &mut new);
+            at_a_name(&ctx, 260.0, &mut new);
+            let placed = |shown: &Shown| {
+                let (text, _) = top_text(shown);
+                let at = shown.placed.iter().find(|(t, _)| *t == text).cloned();
+                at.expect("the text at the top placed")
+            };
+            let top = placed(&frame(&ctx, 260.0, None, vec![], &mut new));
             // (within a point: the place of the text in its result changes with the width
-            // or the zoom by parts of a pixel too)
+            // or the zoom by parts of a pixel too; where its galley is put, as the ink of its
+            // letters moves within it with the zoom by the font's pixels)
             let near = |shown: &Shown, what: &str| {
-                let now = top_text(shown);
+                let now = placed(shown);
                 assert_eq!(now.0, top.0, "{what}, zoom {zoom}");
-                assert!(
-                    (now.1.top() - top.1.top()).abs() < 1.0,
-                    "{what}: {now:?} {top:?}"
-                );
+                assert!((now.1.y - top.1.y).abs() < 1.0, "{what}: {now:?} {top:?}");
             };
             let missed = WIDTH_MISSED.get();
             let edge = Pos2::new(900.0, 300.0);
