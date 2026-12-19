@@ -93,6 +93,8 @@ names the pages with the details.
   and your own summary formulas.
 - Cards with size, image fit and aspect ratio; lists with bullets or numbers; a manual group
   order; maps with coloured pins from a coordinates property (map tiles are loaded from the web).
+- A view is computed once per change, in the background in a large vault (it says
+  *Computing…* meanwhile; [when a base is computed](docs/bases/introduction.md#when-a-base-is-computed)).
 
 **Agent** ([agent](docs/features/agent.md))
 - An AI assistant in the right sidebar that works on the vault, with a model at an endpoint
@@ -502,7 +504,7 @@ makes from it:
 | `src/media.rs` | PDF viewer and audio player |
 | `src/files.rs` | picture viewer, text and data files as code or as a table, workbooks, documents and presentations |
 | `crates/notes-content/` | the files that are no notes: their kinds, text formats (formatters, colours, CSV), workbooks as tables and as Markdown, documents (docx) and presentations (pptx) as Markdown, the pages of a PDF as pixels |
-| `src/bases/` | Bases: file format, formulas, views, filter editor, map |
+| `src/bases/` | Bases: file format, formulas, views, filter editor, map, what a view computed kept per change |
 | `src/props.rs` | properties (front matter) parsing, writing and editor |
 | `src/canvas.rs` | JSON Canvas board |
 | `src/vaults.rs` | vault switcher and vault manager |

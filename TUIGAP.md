@@ -175,11 +175,17 @@ whether that is a limit of a terminal or something not built yet.
   `h`/`l` scroll the columns sideways, `Enter` opens a row's note. "Bases: Create new base" and
   "Bases: Insert new base" are in the palette. A view that asks for `today()` is computed
   again when the day changes, one that asks for `now()` or `relative()` each second, in its
-  tab and embedded, without a key (the window computes a view whenever it draws it). Finer
+  tab and embedded, without a key (the window computes it again when it draws it on another
+  day or second). Finer
   than a second (`now().millisecond`) shows the value of when that second was first drawn;
-  a view that takes long to compute waits as long again before it is computed anew. A view
+  a view that takes long to compute waits as long again before it is computed anew (the
+  window does not wait: from 500 files on it computes on a thread, one run at a time). A view
   out of sight (under a sidebar, the file recovery, a terminal too small) is computed only
   when it comes into sight.
+- **Partial — computing in the background.** In a vault of 500 files or more the window reads
+  the vault for Bases and computes each view on a thread, and says *Computing…* meanwhile
+  ([Introduction](docs/bases/introduction.md#when-a-base-is-computed)); the terminal reads
+  and computes both in its loop, when they are asked for.
 - **Partial — views.** All views are text tables. A cards view says `"Cards view, shown as a table."`,
   a list view `"List view, shown as a table."`, a kanban view `"Kanban view, shown as a table by its groups."`
   (a heading row per group), a map view `"▢ Map view: the map is not shown in the terminal. Its rows:"`

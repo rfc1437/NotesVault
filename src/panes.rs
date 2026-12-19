@@ -395,6 +395,35 @@ impl App {
         }
     }
 
+    /// What the raw input hook of the main window does for Bases (`bases::work::hook`): the
+    /// base in front with the keys is the active tab of the focused pane, as the app stands
+    /// after the frame before.
+    /// While a custom shortcut is recorded, every key is the recording's. The app's shortcuts
+    /// act at once, the others wait for a base that has the keys.
+    pub(crate) fn base_keys_hook(&self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let front = match &self.core.ws.tabs.get(self.core.ws.active).map(|t| &t.tab) {
+            Some(Tab::Base(rel)) if self.recording.is_none() => Some(bases::work::owner_of(rel)),
+            _ => None,
+        };
+        let custom = self.hotkeys.iter().map(|(_, m, k)| (*m, *k));
+        let fixed = crate::view::app_shortcuts().map(|(m, k, _)| (m, k));
+        let menu = crate::view::window_menu_shortcuts().into_iter();
+        use egui::gui_zoom::kb_shortcuts as zoom;
+        let at_once = custom
+            .chain(fixed)
+            .chain(menu.map(|(_, m, k)| (m, k)))
+            .map(|(m, k)| egui::KeyboardShortcut::new(m, k))
+            // (egui's own: zoom)
+            .chain([
+                zoom::ZOOM_IN,
+                zoom::ZOOM_IN_SECONDARY,
+                zoom::ZOOM_OUT,
+                zoom::ZOOM_RESET,
+            ])
+            .collect();
+        bases::work::hook(ctx, raw, front, at_once);
+    }
+
     /// Everything below the title bar: one pane, or several side by side / on top of each other.
     pub(crate) fn panes_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, p: &Pal) {
         self.pane_key = 0;
@@ -911,12 +940,23 @@ impl App {
                 }
             }
             Tab::Base(rel) => {
-                let ix = self.core.vault.base_index();
-                let this = ix.rel_index(&rel);
+                // (while the index of the vault is read on a thread, the base says so below its
+                // toolbar, which is drawn: what is typed into it stays there)
+                let ix = self
+                    .embed_states
+                    .borrow_mut()
+                    .index
+                    .get(ui.ctx(), &self.core.vault);
+                let this = ix.as_ref().and_then(|ix| ix.rel_index(&rel));
                 let folder = rel.parent().map(rel_str).unwrap_or_default();
                 bases::ui::set_vault(&vault);
                 let mut outs = vec![];
                 let keys = self.keys_here;
+                // what was computed for the bases of the tabs, kept while they are open
+                self.base_kept.retain(|r, _| self.bases.contains_key(r));
+                let kept = self.base_kept.entry(rel.clone()).or_default();
+                // (the keys that wait for it are its own: `bases::work::Waiting`)
+                kept.owner = Some(bases::work::owner_of(&rel));
                 if let Some((b, st)) = self.bases.get_mut(&rel) {
                     egui::ScrollArea::both()
                         .id_salt(("base", &rel))
@@ -931,7 +971,16 @@ impl App {
                                 })
                                 .show(ui, |ui| {
                                     outs = bases::ui::show(
-                                        ui, b, st, &ix, this, &folder, p, false, keys,
+                                        ui,
+                                        b,
+                                        st,
+                                        ix.as_ref(),
+                                        this,
+                                        &folder,
+                                        p,
+                                        false,
+                                        keys,
+                                        kept,
                                     );
                                 });
                         });

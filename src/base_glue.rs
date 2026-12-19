@@ -2,9 +2,67 @@
 //! coming out of a base view. The file index formulas run on is the core's (`Vault::base_index`).
 use super::*;
 
-/// What the bases embedded in notes keep between frames (their view, their scroll place),
-/// by note, base and view.
-pub(crate) type EmbedStates = std::rc::Rc<std::cell::RefCell<HashMap<String, bases::ui::BaseUi>>>;
+/// What the bases drawn keep between frames: the index of the vault they share
+/// (`bases::work::IndexWork`), and for each base embedded in a note what it shows and computed.
+pub(crate) type EmbedStates = std::rc::Rc<std::cell::RefCell<BaseStates>>;
+
+#[derive(Default)]
+pub(crate) struct BaseStates {
+    /// the index of the vault for Bases, for the bases of the notes and those in tabs of their own
+    pub(crate) index: bases::work::IndexWork,
+    /// the bases embedded in notes, by note, base (its YAML) and view
+    embeds: HashMap<String, Embedded>,
+}
+
+/// A base embedded in a note.
+#[derive(Default)]
+struct Embedded {
+    /// its view, its scroll place, its selection
+    st: bases::ui::BaseUi,
+    /// the base read from its YAML (none while it is not drawn: see `BaseStates::drawn`)
+    base: Option<bases::Base>,
+    /// what was computed for it (as `base`)
+    kept: bases::work::Kept,
+    /// the pass of the window it was last drawn in
+    pass: u64,
+    /// the room it took when last drawn: what it takes while the index is read
+    room: Option<f32>,
+}
+
+/// How many embedded bases are kept (`BaseStates::drawn`), besides those drawn in this pass of
+/// the window or the one before.
+const KEPT_EMBEDS: usize = 32;
+
+impl BaseStates {
+    /// The embedded base `key`, drawn in `pass`. A base new here (a YAML typed into a note
+    /// changes with each key) lets go of what the bases not drawn in this pass or the one
+    /// before have read and computed (their state and the room they took stay, their results
+    /// go), and of the bases drawn longest ago beyond `KEPT_EMBEDS`: as many are kept at
+    /// most, or as many as were drawn in these two passes.
+    fn drawn(&mut self, key: String, pass: u64) -> &mut Embedded {
+        if !self.embeds.contains_key(&key) {
+            let unseen = |e: &Embedded| e.pass + 1 < pass;
+            for e in self.embeds.values_mut().filter(|e| unseen(e)) {
+                e.base = None;
+                // (the room its results took stays: drawn again, it is kept while they are
+                // computed again)
+                let room = e.kept.room;
+                e.kept = Default::default();
+                e.kept.room = room;
+            }
+            while self.embeds.len() >= KEPT_EMBEDS {
+                let oldest = (self.embeds.iter().filter(|(_, e)| unseen(e)))
+                    .min_by_key(|(_, e)| e.pass)
+                    .map(|(k, _)| k.clone());
+                let Some(oldest) = oldest else { break };
+                self.embeds.remove(&oldest);
+            }
+        }
+        let e = self.embeds.entry(key).or_default();
+        e.pass = pass;
+        e
+    }
+}
 
 /// Where the user wants an export saved (asked in a dialog).
 fn ask_csv(name: &str) -> Option<PathBuf> {
@@ -95,8 +153,11 @@ impl App {
 
     /// Draws bases embedded in the note `rel` (code blocks and ![[File.base]]); read-only views.
     /// The index of the vault's files for Bases is asked for only when a base is drawn, and
-    /// once per frame (`Vault::base_index`): a note without a base asks nothing of it.
-    /// (Parts of the app, not the app: Live Preview draws with it while it changes the rest.)
+    /// once per frame (`bases::work::IndexWork`): a note without a base asks nothing of it.
+    /// While it is read (on a thread, in a large vault) each base says so in the room it took
+    /// when last drawn. A base is read from its YAML once, and computed once per change
+    /// (`bases::work::Kept`). (Parts of the app, not the app: Live Preview draws with it
+    /// while it changes the rest.)
     pub(crate) fn embed_base_fn<'a>(
         vault: &'a notes_core::vault::Vault,
         states: &EmbedStates,
@@ -111,22 +172,41 @@ impl App {
         let folder = folder.to_path_buf();
         let note = rel_str(&rel);
         move |ui: &mut egui::Ui, yaml: &str, view: Option<&str>, clicks: &mut Vec<Click>| {
-            let (ix, this) = ix.get_or_init(|| {
-                let ix = vault.base_index();
+            let mut states = states.borrow_mut();
+            let read = ix.get_or_init(|| {
+                let ix = states.index.get(ui.ctx(), vault)?;
                 let this = ix.rel_index(&rel);
-                (ix, this)
+                Some((ix, this))
             });
-            let mut b = bases::Base::parse(yaml);
             let key = format!("{note}\u{1}{yaml}\u{1}{}", view.unwrap_or(""));
-            let mut map = states.borrow_mut();
-            let fresh = !map.contains_key(&key);
-            let st = map.entry(key).or_default();
-            if fresh && let Some(v) = view {
-                st.view = b.views.iter().position(|x| x.name == v).unwrap_or(0);
+            let e = states.drawn(key, ui.ctx().cumulative_pass_nr());
+            let Some((ix, this)) = read else {
+                let room = e.room.unwrap_or(md::EMBED_BASE_LOADING_H);
+                crate::loads::waiting(ui, room, crate::i18n::tr("Computing…"), p);
+                return;
+            };
+            let b = e.base.get_or_insert_with(|| bases::Base::parse(yaml));
+            // (the view it names, when it is first drawn: then it shows what the user picks)
+            if e.room.is_none()
+                && let Some(v) = view
+            {
+                e.st.view = b.views.iter().position(|x| x.name == v).unwrap_or(0);
             }
             bases::ui::set_vault(&folder);
+            let top = ui.cursor().top();
             ui.push_id(("embedded-base", yaml.len(), view), |ui| {
-                for o in bases::ui::show(ui, &mut b, st, ix, *this, "", p, true, keys) {
+                for o in bases::ui::show(
+                    ui,
+                    b,
+                    &mut e.st,
+                    Some(ix),
+                    *this,
+                    "",
+                    p,
+                    true,
+                    keys,
+                    &mut e.kept,
+                ) {
                     match o {
                         bases::ui::Out::Open(path, _) => clicks.push(Click::Open(path)),
                         bases::ui::Out::ExportCsv(csv) => clicks.push(Click::ExportCsv(csv)),
@@ -134,6 +214,30 @@ impl App {
                     }
                 }
             });
+            e.room = Some(ui.min_rect().bottom() - top);
         }
     }
+}
+
+/// The embedded bases kept are bounded: a YAML typed into a note (a new base with each key)
+/// leaves at most `KEPT_EMBEDS` behind, and those drawn in this pass and the one before stay.
+#[test]
+fn the_embedded_bases_kept_are_bounded() {
+    let mut states = BaseStates::default();
+    for pass in 0..200u64 {
+        states.drawn("shown".into(), pass);
+        states.drawn(format!("typed {pass}"), pass);
+        assert!(states.embeds.len() <= KEPT_EMBEDS, "pass {pass}");
+        assert!(states.embeds.contains_key("shown"));
+    }
+    let with_results = states.embeds.values().filter(|e| e.pass + 1 >= 199).count();
+    assert_eq!(
+        with_results, 3,
+        "shown, and what was typed in the last two passes"
+    );
+    // as many as are drawn in a pass are kept, however many
+    for i in 0..50 {
+        states.drawn(format!("many {i}"), 500);
+    }
+    assert!((0..50).all(|i| states.embeds.contains_key(&format!("many {i}"))));
 }

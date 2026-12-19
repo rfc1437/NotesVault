@@ -656,7 +656,7 @@ impl Vault {
         } else {
             // a saved .base or canvas: its row is another one now, not only once the watcher
             // reports the write (`outside_change`, which does it again)
-            self.file_changed();
+            self.file_changed(rel);
         }
         true
     }
@@ -929,9 +929,7 @@ impl Vault {
                 fx.push(Effect::FileChanged(rel.to_path_buf()));
             }
             // Bases list it with its size and times, which are other ones now.
-            // ponytail: the whole index is read anew for one file that is no note; patch its
-            // row in `base_index` if attachments change often
-            self.file_changed();
+            self.file_changed(rel);
         }
         false
     }
@@ -1133,7 +1131,7 @@ impl Vault {
             }
             Ok(text) => {
                 self.restat(rel);
-                self.file_changed(); // (its row in the index of Bases)
+                self.file_changed(rel); // (its row in the index of Bases)
                 self.reload_doc(rel, text, docs, fx)
             }
             Err(e) => {

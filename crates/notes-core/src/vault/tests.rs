@@ -515,7 +515,7 @@ fn base_index_reads_only_the_rows_of_edited_notes() {
     );
     assert_eq!(ix.rows[0].source.len(), 1);
     assert_eq!((ix.rows[2].ext.as_str(), ix.rows[2].size), ("png", 5.0));
-    assert!(Rc::ptr_eq(&ix, &v.base_index()));
+    assert!(std::sync::Arc::ptr_eq(&ix, &v.base_index()));
     drop(ix);
     let b = Path::new("B.md");
     v.note_mut(b).unwrap().text = "#new".into();
@@ -525,11 +525,133 @@ fn base_index_reads_only_the_rows_of_edited_notes() {
     let ix = v.base_index();
     assert_eq!(BASE_INDEX_ROWS.get() - before, 1);
     assert_eq!(ix.rows[1].tags, ["#new"]);
-    // a file that is no note changed: all is read anew
-    v.file_changed();
+    drop(ix);
+    // a file that is no note changed: only its row is read anew, from what is known of it
+    let pic = Path::new("pic.png");
+    std::fs::write(dir.0.join(pic), "1234567").unwrap();
+    v.restat(pic);
+    v.file_changed(pic);
     let before = BASE_INDEX_ROWS.get();
-    v.base_index();
-    assert_eq!(BASE_INDEX_ROWS.get() - before, 2);
+    let ix = v.base_index();
+    assert_eq!(BASE_INDEX_ROWS.get() - before, 0);
+    assert_eq!(ix.rows[2].size, 7.0);
+}
+
+/// An edit that changes nothing of a note's row (text typed into its body) leaves the index
+/// of Bases the same one, by its stamp: what was computed from it stands. One that changes a
+/// property gives another.
+#[test]
+fn an_edit_that_changes_no_row_keeps_the_index() {
+    let dir = Dir::new(
+        "same-row",
+        &[("A.md", "---\nstatus: open\n---\nbody"), ("B.md", "b")],
+    );
+    let mut v = dir.open();
+    let a = Path::new("A.md");
+    let edit = |v: &mut Vault, text: &str| {
+        v.note_mut(a).unwrap().text = text.into();
+        v.note_mut(a).unwrap().reparse();
+        v.edited(a);
+    };
+    let stamp = v.base_index().stamp();
+    edit(&mut v, "---\nstatus: open\n---\nbody, longer");
+    let ix = v.base_index();
+    assert_eq!(ix.stamp(), stamp);
+    drop(ix);
+    edit(&mut v, "---\nstatus: done\n---\nbody, longer");
+    let ix = v.base_index();
+    assert_ne!(ix.stamp(), stamp);
+    assert_eq!(ix.rows[0].source[0].0, "status");
+    assert_eq!(
+        format!("{:?}", ix.rows[0].props[0].1),
+        format!("{:?}", crate::bases::prop_value("done", false))
+    );
+}
+
+/// A note given an alias another note's Markdown link names: that link means the note now,
+/// in the row of the other note too (the whole index is read anew, not only the edited row).
+#[test]
+fn an_alias_given_reaches_the_links_of_other_notes() {
+    let dir = Dir::new("alias-row", &[("A.md", "[x](Nick)"), ("B.md", "b")]);
+    let mut v = dir.open();
+    let links = |v: &Vault| v.base_index().rows[0].links.clone();
+    let before = links(&v);
+    v.set_text(Path::new("B.md"), "---\naliases: [Nick]\n---\nb".into());
+    assert_ne!(links(&v), before);
+}
+
+/// The index of Bases read on another thread (`index_job`) is what `base_index` reads, and is
+/// kept with the edits of notes and files made while it was read (their rows read anew);
+/// where a file came or went meanwhile, another reading was begun since, or an index was
+/// made meanwhile, it is not.
+#[test]
+fn an_index_read_on_a_thread_takes_the_edits_made_meanwhile() {
+    let dir = Dir::new(
+        "index-job",
+        &[
+            ("A.md", "---\nstatus: open\n---\nbody"),
+            ("B.md", "b"),
+            ("pic.png", "12345"),
+        ],
+    );
+    let mut v = dir.open();
+    let whole = v.base_index();
+    let rows = |ix: &crate::bases::expr::Index| {
+        ix.rows
+            .iter()
+            .map(|r| format!("{} {:?} {:?} {}", r.path, r.source, r.tags, r.size))
+            .collect::<Vec<_>>()
+    };
+    let job = v.index_job();
+    assert!(v.base_index_ready().is_none(), "none while it is read");
+    let ticket = job.ticket();
+    let read = std::thread::spawn(move || job.run()).join().unwrap();
+    assert_eq!(rows(&read), rows(&whole));
+    drop(whole);
+    // an edit while it was read
+    let b = Path::new("B.md");
+    v.note_mut(b).unwrap().text = "#new".into();
+    v.note_mut(b).unwrap().reparse();
+    v.edited(b);
+    v.take_index(ticket, read);
+    let ix = v.base_index_ready().expect("kept");
+    assert_eq!(ix.rows[1].tags, ["#new"]);
+    drop(ix);
+    // a file that is no note changed while it was read: its row is read anew
+    let job = v.index_job();
+    let ticket = job.ticket();
+    let pic = Path::new("pic.png");
+    std::fs::write(dir.0.join(pic), "1234567").unwrap();
+    v.restat(pic);
+    v.file_changed(pic);
+    v.take_index(ticket, job.run());
+    assert_eq!(v.base_index_ready().expect("kept").rows[2].size, 7.0);
+    // a file added while it was read: let go of
+    let job = v.index_job();
+    let ticket = job.ticket();
+    v.files.push("other.pdf".into());
+    v.take_index(ticket, job.run());
+    assert!(v.base_index_ready().is_none());
+    v.files.pop();
+    // of two readings begun, only the last is taken, whichever ends first
+    let (first, last) = (v.index_job(), v.index_job());
+    let (t1, t2) = (first.ticket(), last.ticket());
+    v.take_index(t1, first.run());
+    assert!(
+        v.base_index_ready().is_none(),
+        "an earlier one is not taken"
+    );
+    v.take_index(t2, last.run());
+    assert!(v.base_index_ready().is_some());
+    // an index made meanwhile is kept, not the one read
+    let job = v.index_job();
+    let ticket = job.ticket();
+    let meanwhile = v.base_index();
+    v.take_index(ticket, job.run());
+    assert!(std::sync::Arc::ptr_eq(
+        &meanwhile,
+        &v.base_index_ready().unwrap()
+    ));
 }
 
 /// The index of Bases takes the size and times of each file from what the vault knows of it

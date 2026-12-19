@@ -341,8 +341,8 @@ looks right.
   | file reads in a frame at rest (embedded note and `.base`) | 2 a frame | 0 | 1.1, 1.2 |
   | file stats per keystroke (index of Bases) | 1 | 0 | 1.3 |
   | file stats per frame, view of an unknown file or of a broken workbook | 1 a frame | 0 | 1.4 |
-  | base runs and parses per frame at rest, note with two bases | 2 and 2 | 0 | 2.1 |
-  | scans of all properties per frame (each base shown) | 1 a base | 0 | 2.1 |
+  | base runs and parses per frame at rest, note with two bases | 0 (was 2 and 2) | 0 | 2.1 |
+  | scans of all properties per frame (each base shown) | 0 (was 1 a base) | 0 | 2.1 |
   | vault scans per keystroke, Search and Backlinks open | 2 | 0 | 2.5, 2.6 |
   | vault scans per frame, Tags open | 1 | 0 | 2.7 |
   | link lines per frame, Backlinks open | one per linking note | 0 | 2.8 |
@@ -568,6 +568,140 @@ per change (R2, R3).
 9. **Tables in a note:** step 0 measured ten tables at some 12 ms a frame at rest and 25 ms
    more a frame of a drag; nothing of their own is done for them: their cells are inline
    text and gain from 3.1 and 3.3.
+
+#### Built (2.1, 2.2)
+
+- **2.1, the index.** `Index::stamp` names an index; one whose rows change takes another.
+  An edit that changes nothing of its note's row (`Row::same`: text typed into the body; the
+  size is the file's until a save) keeps the index and its stamp (`Vault::base_index_ready`).
+  A note edited or another file changed (a `.base` saved, an attachment the watcher reports:
+  `Vault::file_changed`) has its row read anew, nothing else; an alias given or taken reads
+  the whole index again (other notes' Markdown links can name it). The rows are shared
+  (`Arc<Row>`, the lookups one `Arc` too): patching an index a view or a thread still holds
+  copies pointers (0.02 ms on 4,000 notes; copying the rows was 7.4 ms).
+  Read from the whole vault, the index is read on a thread of the pool
+  (`bases::work::IndexWork`, one for all bases of the window): `Vault::index_job` copies what
+  it needs of the notes in the frame (6.5 ms here, 14 ms the first time after a rescan),
+  `IndexJob::run` reads it (50 ms), `Vault::take_index` keeps it with the edits made
+  meanwhile (their rows read by the next `base_index_ready`), and only the reading begun
+  last (`IndexTicket`; a whole index made in the frame also ends those begun before); it
+  lets it go where a file came or went or an index was made meanwhile (then it is read
+  again). The index is an `Arc` now (TUI, iOS, scripts unchanged but for the type). A thread is used from 500 rows (notes
+  and files) on (`THREAD_FROM`); below, everything is computed in the frame as before, so a
+  small vault never shows *Computing…*. Copying the tags and links (6 ms more in the frame)
+  was preferred to reading them again on the thread (`Note::new` there: 120 ms instead of
+  50).
+- **2.1, the views.** `bases::work::Kept`, per base in a tab (`App::base_kept`) and per base
+  embedded (`base_glue::BaseStates`, with the base parsed once by its YAML): the results by
+  the index's stamp, the base's YAML (`Base::doc`, or its error), the view, `this` and the
+  search; the properties of the menus by the stamp and the names of the formulas; with the
+  results the covers of cards and kanban cards and the pins of a map (`work::Extra`: each a
+  property, maybe a formula, of every row; they were found per card and per frame). On a
+  thread from 500 rows on (the runs, scans begun there are counted in the frame that begins
+  them, for the guards). A view that read the clock (`clock::seen`, as the terminal does)
+  is computed again in the first frame drawn on another day or second (`Seen::stale`, no
+  wait: the terminal's `Seen::due` rests what took over 50 ms as long as it took; here the
+  run is on a thread from 500 rows, one at a time); while that runs its results of the
+  second before stay shown, marked not current: the count says *Computing…*, Copy and Export
+  wait for the new ones, and so do the keys (a copy of a selected cell copies the new value;
+  embedded, where nothing waits, the keys are not taken meanwhile).
+  **The one exception to R2's "computed again on the changes that make it wrong":**
+  `random()` is drawn once per computation and holds until something else makes the view be
+  computed again (before, it was drawn anew every frame).
+- **Shown while computing (R5, R6):** the toolbar stays, drawn and with its focus, also while
+  the index is read (its count says *Computing…*, Copy and Export wait); below it
+  *Computing…* in the room the results took when last drawn (120 px never drawn); nothing of
+  the results before. An embedded base whose index is read: the same in the room the whole
+  base took (it has no field to type into). An open cell editor stays where it was, with
+  what it had and the focus (`work::Live`). The keyboard of a base in its tab (where no
+  other field has the focus) waits while its results are not current, and, where they are
+  computed on a thread (from 500 rows), for one frame after a frame that changed something
+  (an edit, an undo; in a smaller vault nothing ever waits): one ordered queue
+  (`work::Waiting`), of one base (its tab's file, `("base-keys", path)`), taken out of the
+  frame's raw input before egui reads it (`raw_input_hook`) and given back the same way, one
+  key per frame once the table can take it. So egui and the table handle a key that waited
+  as one that comes now (Escape and Tab move the focus, undo keeps its place among the keys,
+  an editor opened has the focus before the text after it comes), and each key's change is
+  computed before the next key is given. A key given back in a frame that turns out to wait
+  goes back to the front. Each decision is taken in the frame it acts in, from that frame's
+  state: a key is given only in a frame that starts with its base the active tab of the
+  focused pane (asked of the app in the hook, after all the frame before did) and nothing but
+  its cell editor with the focus, and whose input holds nothing that may take the keys
+  elsewhere (a press of the pointer, an app's shortcut); the base takes its keys
+  after its toolbar is drawn (a field that took the focus in this frame has them); a key given
+  counts as still waiting until its frame has handled it (what comes after it in that frame
+  waits behind it, a paste waits on a copy given in it). What waits: every event of the keyboard — keys, text, what an input
+  method gives, copy, cut, paste — but the app's shortcuts, which act at once (the custom
+  ones, the palette, closing and switching tabs, back and forward, find, egui's zoom keys, the
+  shortcuts of the menu drawn in the window: one list, `view::app_shortcuts` and `window_menu_shortcuts`), so
+  whatever the table or a text field understands waits by construction; the same commands
+  from the menu (also the native one) or the editor's menu, which come after the hook, take
+  their place at the end. A paste behind a copy or cut that still waits is dropped (its text
+  is the clipboard's from before them). While keys wait (in the queue, or one given in this
+  frame), presses of the pointer on the results (or the editor held there) are dropped, as on
+  results being computed: the pointer would act before the keys that came before it; presses
+  elsewhere act at once. A release is dropped exactly when its press was (by button): the
+  release of a press given is always given, or egui would hold on to a drag or a resize. When
+  the base is no longer the one in front with the keys (another tab, closed, another pane or
+  field has the focus, another view or the base changed in its toolbar), the keys that
+  waited for it are dropped, never given to another. Only the main window has the hook
+  (eframe calls it for the root viewport alone): in a window of its own, the keys of a base
+  that is computed are dropped. Chosen over holding the keys inside the frame and replaying
+  some of them, which let undo overtake, lost keys after an editor left meanwhile, and
+  missed egui's handling of Escape: here no key is handled by another path while it waits.
+- **2.2** Every base table draws the rows in the clip rectangle (of the tab's scroll area,
+  or of the note's; no scroll box of its own), found by arithmetic (one row height), and the
+  row of an open cell editor wherever it is; the rows between are passed over as one empty
+  row each as high as they are (`heterogeneous_rows` left a table wholly above the clip
+  rectangle one row high: what followed jumped up). Everything in a cell (the target of a
+  click, checkboxes, links, names) has ids of the table, the row of the index and the
+  column (`UiBuilder::scope_id`), not of the row count egui keeps: a press while the table
+  scrolls on is the pressed row's, not the row's that comes under the pointer. A grouped table view passes over a group out
+  of sight at the height it had when last drawn for these results and this width
+  (`work::Heights`), unless it holds the selection or the open editor.
+- **Embedded bases kept:** at most 32 (`KEPT_EMBEDS`), or as many as were drawn in this pass
+  and the one before; those not drawn in these two passes lose their results first, but not
+  the room they took (shown again, they keep it while computed again).
+- **Guards** (`frame_counts.rs`): a note with two bases at rest 0 runs, 0 parses, 0 scans
+  (was 6, 6, 6 in three frames); a keystroke in its body 0 runs, 0 parses; a base tab at rest
+  0 runs, 0 scans (was 3, 3); the same on threads (a changed row: 1 run, 1 scan; then 0).
+  Behaviour: `review_tests/bases_once.rs` (runs again once each on a changed row, another
+  view, a search, its file changed, a rescan, a reread, another day; not on text typed into
+  a body; on a thread: once, *Computing…* in its room, nothing of before; rows built in sight
+  only (counted), in a tab and embedded, in both modes, a click after scrolling opens its
+  row; a table scrolled past, grouped or not, keeps its height and builds no row; a selected
+  group out of sight keeps its height; keys and an open editor kept while computed, undo in
+  its place among the keys, keys after an editor left meanwhile, a waited Escape as one at
+  once; keys for a base not given to another (switched, closed), undo from the menu in its
+  place, an input method's text in its place, a paste behind a waiting copy dropped, keys in
+  a window of its own kept there; a click on the table or in the held editor while keys
+  wait dropped, every key of a text field (Ctrl+U) in its place, a key after an edit taken at
+  once in a small vault; the release of a press given given, zoom keys at once; what is typed into a field that took the focus its own,
+  keys not given to a tab made active as the results come, undo from the menu as the last key
+  is given after it, a paste in the frame a copy is given dropped (`bases::work`); a press while the table scrolls is its row's; an embedded
+  base shown again keeps its room; results of the day before not copied; covers and pins found once), `bases::work` (a clock view computed again is not current
+  meanwhile), `base_glue` (embedded bases bounded), core
+  `vault::tests::an_edit_that_changes_no_row_keeps_the_index`,
+  `an_index_read_on_a_thread_takes_the_edits_made_meanwhile` (files patched, only the last
+  reading taken), `an_alias_given_reaches_the_links_of_other_notes`.
+- **Measured** (the machine of "Measured again, after step 1"; medians of a run before the
+  change on the same day, then of two runs after): Live at rest 12.7 → 6.1–6.7 ms, typing
+  14.3 → 7.7–8.6 ms; reading view at rest 14.9 → 6.8–7.7 ms; base tab first frame 8.9 →
+  1.4–1.6 ms, at rest 6.0 → 0.4 ms; first frame after a rescan 84 → 51–52 ms (the index is
+  no longer in it; the copy for its thread is). After the reviews' fixes (eight runs): Live
+  at rest 6.0–6.7 ms, typing 7.6–8.5, reading view 6.7–8.0, base tab first frame 1.4–1.8
+  and at rest 0.4–0.5, first frame after a rescan 41–58 ms (one frame a run: it varies by
+  as much between runs of the same code).
+
+Left: the first frame after a rescan is still 41–58 ms, the index's copy some 13 ms of it
+(the rest is not Bases'). A base whose results are computed on a thread for the first time
+takes 120 px meanwhile, not the height it will have: the text below moves once when they
+arrive (as step 1's embeds). While a view is computed on a thread the table is not drawn:
+clicks on it are dropped (keys wait, and an open editor stays), and so are clicks on it while
+keys wait to be given, one a frame. The terminal computes in its loop (TUIGAP.md).
+
+Found, not from this step: the first character typed right after a double-click on a cell
+of a base table is lost (so before step 2 as well).
 
 ### 3. The note view: one layout per paragraph, then draw only what is visible (A1, A2, A6)
 

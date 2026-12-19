@@ -608,6 +608,7 @@ static DE: &[(&str, &str)] = &[
     ("Committing…", "Commit läuft …"),
     ("Community", "Community"),
     ("Completion ([[ or /)", "Vervollständigung ([[ oder /)"),
+    ("Computing…", "Wird berechnet…"),
     ("Conclude merge", "Merge abschließen"),
     (
         "Concludes the merge. Empty: git's own message for it.",
@@ -2792,6 +2793,10 @@ static DE: &[(&str, &str)] = &[
         "Dieser Tresor ist kein Git-Repository.",
     ),
     ("This view", "Diese Ansicht"),
+    (
+        "This view could not be computed.",
+        "Diese Ansicht konnte nicht berechnet werden.",
+    ),
     (
         "This workbook could not be read.",
         "Diese Arbeitsmappe konnte nicht gelesen werden.",

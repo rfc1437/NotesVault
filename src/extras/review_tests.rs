@@ -490,6 +490,8 @@ mod narrow_window;
 mod frame_counts;
 // what a frame shows of files comes from memory, or from a thread that reads them (PERFPLAN.md, step 1)
 mod disk_out_of_drawing;
+// a base computed once per change, its rows in sight drawn (PERFPLAN.md, step 2.1, 2.2)
+mod bases_once;
 // the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
 #[cfg(feature = "timing-tests")]
 mod perf_bench;

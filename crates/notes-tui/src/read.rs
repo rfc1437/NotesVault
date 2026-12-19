@@ -1093,7 +1093,7 @@ struct Builder<'a> {
     /// the index of the vault for Bases, asked for once where the page shows a base (in a
     /// code block, embedded, in a note or a canvas card embedded in it): the vault keeps it
     /// (`Vault::base_index`), so a page made again reads no row that did not change
-    ix: Option<std::rc::Rc<notes_core::bases::expr::Index>>,
+    ix: Option<std::sync::Arc<notes_core::bases::expr::Index>>,
     /// the note (or canvas) shown: what its embedded bases run for (`this`)
     this: &'a Path,
     /// the note or canvas embedded whose text is being shown; none: that of `this`. A link

@@ -108,6 +108,8 @@ pub fn value_of(base: &Base, ix: &Index, row: usize, prop: &str) -> Value {
 /// The rows of a view that have coordinates (its `coordinates` property), in the order they
 /// are shown. `None` where the view names no such property.
 pub fn pins(base: &Base, view: &View, res: &Results, ix: &Index) -> Option<Vec<Pin>> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::MAP_PINS);
     let cprop = view.opt("coordinates")?;
     let color = view.opt("markerColor");
     let pin = |r: &super::OutRow| {

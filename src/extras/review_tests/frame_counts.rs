@@ -36,6 +36,7 @@ fn painted(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<
         .entry(egui::ViewportId::ROOT)
         .or_default()
         .monitor_size = Some(Vec2::new(2560.0, 1600.0));
+    app.base_keys_hook(ctx, &mut input);
     let mut frame = eframe::Frame::_new_kittest();
     let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
     out.textures_delta.clear();
@@ -143,27 +144,60 @@ fn a_frame_at_rest_touches_no_file() {
     }
 }
 
-/// A base shown and not changed is not computed again (R2). Today each frame runs both
-/// bases of the note, parses their YAML again and scans the properties of every row of the
-/// vault for their menus (B1).
+/// A base shown and not changed is not computed again (R2): neither the bases of a note nor
+/// one in its own tab is run, read from its YAML or scanned for the properties of its menus
+/// in a frame at rest (PERFPLAN step 2.1; each frame did all three before, B1). A keystroke
+/// in the body of the note changes no row of the index, and runs no base either.
 #[test]
 fn a_base_at_rest_is_not_run_again() {
     let _still = Still::new();
     let (_vault, mut app) = vault("counts-base");
     let ctx = egui::Context::default();
     let work = at_rest(&mut app, &ctx, 3);
-    // PERFPLAN step 2.1: 0 runs, 0 parses, 0 scans of the properties
     assert_eq!(
         (work.base_runs, work.base_parses, work.vault_scans),
-        (2 * 3, 2 * 3, 2 * 3),
+        (0, 0, 0),
         "{work:?}"
     );
-    // a base in its own tab: run, and the properties of all rows scanned for its menus (B1)
+    // typed into the body: the row of the note in the index is what it was
+    let rel = PathBuf::from("Main.md");
+    app.apply(Act::StartEdit(rel.clone(), 2, 1), &ctx);
+    at_rest(&mut app, &ctx, 1);
+    let before = Work::now();
+    window_frame(&mut app, &ctx, vec![egui::Event::Text("x".into())]);
+    window_frame(&mut app, &ctx, vec![]);
+    let work = before.since();
+    assert!(app.core.vault.note(&rel).unwrap().text.contains("#topic.x"));
+    assert_eq!((work.base_runs, work.base_parses), (0, 0), "{work:?}");
+    app.apply(Act::StopEdit(2), &ctx);
+    // a base in its own tab
     app.open(PathBuf::from("Books.base"), false);
     let work = at_rest(&mut app, &ctx, 3);
-    // PERFPLAN step 2.1: 0 and 0
-    assert_eq!((work.base_runs, work.vault_scans), (3, 3), "{work:?}");
+    assert_eq!((work.base_runs, work.vault_scans), (0, 0), "{work:?}");
     assert_eq!(work.file_calls(), 0, "{work:?}");
+    // the same in a large vault, where the views and the properties of the menus are
+    // computed on a thread (counted where they are begun): once per change, none at rest
+    let _thread = crate::bases::work::thread_from(0);
+    app.set_text(
+        Path::new("Book.md"),
+        "---\ntags: [book, read]\n---\nA book #topic".into(),
+    );
+    let before = Work::now();
+    for _ in 0..3 {
+        window_frame(&mut app, &ctx, vec![]);
+        crate::loads::settle();
+    }
+    let change = before.since();
+    assert_eq!((change.base_runs, change.vault_scans), (1, 1), "{change:?}");
+    let work = at_rest(&mut app, &ctx, 3);
+    assert_eq!((work.base_runs, work.vault_scans), (0, 0), "{work:?}");
+    app.open(PathBuf::from("Main.md"), false);
+    let work = at_rest(&mut app, &ctx, 3);
+    assert_eq!(
+        (work.base_runs, work.base_parses, work.vault_scans),
+        (0, 0, 0),
+        "{work:?}"
+    );
 }
 
 /// The panels of the right sidebar at rest: the tags are counted over every note each frame,

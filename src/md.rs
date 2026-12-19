@@ -301,7 +301,7 @@ fn picture(ui: &egui::Ui, uri: String, w: f32) -> egui::Image<'static> {
 }
 
 /// The room a base embedded from its file takes while the file is read (`files::embedded_text`).
-const EMBED_BASE_LOADING_H: f32 = 120.0;
+pub(crate) const EMBED_BASE_LOADING_H: f32 = 120.0;
 /// The room the preview of a file that is no note takes while the file is read.
 const PREVIEW_LOADING_H: f32 = 40.0;
 

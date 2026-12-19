@@ -1,6 +1,7 @@
 //! Drawing a base: toolbar (views, results, sort, group, filter, properties, search, new)
 //! and the table, cards, list and kanban layouts.
 use super::expr::{Index, Value, display};
+use super::work::{Computed, Extra, Heights, Kept, Live};
 use super::*;
 // the state of a shown base, what is done to it and what it asks for are the core's
 use super::shown::{Cells, LAYOUTS, Op};
@@ -19,6 +20,7 @@ use eframe::egui::{
 };
 #[cfg(test)]
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Undo and redo for the whole base: they need no selected cell and no row to be shown (the
 /// note that was changed may have left the filter or its group). A text field that has the
@@ -217,48 +219,124 @@ fn draft_ui(ui: &mut egui::Ui, st: &mut BaseUi, p: &Pal) {
     }
 }
 
-/// Draw the base. `embedded`: inside a note (no editing of the base itself). `keys`: the
-/// keyboard works on this base (it is the active tab of the focused pane).
+#[cfg(test)]
+thread_local! {
+    /// rows of base tables built (`table`), for the tests that count them
+    pub static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The room the results of a base take while they are computed, where they were never drawn.
+const COMPUTING_H: f32 = 120.0;
+
+/// Draw the base. `ix`: the index of the vault, None while it is read. `embedded`: inside a
+/// note (no editing of the base itself). `keys`: the keyboard works on this base (it is the
+/// active tab of the focused pane). `kept`: what was computed for it, kept until what it was
+/// computed from changes; while its results are computed (on a thread, in a large vault) the
+/// toolbar is drawn, and below it the base says so in the room its results took; an open
+/// editor of a cell stays where it was, and the keys wait for them (`work::Waiting`).
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     base: &mut Base,
     st: &mut BaseUi,
-    ix: &Index,
+    ix: Option<&Arc<Index>>,
     this: Option<usize>,
     folder: &str,
     p: &Pal,
     embedded: bool,
     keys: bool,
+    kept: &mut Kept,
 ) -> Vec<Out> {
     if let Some(error) = &base.error {
         ui.label(error);
         return vec![];
     }
     let mut out = vec![];
-    st.no_keys = !keys;
     st.view = st.view.min(base.views.len().saturating_sub(1));
     let vi = st.view;
-    let res = run(base, vi, ix, this, st.search.as_deref().unwrap_or(""));
+    let ctx = ui.ctx().clone();
+    let search = st.search.as_deref().unwrap_or("");
+    let got = ix.and_then(|ix| kept.results(&ctx, base, vi, ix, this, search));
+    // (only the menus of a base in its own tab offer properties)
+    let props = match ix {
+        Some(ix) if !embedded => kept.props(&ctx, base, ix),
+        _ => None,
+    };
     // an editor whose cell is no longer shown is closed; what was typed into it is kept as a draft
-    st.settle(base, &res, ix, embedded);
+    if let (Some(got), Some(ix)) = (&got, ix) {
+        st.settle(base, &got.res, ix, embedded);
+    }
+    let views = base.views.len();
+    let props = props.as_deref().map_or(&[][..], Vec::as_slice);
+    // (what is copied or exported: the results that are current, not those shown while the
+    // view is computed again)
+    let current = got.as_ref().filter(|g| g.current).zip(ix);
+    let view_before = st.view;
+    toolbar(
+        ui,
+        base,
+        st,
+        got.as_ref().map(|g| &*g.res),
+        current.map(|(g, ix)| (&*g.res, &**ix)),
+        props,
+        folder,
+        p,
+        embedded,
+        &mut out,
+    );
+    // another view picked, the base changed in its toolbar: the keys that waited were for
+    // what was shown before, and are dropped
+    if st.view != view_before || out.iter().any(|o| matches!(o, Out::Save)) {
+        super::work::drop_keys(&ctx);
+    }
+    // a view was deleted: what is drawn below is the view that is shown now, not the one that went
+    let (vi, got) = if base.views.len() < views {
+        st.view = st.view.min(base.views.len().saturating_sub(1));
+        let search = st.search.as_deref().unwrap_or("");
+        let got = ix.and_then(|ix| kept.results(&ctx, base, st.view, ix, this, search));
+        (st.view, got)
+    } else {
+        (vi, got)
+    };
+    // The keyboard of a base in its tab, where nothing else has the focus (its cell editor
+    // may): while its results are not current it waits, in order, and is then given to it
+    // as it comes (`work::Waiting`); embedded, it is not taken meanwhile (nothing to copy).
+    // (After the toolbar: a field of it that took the focus in this frame has the keys.)
+    let fresh = got.as_ref().is_some_and(|g| g.current);
+    let editor = kept.live.editor.map(|(id, _)| id);
+    let owner = kept.owner.filter(|_| {
+        keys && !embedded && ctx.memory(|m| m.focused().is_none_or(|f| Some(f) == editor))
+    });
+    if let Some(owner) = owner {
+        super::work::sort_keys(ui, owner, !fresh);
+    }
+    st.no_keys = !keys || !fresh;
     if !embedded {
         history_keys(ui, st, &mut out);
     }
-    let views = base.views.len();
-    toolbar(ui, base, st, ix, &res, folder, p, embedded, &mut out);
-    // a view was deleted: what is drawn below is the view that is shown now, not the one that went
-    let (vi, res) = if base.views.len() < views {
-        st.view = st.view.min(base.views.len().saturating_sub(1));
-        (
-            st.view,
-            run(base, st.view, ix, this, st.search.as_deref().unwrap_or("")),
-        )
-    } else {
-        (vi, res)
-    };
     summary_form(ui, base, st, p, &mut out);
     draft_ui(ui, st, p);
+    let top = ui.cursor().top();
+    // where the results are drawn in sight (and the editor of a cell): presses of the pointer
+    // there wait with the keys (`work::hook`)
+    let results = |ui: &egui::Ui, live: &Live| {
+        let c = ui.clip_rect();
+        let r = Rect::from_min_max(egui::pos2(c.left(), top.max(c.top())), c.max);
+        live.editor.map_or(r, |(_, e)| r.union(e))
+    };
+    let (Some(Computed { res, extra, .. }), Some(ix)) = (got, ix) else {
+        let room = kept.room.unwrap_or(COMPUTING_H);
+        crate::loads::waiting(ui, room, crate::i18n::tr("Computing…"), p);
+        keep_editor(ui, st, &kept.live);
+        if let Some(owner) = owner {
+            let at = results(ui, &kept.live);
+            super::work::has_keys(&ctx, owner, editor, at, true);
+        }
+        return out;
+    };
+    let ix: &Index = ix;
+    // (set again where the editor is drawn)
+    kept.live.editor = None;
     for e in res.errors.iter().take(3) {
         ui.label(
             RichText::new(format!("⚠ {e}"))
@@ -274,7 +352,8 @@ pub fn show(
             &res,
             st,
             p,
-            |ui, _, g, st, out| cards(ui, base, &view, g, ix, st, p, out),
+            None,
+            |ui, _, g, _, out| cards(ui, base, &view, g, ix, &extra, p, out),
             &mut out,
         ),
         "list" => grouped(
@@ -282,6 +361,7 @@ pub fn show(
             &res,
             st,
             p,
+            None,
             |ui, _, g, _, out| list(ui, base, &view, g, &res.cols, ix, p, out),
             &mut out,
         ),
@@ -289,27 +369,40 @@ pub fn show(
             ui,
             base,
             &view,
-            &res,
+            extra.pins.as_deref(),
             ix,
             &mut st.map,
             p,
             embedded,
             &mut out,
         ),
-        "kanban" => kanban(ui, base, &view, &res, ix, folder, p, embedded, &mut out),
+        "kanban" => kanban(
+            ui,
+            base,
+            &view,
+            (&res, &extra),
+            ix,
+            folder,
+            p,
+            embedded,
+            &mut out,
+        ),
         _ => {
             let mut changed = false;
+            let live = &mut kept.live;
             grouped(
                 ui,
                 &res,
                 st,
                 p,
+                Some(&mut kept.heights),
                 |ui, gi, g, st, out| {
                     egui::ScrollArea::horizontal()
                         .id_salt("table-x")
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            changed |= table(ui, base, vi, gi, g, &res, ix, st, p, embedded, out)
+                            let at = (vi, gi, g);
+                            changed |= table(ui, base, at, &res, ix, st, live, p, embedded, out)
                         });
                 },
                 &mut out,
@@ -323,75 +416,172 @@ pub fn show(
         ui.add_space(8.0);
         ui.label(RichText::new(crate::i18n::tr("No results")).color(p.muted));
     }
+    kept.room = Some(ui.min_rect().bottom() - top);
+    // (what was done now, an edit or an undo, is computed before the next key is given,
+    // where it is computed on a thread; in the frame, it is computed when the next is given)
+    if let Some(owner) = owner {
+        let changed = !out.is_empty() && super::work::computed_on_a_thread(ix);
+        let at = results(ui, &kept.live);
+        super::work::has_keys(
+            &ctx,
+            owner,
+            kept.live.editor.map(|(id, _)| id),
+            at,
+            !fresh || changed,
+        );
+    }
     out
 }
 
-/// Draw each group (with a collapsible heading when grouped).
-fn grouped(
-    ui: &mut egui::Ui,
-    res: &Results,
-    st: &mut BaseUi,
-    p: &Pal,
-    mut each: impl FnMut(&mut egui::Ui, usize, &Group, &mut BaseUi, &mut Vec<Out>),
-    out: &mut Vec<Out>,
-) {
-    for (gi, g) in res.groups.iter().enumerate() {
-        if g.key.is_some() {
-            let open = !st.collapsed.contains(&g.label);
-            ui.add_space(if gi == 0 { 2.0 } else { 12.0 });
-            let r = ui.horizontal(|ui| {
-                let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                icons::draw(
-                    ui.painter(),
-                    ir,
-                    if open { "chev-down" } else { "chev-right" },
-                    p.muted,
-                );
-                ui.label(bold(
-                    RichText::new(if g.label.is_empty() {
-                        "None".to_string()
-                    } else {
-                        g.label.clone()
-                    })
-                    .size(15.0),
-                ));
-                ui.label(RichText::new(g.rows.len().to_string()).color(p.faint));
-                for s in g.summaries.iter().flatten() {
-                    ui.label(RichText::new(s).size(12.5).color(p.muted));
-                }
-            });
-            if ui
-                .interact(
-                    r.response.rect,
-                    Id::unique(("grp", gi, &g.label)),
-                    Sense::click(),
-                )
-                .clicked()
-            {
-                st.fold(&g.label);
-            }
-            if !open {
-                continue;
-            }
+/// Whether `e` is a key the selected cells of a table take (`table_keys`).
+fn table_key(e: &egui::Event) -> bool {
+    use egui::{Event, Key};
+    match e {
+        Event::Copy | Event::Paste(_) => true,
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => {
+            matches!(
+                key,
+                Key::ArrowUp
+                    | Key::ArrowDown
+                    | Key::ArrowLeft
+                    | Key::ArrowRight
+                    | Key::Home
+                    | Key::End
+                    | Key::PageUp
+                    | Key::PageDown
+                    | Key::Tab
+                    | Key::Enter
+                    | Key::Escape
+                    | Key::Backspace
+                    | Key::Delete
+            ) || (modifiers.command && matches!(key, Key::A | Key::Z | Key::C))
+                || (*key == Key::Space && (modifiers.shift || modifiers.ctrl))
         }
-        ui.push_id(("group", gi), |ui| each(ui, gi, g, st, out));
+        _ => false,
     }
 }
 
+/// While the results of a table are computed (after an edit of a cell, in a large vault),
+/// the editor of a cell that is open stays where it was drawn, with what was typed into it,
+/// and keeps the focus where nothing else took it: the keys typed meanwhile wait for the
+/// results (`work::Waiting`) and then come to it.
+fn keep_editor(ui: &mut egui::Ui, st: &mut BaseUi, live: &Live) {
+    let (Some((_, _, buf)), Some((id, rect))) = (&mut st.edit, live.editor) else {
+        return;
+    };
+    let te = ui.put(
+        rect,
+        egui::TextEdit::singleline(buf)
+            .id(id)
+            .desired_width(f32::INFINITY),
+    );
+    if !te.has_focus() && ui.ctx().memory(|m| m.focused().is_none()) {
+        te.request_focus();
+    }
+}
+
+/// Draw each group (with a collapsible heading when grouped). `heights`: where given, a group
+/// out of sight whose height is known (from when it was last drawn, as it is now) takes that
+/// height and is not built; the group of the selected cells or of the open editor is always
+/// built (it takes their keys).
+fn grouped(
+    ui: &mut egui::Ui,
+    res: &Arc<Results>,
+    st: &mut BaseUi,
+    p: &Pal,
+    heights: Option<&mut Heights>,
+    mut each: impl FnMut(&mut egui::Ui, usize, &Group, &mut BaseUi, &mut Vec<Out>),
+    out: &mut Vec<Out>,
+) {
+    let width = ui.available_width();
+    let mut heights = heights.map(|h| h.of(res, width));
+    let clip = ui.clip_rect();
+    for (gi, g) in res.groups.iter().enumerate() {
+        let open = g.key.is_none() || !st.collapsed.contains(&g.label);
+        let top = ui.cursor().top();
+        let busy =
+            st.sel.is_some_and(|s| s.0 == gi) || (st.edit.is_some() && st.edit_group == g.label);
+        let known = heights
+            .as_ref()
+            .and_then(|h| h.get(gi).copied().flatten())
+            .filter(|&(was_open, _)| was_open == open)
+            .map(|(_, h)| h);
+        if let Some(h) = known
+            && !busy
+            && (top + h < clip.top() || top > clip.bottom())
+        {
+            // (as tall as it is drawn, and as far from what follows)
+            ui.allocate_exact_size(Vec2::new(0.0, h), Sense::hover());
+            continue;
+        }
+        'draw: {
+            if g.key.is_some() {
+                ui.add_space(if gi == 0 { 2.0 } else { 12.0 });
+                let r = ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    icons::draw(
+                        ui.painter(),
+                        ir,
+                        if open { "chev-down" } else { "chev-right" },
+                        p.muted,
+                    );
+                    ui.label(bold(
+                        RichText::new(if g.label.is_empty() {
+                            "None".to_string()
+                        } else {
+                            g.label.clone()
+                        })
+                        .size(15.0),
+                    ));
+                    ui.label(RichText::new(g.rows.len().to_string()).color(p.faint));
+                    for s in g.summaries.iter().flatten() {
+                        ui.label(RichText::new(s).size(12.5).color(p.muted));
+                    }
+                });
+                if ui
+                    .interact(
+                        r.response.rect,
+                        Id::unique(("grp", gi, &g.label)),
+                        Sense::click(),
+                    )
+                    .clicked()
+                {
+                    st.fold(&g.label);
+                }
+                if !open {
+                    break 'draw;
+                }
+            }
+            ui.push_id(("group", gi), |ui| each(ui, gi, g, st, out));
+        }
+        if let Some(h) = heights.as_mut().and_then(|h| h.get_mut(gi)) {
+            *h = Some((open, ui.min_rect().bottom() - top));
+        }
+    }
+}
+
+/// The toolbar. `res`: the results of the view, None while they are computed; `current`:
+/// those that are current, with the index (what is copied and exported); `props`: the
+/// properties the menus offer (none while they are computed, and none embedded).
 #[allow(clippy::too_many_arguments)]
 fn toolbar(
     ui: &mut egui::Ui,
     base: &mut Base,
     st: &mut BaseUi,
-    ix: &Index,
-    res: &Results,
+    res: Option<&Results>,
+    current: Option<(&Results, &Index)>,
+    props: &[String],
     folder: &str,
     p: &Pal,
     embedded: bool,
     out: &mut Vec<Out>,
 ) {
     let vi = st.view;
-    let props = known_props(base, ix);
     let mut save = false;
     let mut filter_shown = false;
     let mut deleted = false;
@@ -483,8 +673,8 @@ fn toolbar(
                     ui.end_row();
                 }
                 if view.kind == "map" {
-                    save |= prop_combo(ui, base, &view, &props, "Marker coordinates", "coordinates").is_some_and(|op| st.apply(base, op));
-                    save |= prop_combo(ui, base, &view, &props, "Marker color", "markerColor").is_some_and(|op| st.apply(base, op));
+                    save |= prop_combo(ui, base, &view, props, "Marker coordinates", "coordinates").is_some_and(|op| st.apply(base, op));
+                    save |= prop_combo(ui, base, &view, props, "Marker color", "markerColor").is_some_and(|op| st.apply(base, op));
                     for (label, key, hint) in [("Center", "center", "lat, lng"), ("Default zoom", "defaultZoom", "1 – 18"), ("Embedded height", "mapHeight", "400"), ("Map tiles", "mapTiles", "https://…/{z}/{x}/{y}.png")] {
                         ui.label(label);
                         let mut v = view.opt(key).unwrap_or_default();
@@ -520,7 +710,10 @@ fn toolbar(
             return; // `vi` and `res` are of the view that is gone: the rest of the toolbar comes with the next frame
         }
         // results
-        let rr = ui.add(egui::Button::new(RichText::new(format!("{} result{}", res.total, if res.total == 1 { "" } else { "s" })).size(13.5).color(p.muted)).frame(false).min_size(Vec2::new(0.0, 28.0)));
+        // (results shown while they are computed again, for another second or day, are not
+        // counted as current: the count says they are being computed)
+        let count = current.map_or_else(|| crate::i18n::tr("Computing…").to_string(), |(res, _)| format!("{} result{}", res.total, if res.total == 1 { "" } else { "s" }));
+        let rr = ui.add(egui::Button::new(RichText::new(count).size(13.5).color(p.muted)).frame(false).min_size(Vec2::new(0.0, 28.0)));
         menu(&rr, |ui| {
             ui.set_min_width(220.0);
             if !embedded {
@@ -533,11 +726,17 @@ fn toolbar(
                 });
                 ui.separator();
             }
-            if ui.button(crate::i18n::tr("Copy to clipboard")).clicked() {
+            // (while the results are computed, or computed again for another second or day, there
+            // is nothing to copy yet)
+            if ui.add_enabled(current.is_some(), egui::Button::new(crate::i18n::tr("Copy to clipboard"))).clicked()
+                && let Some((res, ix)) = current
+            {
                 ui.ctx().copy_text(markdown_table(base, res, ix));
                 ui.close();
             }
-            if ui.button(crate::i18n::tr("Export CSV")).clicked() {
+            if ui.add_enabled(current.is_some(), egui::Button::new(crate::i18n::tr("Export CSV"))).clicked()
+                && let Some((res, ix)) = current
+            {
                 out.push(Out::ExportCsv(csv(base, res, ix)));
                 ui.close();
             }
@@ -630,7 +829,7 @@ fn toolbar(
                 for (slot, title) in [(0usize, "All views"), (1, "This view")] {
                     ui.label(bold(RichText::new(title).size(13.5)));
                     let current = if slot == 0 { base.filters.clone() } else { base.views[vi].filters.clone() };
-                    if let Some(filter) = super::filter_ui::editor(ui, &current, &mut st.filter_buf[slot], &props, base, p, slot) {
+                    if let Some(filter) = super::filter_ui::editor(ui, &current, &mut st.filter_buf[slot], props, base, p, slot) {
                         save |= st.apply(base, Op::Filter { all_views: slot == 0, filter });
                     }
                     ui.add_space(8.0);
@@ -648,7 +847,7 @@ fn toolbar(
                         if ui.selectable_label(g.is_none(), "None").clicked() {
                             save |= st.apply(base, Op::Group(None));
                         }
-                        for pr in &props {
+                        for pr in props {
                             if ui.selectable_label(g.as_ref().is_some_and(|(x, _)| x == pr), base.label(pr)).clicked() {
                                 save |= st.apply(base, Op::Group(Some(pr.clone())));
                             }
@@ -662,7 +861,7 @@ fn toolbar(
                     // manual order: move groups up and down
                     ui.separator();
                     ui.label(RichText::new(crate::i18n::tr("Group order")).size(12.0).color(p.faint));
-                    let labels: Vec<String> = res.groups.iter().map(|g| g.label.clone()).collect();
+                    let labels: Vec<String> = res.map_or_else(Vec::new, |res| res.groups.iter().map(|g| g.label.clone()).collect());
                     let mut moved = None;
                     for (i, l) in labels.iter().enumerate() {
                         ui.horizontal(|ui| {
@@ -733,12 +932,11 @@ fn toolbar(
 fn table(
     ui: &mut egui::Ui,
     base: &mut Base,
-    vi: usize,
-    gi: usize,
-    g: &Group,
+    (vi, gi, g): (usize, usize, &Group),
     res: &Results,
     ix: &Index,
     st: &mut BaseUi,
+    live: &mut Live,
     p: &Pal,
     embedded: bool,
     out: &mut Vec<Out>,
@@ -769,6 +967,13 @@ fn table(
         )
     });
     let has_summary = g.summaries.iter().any(|s| s.is_some());
+    // the row of the open editor, drawn wherever it is: its field keeps the focus and the
+    // keys typed into it
+    let edited = st
+        .edit
+        .as_ref()
+        .filter(|_| st.edit_group == g.label)
+        .and_then(|(path, _, _)| g.rows.iter().position(|r| ix.rows[r.row].rel == *path));
     let mut tb = TableBuilder::new(ui)
         .striped(false)
         .resizable(true)
@@ -851,20 +1056,27 @@ fn table(
         }
     })
     .body(|mut body| {
-        for (ri, orow) in g.rows.iter().enumerate() {
-            body.row(row_h, |mut r| {
-                for (ci, c) in cols.iter().enumerate() {
-                    r.col(|ui| {
+        // (the ids of the cells are their own: not those of the rows the table counts, which
+        // the rows passed over change)
+        let cell_id = body.ui_mut().scope_id().with("cell");
+        // one row of the group
+        let mut row_ui = |mut r: egui_extras::TableRow<'_, '_>, ri: usize| {
+            #[cfg(test)]
+            ROWS_BUILT.set(ROWS_BUILT.get() + 1);
+            let orow = &g.rows[ri];
+            for (ci, c) in cols.iter().enumerate() {
+                r.col(|ui| {
+                    // (all in the cell has ids of its row of the index and its column: not of
+                    // its place among the rows drawn, which another row has when the table
+                    // scrolled between a press and its release)
+                    let id = cell_id.with((orow.row, ci));
+                    ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                         let row = &ix.rows[orow.row];
                         let v = &orow.cells[ci];
                         // cell selection: click, shift-click extends
                         ui.style_mut().interaction.selectable_labels = false;
                         let cell_rect = ui.max_rect();
-                        let hit = ui.interact(
-                            cell_rect,
-                            ui.scope_id().with(("cell", orow.row, ci)),
-                            Sense::click(),
-                        );
+                        let hit = ui.interact(cell_rect, id.with("hit"), Sense::click());
                         if let Some(((r0, c0), (r1, c1), cur)) = sel {
                             if (r0..=r1).contains(&ri) && (c0..=c1).contains(&ci) {
                                 ui.painter().rect_filled(
@@ -914,11 +1126,13 @@ fn table(
                         {
                             editor_shown = true;
                             // its own id: the focus stays with it when the row moves
+                            let id = Id::unique(("base-cell-edit", &g.label, &row.rel, k));
                             let te = ui.add(
                                 egui::TextEdit::singleline(buf)
-                                    .id(Id::unique(("base-cell-edit", &g.label, &row.rel, k)))
+                                    .id(id)
                                     .desired_width(f32::INFINITY),
                             );
+                            live.editor = Some((id, te.rect));
                             if !te.has_focus() && !te.lost_focus() {
                                 te.request_focus();
                             }
@@ -940,19 +1154,55 @@ fn table(
                             st.open_editor(&cells, (ri, ci));
                         }
                     });
-                }
-            });
+                });
+            }
+        };
+        let summary_ui = |mut r: egui_extras::TableRow<'_, '_>| {
+            for s in &g.summaries {
+                r.col(|ui| {
+                    if let Some(s) = s {
+                        ui.label(RichText::new(s).size(12.5).color(p.muted));
+                    }
+                });
+            }
+        };
+        // the rows in sight only (and the one of the open editor), those above and below
+        // them passed over by their height: as many and as high as they are drawn, so that
+        // the table is as tall as it is wherever it is scrolled to. The clip rectangle says
+        // which, of the tab or of the note the base is in (no scroll box of its own).
+        let rows = g.rows.len();
+        let (top, clip, gap) = {
+            let ui = body.ui_mut();
+            (
+                ui.max_rect().top(),
+                ui.clip_rect(),
+                ui.spacing().item_spacing.y,
+            )
+        };
+        let step = row_h + gap;
+        let first = (((clip.top() - top) / step).floor().max(0.0) as usize).min(rows);
+        let end = (((clip.bottom() - top) / step).ceil().max(0.0) as usize).clamp(first, rows);
+        let mut drawn: Vec<usize> = (first..end).collect();
+        if let Some(e) = edited.filter(|e| !(first..end).contains(e)) {
+            drawn.insert(drawn.partition_point(|&ri| ri < e), e);
         }
+        let pass = |body: &mut egui_extras::TableBody<'_>, n: usize| {
+            if n > 0 {
+                // (one empty cell as high as the rows: a row advances by its height and the gap)
+                body.row(n as f32 * step - gap, |mut r| {
+                    r.col(|_| {});
+                });
+            }
+        };
+        let mut next = 0;
+        for ri in drawn {
+            pass(&mut body, ri - next);
+            body.row(row_h, |r| row_ui(r, ri));
+            next = ri + 1;
+        }
+        pass(&mut body, rows - next);
         if has_summary {
-            body.row(26.0, |mut r| {
-                for s in &g.summaries {
-                    r.col(|ui| {
-                        if let Some(s) = s {
-                            ui.label(RichText::new(s).size(12.5).color(p.muted));
-                        }
-                    });
-                }
-            });
+            body.row(26.0, summary_ui);
         }
     });
     changed
@@ -1133,38 +1383,10 @@ fn table_keys(
     if st.no_keys || st.edit.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
         return;
     }
-    let handled = |e: &Event| match e {
-        Event::Copy | Event::Paste(_) => true,
-        Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } => {
-            matches!(
-                key,
-                Key::ArrowUp
-                    | Key::ArrowDown
-                    | Key::ArrowLeft
-                    | Key::ArrowRight
-                    | Key::Home
-                    | Key::End
-                    | Key::PageUp
-                    | Key::PageDown
-                    | Key::Tab
-                    | Key::Enter
-                    | Key::Escape
-                    | Key::Backspace
-                    | Key::Delete
-            ) || (modifiers.command && matches!(key, Key::A | Key::Z | Key::C))
-                || (*key == Key::Space && (modifiers.shift || modifiers.ctrl))
-        }
-        _ => false,
-    };
     let evs: Vec<Event> = ui.input_mut(|i| {
         let (mine, rest): (Vec<Event>, Vec<Event>) = std::mem::take(&mut i.events)
             .into_iter()
-            .partition(|e| handled(e));
+            .partition(table_key);
         i.events = rest;
         mine
     });
@@ -1294,6 +1516,7 @@ fn card(
     cols: &[String],
     orow: &OutRow,
     ix: &Index,
+    cover: Option<&Cover>,
     width: f32,
     p: &Pal,
     out: &mut Vec<Out>,
@@ -1307,7 +1530,7 @@ fn card(
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(width);
-                if let Some(cover) = super::table::cover(base, view, ix, orow.row) {
+                if let Some(cover) = cover {
                     let vault = VAULT.with(|x| x.borrow().clone());
                     let ratio = view
                         .opt_f("imageAspectRatio")
@@ -1315,7 +1538,7 @@ fn card(
                         .clamp(0.1, 3.0);
                     card_image(
                         ui,
-                        &cover,
+                        cover,
                         Vec2::new(width, width * ratio),
                         p,
                         &vault,
@@ -1355,7 +1578,7 @@ fn cards(
     view: &View,
     g: &Group,
     ix: &Index,
-    _st: &mut BaseUi,
+    extra: &Extra,
     p: &Pal,
     out: &mut Vec<Out>,
 ) {
@@ -1374,7 +1597,8 @@ fn cards(
             ui.spacing_mut().item_spacing.x = 12.0;
             for orow in chunk {
                 ui.push_id(orow.row, |ui| {
-                    card(ui, base, view, &cols, orow, ix, w, p, out)
+                    let cover = extra.covers.get(&orow.row);
+                    card(ui, base, view, &cols, orow, ix, cover, w, p, out)
                 });
             }
         });
@@ -1468,7 +1692,7 @@ fn kanban(
     ui: &mut egui::Ui,
     base: &Base,
     view: &View,
-    res: &Results,
+    (res, extra): (&Results, &Extra),
     ix: &Index,
     folder: &str,
     p: &Pal,
@@ -1519,15 +1743,19 @@ fn kanban(
                             });
                             ui.add_space(6.0);
                             for orow in &g.rows {
+                                let cover = extra.covers.get(&orow.row);
                                 ui.push_id((gi, orow.row), |ui| {
                                     if embedded {
-                                        card(ui, base, view, &cols, orow, ix, 250.0, p, out);
+                                        card(ui, base, view, &cols, orow, ix, cover, 250.0, p, out);
                                     } else {
                                         ui.dnd_drag_source(
                                             Id::unique(("kcard", gi, orow.row)),
                                             orow.row,
                                             |ui| {
-                                                card(ui, base, view, &cols, orow, ix, 250.0, p, out)
+                                                card(
+                                                    ui, base, view, &cols, orow, ix, cover, 250.0,
+                                                    p, out,
+                                                )
                                             },
                                         );
                                     }

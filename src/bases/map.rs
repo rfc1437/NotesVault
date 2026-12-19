@@ -1,11 +1,11 @@
 //! Map layout: notes with coordinates as pins on web map tiles (Web Mercator, 256 px tiles).
 use super::expr::{Index, Value, display};
 use super::ui::Out;
-use super::{Base, Results, View};
+use super::{Base, View};
 // which rows have a place on the map, and the zoom levels of a view, are the core's
 use crate::md::{Pal, bold};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use notes_core::bases::map::{MAX_ZOOM, pins as pins_of, value_of};
+use notes_core::bases::map::{MAX_ZOOM, Pin, value_of};
 pub use notes_core::bases::map::{MapState, coords, zooms};
 
 const TILE: f64 = 256.0;
@@ -65,18 +65,11 @@ fn tiles(
 /// From the tip of a pin to the middle of its head.
 const HEAD: Vec2 = Vec2::new(0.0, -16.0);
 
-/// Where the pins (row, lat, lon, color) show in a window `w` × `h` whose left top is the
+/// Where the pins show in a window `w` × `h` whose left top is the
 /// world pixel (`ox`, `oy`) at `zoom`: the pin and its tip from the window's left top, once
 /// for every world in view, as the tiles go around. A pin whose tip is just outside still
 /// shows the part of it that is inside.
-fn spots(
-    pins: &[(usize, f64, f64, Color32)],
-    ox: f64,
-    oy: f64,
-    w: f64,
-    h: f64,
-    zoom: f64,
-) -> Vec<(usize, Vec2)> {
+fn spots(pins: &[Pin], ox: f64, oy: f64, w: f64, h: f64, zoom: f64) -> Vec<(usize, Vec2)> {
     let zoom = if zoom.is_finite() {
         zoom.clamp(0.0, MAX_ZOOM)
     } else {
@@ -84,8 +77,8 @@ fn spots(
     };
     let n = TILE * 2f64.powf(zoom);
     let mut out = vec![];
-    for (i, (_, lat, lon, _)) in pins.iter().enumerate() {
-        let (x, y) = project(*lat, *lon, zoom);
+    for (i, pin) in pins.iter().enumerate() {
+        let (x, y) = project(pin.lat, pin.lon, zoom);
         let (x, y) = (x.rem_euclid(n) - ox, y - oy);
         if !(0.0..=h + 24.0).contains(&y) {
             continue;
@@ -115,7 +108,7 @@ pub fn map(
     ui: &mut egui::Ui,
     base: &Base,
     view: &View,
-    res: &Results,
+    pins: Option<&[Pin]>,
     ix: &Index,
     state: &mut Option<MapState>,
     p: &Pal,
@@ -123,23 +116,11 @@ pub fn map(
     out: &mut Vec<Out>,
 ) {
     let dark = p.bg.r() < 128;
-    let (Some(cprop), Some(pins)) = (view.opt("coordinates"), pins_of(base, view, res, ix)) else {
+    // (the pins are computed with the results, once: `work::Kept`)
+    let (Some(cprop), Some(pins)) = (view.opt("coordinates"), pins) else {
         ui.label(RichText::new(crate::i18n::tr("Choose a marker coordinates property in the view settings (a list “lat, lng” or two numbers).")).color(p.muted));
         return;
     };
-    // pins: (row, lat, lon, color)
-    let pins: Vec<(usize, f64, f64, Color32)> = pins
-        .iter()
-        .map(|pin| {
-            (
-                pin.row,
-                pin.lat,
-                pin.lon,
-                pin.color
-                    .map_or(p.accent, |[r, g, b]| Color32::from_rgb(r, g, b)),
-            )
-        })
-        .collect();
     let height = if embedded {
         view.opt_f("mapHeight")
             .filter(|h| h.is_finite())
@@ -175,8 +156,8 @@ pub fn map(
             };
         }
         let (mut a, mut b) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-        for (_, lat, lon, _) in &pins {
-            let (x, y) = project(*lat, *lon, 0.0);
+        for pin in pins {
+            let (x, y) = project(pin.lat, pin.lon, 0.0);
             a = (a.0.min(x), a.1.min(y));
             b = (b.0.max(x), b.1.max(y));
         }
@@ -265,7 +246,7 @@ pub fn map(
     }
     // pins
     let spots = spots(
-        &pins,
+        pins,
         ox,
         oy,
         rect.width() as f64,
@@ -273,7 +254,10 @@ pub fn map(
         st.zoom,
     );
     for (i, at) in &spots {
-        let (pt, col) = (rect.left_top() + *at, pins[*i].3);
+        let col = pins[*i]
+            .color
+            .map_or(p.accent, |[r, g, b]| Color32::from_rgb(r, g, b));
+        let pt = rect.left_top() + *at;
         let head = pt + HEAD;
         painter.add(egui::Shape::convex_polygon(
             vec![pt, head + Vec2::new(-6.5, 3.5), head + Vec2::new(6.5, 3.5)],
@@ -286,7 +270,7 @@ pub fn map(
     let hovered = resp
         .hover_pos()
         .and_then(|m| hit(&spots, m - rect.left_top()))
-        .map(|(i, head)| (pins[i].0, rect.left_top() + head));
+        .map(|(i, head)| (pins[i].row, rect.left_top() + head));
     if let Some((row, at)) = hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         egui::Area::new(egui::Id::unique(("pin", row)))
@@ -406,13 +390,18 @@ mod tests {
     /// only, and across the date line a place a step away was not on the map at all.
     #[test]
     fn pins_go_around_the_world_with_the_tiles() {
-        let c = Color32::RED;
+        let pin = |row, lat, lon| Pin {
+            row,
+            lat,
+            lon,
+            color: None,
+        };
         let pins = [
-            (7, 48.85, 2.29, c),
-            (8, -17.7, 179.9, c),
-            (9, -17.7, -179.9, c),
-            (10, 0.0, 180.0, c),
-            (11, 0.0, -180.0, c),
+            pin(7, 48.85, 2.29),
+            pin(8, -17.7, 179.9),
+            pin(9, -17.7, -179.9),
+            pin(10, 0.0, 180.0),
+            pin(11, 0.0, -180.0),
         ];
         let window = |lat: f64, lon: f64, zoom: f64, w: f64, h: f64| {
             let (cx, cy) = project(lat, lon, zoom);
@@ -439,7 +428,7 @@ mod tests {
             let (zi, ts, xs, _) = tiles(ox, oy, w, h, zoom);
             for (i, pin) in pins.iter().enumerate() {
                 let at = of(&all, i);
-                let (x, y) = project(pin.1, pin.2, zoom);
+                let (x, y) = project(pin.lat, pin.lon, zoom);
                 let first = (x - ox).rem_euclid(n);
                 // every place in the window (and the half pin beside it) that is this pin's
                 let want: Vec<f64> = (-3..40)
@@ -474,9 +463,9 @@ mod tests {
                     let (j, head) = hit(&all, m).expect("a pin there");
                     assert!(
                         (head - (*p + HEAD)).length() < 1.0
-                            && pins[j].1 == pin.1
-                            && ((pins[j].2 - pin.2).abs() < 0.3
-                                || (pins[j].2 - pin.2).abs() > 359.7),
+                            && pins[j].lat == pin.lat
+                            && ((pins[j].lon - pin.lon).abs() < 0.3
+                                || (pins[j].lon - pin.lon).abs() > 359.7),
                         "pin {i} at {p:?}: {j} at {head:?}"
                     );
                     assert_eq!(
@@ -528,7 +517,7 @@ mod tests {
 
         // a pin half over the edge is drawn and one beyond is not; no zoom makes pins without end
         let (ox, oy) = window(48.85, 2.29, 10.0, 400.0, 300.0);
-        let one = [pins[0]];
+        let one = [pins[0].clone()];
         assert_eq!(
             spots(&one, ox, oy, 400.0, 300.0, 10.0),
             [(0, Vec2::new(200.0, 150.0))]

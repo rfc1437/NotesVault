@@ -615,13 +615,52 @@ pub struct Row {
     pub source: Vec<(String, crate::props::Val)>,
 }
 
-/// Everything a formula can look at.
+impl Row {
+    /// Whether this row says what `other` says. `props` is read from `source` alone, so it
+    /// is not compared (a value of a property is no value to compare: `Value` has spans of
+    /// time, which compare only by what they mean).
+    pub fn same(&self, other: &Row) -> bool {
+        self.rel == other.rel
+            && self.path == other.path
+            && self.name == other.name
+            && self.basename == other.basename
+            && self.folder == other.folder
+            && self.ext == other.ext
+            && self.size.to_bits() == other.size.to_bits()
+            && self.ctime == other.ctime
+            && self.mtime == other.mtime
+            && self.tags == other.tags
+            && self.links == other.links
+            && self.embeds == other.embeds
+            && self.source == other.source
+    }
+}
+
+/// Everything a formula can look at. A copy of it shares its rows and lookups with the
+/// original (a row changed in place in one is a new row there: `Arc::make_mut`), so that
+/// an index that a thread still computes with is copied in microseconds, not milliseconds.
 #[derive(Clone)]
 pub struct Index {
-    pub rows: Vec<Row>,
+    pub rows: Vec<std::sync::Arc<Row>>,
+    /// where a row is found by its path, its file, its name (they stand as long as the rows'
+    /// paths do: a row is changed in place only for the same file)
+    find: std::sync::Arc<Find>,
+    /// which index this is: another number for every index made or changed (`stamp`)
+    stamp: u64,
+}
+
+/// The lookups of an index.
+struct Find {
     by_path: HashMap<String, usize>,
     by_rel: HashMap<std::path::PathBuf, usize>,
     by_name: HashMap<String, usize>,
+}
+
+/// The stamp of the next index (`Index::stamp`): none is given twice while the program runs.
+static STAMPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_stamp() -> u64 {
+    STAMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Index {
@@ -645,18 +684,31 @@ impl Index {
             by_name.entry(r.name.to_lowercase()).or_insert(i);
         }
         Index {
-            rows,
-            by_path,
-            by_rel,
-            by_name,
+            rows: rows.into_iter().map(std::sync::Arc::new).collect(),
+            find: std::sync::Arc::new(Find {
+                by_path,
+                by_rel,
+                by_name,
+            }),
+            stamp: next_stamp(),
         }
+    }
+    /// Which index this is: two indexes with one stamp hold the same rows, and an index whose
+    /// rows change takes another (`restamp`). What is computed from an index is kept by it.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+    /// Its rows were changed in place: it is another index now.
+    pub fn restamp(&mut self) {
+        self.stamp = next_stamp();
     }
     /// link text ("Note", "folder/Note", "pic.png") -> row
     pub fn resolve(&self, target: &str) -> Option<usize> {
         let t = Self::target_key(target);
-        self.by_path
+        self.find
+            .by_path
             .get(&t)
-            .or_else(|| self.by_name.get(&t))
+            .or_else(|| self.find.by_name.get(&t))
             .copied()
     }
     /// what a link names, as `resolve` looks it up: no brackets, alias or heading, in lower case
@@ -673,7 +725,7 @@ impl Index {
     }
     /// the row of this very file
     pub fn rel_index(&self, rel: &std::path::Path) -> Option<usize> {
-        self.by_rel.get(rel).copied()
+        self.find.by_rel.get(rel).copied()
     }
 }
 

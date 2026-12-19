@@ -17,17 +17,35 @@ impl Window {
 
     /// One frame of the whole app; the texts it painted, with their place and height.
     pub(super) fn run(&mut self, app: &mut App, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
-        let input = egui::RawInput {
+        self.run_out(app, events).0
+    }
+
+    /// `run`, and the texts the frame copied.
+    pub(super) fn run_out(
+        &mut self,
+        app: &mut App,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, Rect)>, Vec<String>) {
+        let mut input = egui::RawInput {
             focused: true,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
             events,
             ..Default::default()
         };
+        // (what the window's raw input hook does for Bases; its trackpad coasting is not wanted)
+        app.base_keys_hook(&self.ctx, &mut input);
         let mut out = self
             .ctx
             .run_ui(input, |ui| eframe::App::ui(app, ui, &mut self.frame));
         out.textures_delta.clear();
-        out.shapes
+        let copied = (out.platform_output.commands.iter())
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        let texts = out
+            .shapes
             .iter()
             .filter_map(|s| match &s.shape {
                 egui::Shape::Text(t) => {
@@ -35,7 +53,8 @@ impl Window {
                 }
                 _ => None,
             })
-            .collect()
+            .collect();
+        (texts, copied)
     }
 
     fn click(&mut self, app: &mut App, pos: Pos2) {

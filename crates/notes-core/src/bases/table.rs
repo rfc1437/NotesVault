@@ -25,6 +25,8 @@ pub enum Cover {
 /// The cover of the card of a row (of the index) in `view`: an attachment that is linked or
 /// named, a web address, or a color. `None` where the view shows no covers.
 pub fn cover(base: &Base, view: &View, ix: &Index, row: usize) -> Option<Cover> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::CARD_COVERS);
     let v = super::map::value_of(base, ix, row, view.image.as_ref()?);
     let text = display(ix, &v);
     if let Some(hex) = text

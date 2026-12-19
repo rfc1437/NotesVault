@@ -4,3 +4,4 @@ pub use notes_core::bases::*;
 pub mod filter_ui;
 pub mod map;
 pub mod ui;
+pub mod work;

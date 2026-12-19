@@ -23,6 +23,7 @@ mod recover;
 mod tests;
 mod write;
 
+pub use bases::{IndexJob, IndexTicket};
 pub use read::{LinkTo, SearchLines};
 pub use recover::{Keeping, Spare};
 pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
@@ -288,10 +289,14 @@ pub struct Vault {
     /// bumped whenever note contents or the file list change
     data_gen: u64,
     /// (kept by what reads it, `base_index`: also one that only draws, and cannot change the vault)
-    index_cache: Cache<(Made, Rc<crate::bases::expr::Index>)>,
-    /// the notes edited since `index_cache` was made, while nothing else changed (`None`:
-    /// something else did, and the index is read anew): see `base_index`
+    index_cache: Cache<(Made, std::sync::Arc<crate::bases::expr::Index>)>,
+    /// the notes edited and other files changed since `index_cache` was made, or since what
+    /// an `index_job` reads was taken, while nothing else changed (`None`: something else
+    /// did, and the index is read anew): see `base_index`
     index_touched: RefCell<Option<Vec<PathBuf>>>,
+    /// counts the readings of the whole index for Bases begun (`index_job`): only the last
+    /// one's index is taken
+    index_jobs: std::cell::Cell<u64>,
     /// counts the changes of the notes' aliases, of their headings or aliases, and of their
     /// links or aliases (see `reshaped`)
     shape_gen: [u64; 3],
@@ -347,6 +352,7 @@ impl Default for Vault {
             data_gen: 0,
             index_cache: Default::default(),
             index_touched: Default::default(),
+            index_jobs: Default::default(),
             shape_gen: [0; 3],
             lists_gen: 0,
             tree_cache: Default::default(),
@@ -652,6 +658,11 @@ impl Vault {
     /// is made from those is made anew. An edit that changed none of them, as most do,
     /// leaves the link index, the names for completion and the backlinks as they are.
     fn reshaped(&mut self, [aliases, headings, links]: [bool; 3]) {
+        // (the index for Bases has the Markdown links of every note as the files they mean,
+        // which an alias can name: it is read anew)
+        if aliases {
+            *self.index_touched.get_mut() = None;
+        }
         for (g, changed) in
             self.shape_gen
                 .iter_mut()
@@ -673,11 +684,13 @@ impl Vault {
         }
     }
 
-    /// A file that is no note changed on disk: Bases list it with its size and times, which
-    /// are other ones now.
-    fn file_changed(&mut self) {
+    /// The file at `rel`, which is no note, changed on disk: Bases list it with its size and
+    /// times, which are other ones now (only its row is read anew).
+    fn file_changed(&mut self, rel: &Path) {
         self.data_gen += 1;
-        *self.index_touched.get_mut() = None;
+        if let Some(touched) = self.index_touched.get_mut() {
+            touched.push(rel.to_path_buf());
+        }
     }
 
     /// What the caches made from the notes and files depend on: any edit, and the lists.

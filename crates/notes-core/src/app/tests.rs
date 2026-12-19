@@ -914,7 +914,7 @@ fn a_vault_not_made_is_said_and_a_snapshot_is_restored() {
         Some("views: []\n")
     );
     let kept = core.vault.base_index();
-    assert!(std::rc::Rc::ptr_eq(&kept, &core.vault.base_index()));
+    assert!(std::sync::Arc::ptr_eq(&kept, &core.vault.base_index()));
 }
 
 /// Settings that cannot be written are no silent loss: a save tells the user, quitting says

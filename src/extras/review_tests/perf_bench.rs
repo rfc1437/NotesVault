@@ -357,9 +357,27 @@ fn perf_bench() {
         })
         .collect();
     b.row("base: one run of the view (bases::run)", &runs, None);
+    // (what `base_index_ready` does for an edit that changed a row while a view or a thread
+    // holds the index: its rows are shared, not copied)
+    let clones: Vec<f64> = (0..10)
+        .map(|_| {
+            let start = Instant::now();
+            let copy = (*ix).clone();
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            drop(copy);
+            ms
+        })
+        .collect();
+    b.row(
+        "base index: copied to patch a row a view still holds",
+        &clones,
+        None,
+    );
     drop(ix);
     b.app.open(PathBuf::from("Books.base"), false);
     b.frames("base tab: first frame", 1, |_, _| vec![]);
+    // (its view is run on a thread: the frames until it is shown are not measured)
+    b.settle();
     b.frames("base tab, at rest", 20, |_, _| vec![]);
 
     // ---- what comes from outside: a rescan, a reread ----
@@ -372,7 +390,36 @@ fn perf_bench() {
         1,
         |_, _| vec![],
     );
+    b.settle();
+    b.frames("frames after the rescan, at rest", 20, |_, _| vec![]);
     // (a rescan drops the index; it is not timed with it)
+    b.app.core.vault.rescan();
+    let mut jobs = vec![];
+    let copies: Vec<f64> = (0..10)
+        .map(|_| {
+            let start = Instant::now();
+            jobs.push(b.app.core.vault.index_job());
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    b.row(
+        "base index: what its thread reads, copied in the frame (Vault::index_job)",
+        &copies,
+        None,
+    );
+    let reads: Vec<f64> = jobs
+        .into_iter()
+        .map(|job| {
+            let start = Instant::now();
+            std::hint::black_box(job.run());
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    b.row(
+        "base index: read on its thread (IndexJob::run)",
+        &reads,
+        None,
+    );
     b.app.core.vault.rescan();
     b.once("base index from scratch (Vault::base_index)", |app| {
         drop(app.core.vault.base_index());

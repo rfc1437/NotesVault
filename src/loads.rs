@@ -111,7 +111,7 @@ impl<T: Send + 'static> Load<T> {
     /// works with the limits of the settings this thread has now (they are kept per thread:
     /// `notes_core::content::limits`) and with the app's language: one for the process, read
     /// as it is when the work runs (only a test has a language of its own per thread, which
-    /// its loads take along). A load that is let go of before its turn comes is not worked
+    /// its loads take along, as they take the time of its clock). A load that is let go of before its turn comes is not worked
     /// at.
     pub fn start(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Self {
         let slot = Arc::new(Slot {
@@ -125,6 +125,9 @@ impl<T: Send + 'static> Load<T> {
         // would put the old one back)
         #[cfg(test)]
         let lang = notes_core::i18n::lang();
+        // (and the time of the test's clock, where it holds one)
+        #[cfg(test)]
+        let now = notes_core::clock::TEST_NOW.with(|n| n.borrow().clone());
         #[cfg(test)]
         let hold = HOLD.with(|h| h.borrow().clone());
         queue(Box::new(move || {
@@ -144,7 +147,10 @@ impl<T: Send + 'static> Load<T> {
                 ctx,
             };
             #[cfg(test)]
-            notes_core::i18n::set_lang(lang);
+            {
+                notes_core::i18n::set_lang(lang);
+                notes_core::clock::TEST_NOW.with(|n| *n.borrow_mut() = now);
+            }
             notes_core::content::set_limits(limits);
             let done = work();
             if let Some(slot) = weak.upgrade() {
@@ -237,6 +243,12 @@ impl Drop for Gate {
 /// What a view shows while its file is loaded: that it is loading, in a box `height` high
 /// (the room it will take, where that is known; R5).
 pub fn loading(ui: &mut egui::Ui, height: f32, p: &crate::md::Pal) {
+    waiting(ui, height, crate::i18n::tr("Loading…"), p);
+}
+
+/// What a view shows while what it shows is made on a thread: `says` so, in a box `height`
+/// high (the room it will take, where that is known; R5).
+pub fn waiting(ui: &mut egui::Ui, height: f32, says: &str, p: &crate::md::Pal) {
     let (rect, _) = ui.allocate_exact_size(
         egui::Vec2::new(ui.available_width(), height),
         egui::Sense::hover(),
@@ -244,7 +256,7 @@ pub fn loading(ui: &mut egui::Ui, height: f32, p: &crate::md::Pal) {
     ui.painter().text(
         rect.left_top() + egui::Vec2::new(0.0, 2.0),
         egui::Align2::LEFT_TOP,
-        crate::i18n::tr("Loading…"),
+        says,
         egui::FontId::proportional(13.0),
         p.muted,
     );

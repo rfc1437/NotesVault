@@ -1,10 +1,48 @@
 //! The window layout: title bar with tabs, ribbon, sidebars, note area, status bar, pickers.
 use super::*;
 
+/// The app's own keyboard shortcuts (after the custom ones, `check_hotkeys`).
+pub(crate) fn app_shortcuts() -> [(Modifiers, Key, Act); 14] {
+    let cmd = Modifiers::COMMAND;
+    [
+        (cmd, Key::O, Act::Palette(PKind::Switcher)),
+        (cmd, Key::P, Act::Palette(PKind::Commands)),
+        (cmd, Key::N, Act::NewNote(PathBuf::new())),
+        (cmd, Key::E, Act::ToggleReading),
+        (cmd, Key::G, Act::Graph),
+        (cmd, Key::T, Act::NewTab),
+        (cmd, Key::W, Act::CloseTab(usize::MAX)),
+        (cmd, Key::Comma, Act::Settings),
+        (cmd | Modifiers::SHIFT, Key::F, Act::Search(String::new())),
+        (cmd | Modifiers::ALT, Key::F, Act::Find(true)),
+        (Modifiers::CTRL, Key::H, Act::Find(true)),
+        (cmd, Key::F, Act::Find(false)),
+        (cmd | Modifiers::ALT, Key::ArrowLeft, Act::Back),
+        (cmd | Modifiers::ALT, Key::ArrowRight, Act::Forward),
+    ]
+}
+
+/// The shortcuts of the menu the window handles itself: off macOS, where the menu is drawn
+/// in the window, its own (bold, italic, …); everywhere Ctrl+Tab and Ctrl+Shift+Tab (the next
+/// and the previous tab).
+pub(crate) fn window_menu_shortcuts() -> Vec<(&'static str, Modifiers, Key)> {
+    #[cfg(not(target_os = "macos"))]
+    let mut all = menu::shortcuts();
+    #[cfg(target_os = "macos")]
+    let mut all = vec![];
+    all.extend([
+        ("prev_tab", Modifiers::CTRL | Modifiers::SHIFT, Key::Tab),
+        ("next_tab", Modifiers::CTRL, Key::Tab),
+    ]);
+    all
+}
+
 impl eframe::App for App {
     /// Two fingers on a trackpad scroll at the speed set, and coast on when they lift
     /// (`scroll::Trackpad`). On Linux alone: macOS and Windows do that themselves.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // (the keys a base table cannot take yet wait, in order, and are given back here)
+        self.base_keys_hook(ctx, raw);
         if cfg!(target_os = "linux") && self.trackpad.pass(raw, self.scroll_speed) {
             ctx.request_repaint();
         }
@@ -128,42 +166,15 @@ impl eframe::App for App {
 
         // keyboard shortcuts: custom ones first
         self.check_hotkeys(&ctx, &mut acts);
-        let cmd = Modifiers::COMMAND;
-        for (m, k, a) in [
-            (cmd, Key::O, Act::Palette(PKind::Switcher)),
-            (cmd, Key::P, Act::Palette(PKind::Commands)),
-            (cmd, Key::N, Act::NewNote(PathBuf::new())),
-            (cmd, Key::E, Act::ToggleReading),
-            (cmd, Key::G, Act::Graph),
-            (cmd, Key::T, Act::NewTab),
-            (cmd, Key::W, Act::CloseTab(usize::MAX)),
-            (cmd, Key::Comma, Act::Settings),
-            (cmd | Modifiers::SHIFT, Key::F, Act::Search(String::new())),
-            (cmd | Modifiers::ALT, Key::F, Act::Find(true)),
-            (Modifiers::CTRL, Key::H, Act::Find(true)),
-            (cmd, Key::F, Act::Find(false)),
-            (cmd | Modifiers::ALT, Key::ArrowLeft, Act::Back),
-            (cmd | Modifiers::ALT, Key::ArrowRight, Act::Forward),
-        ] {
+        for (m, k, a) in app_shortcuts() {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) {
                 acts.push(a);
             }
         }
 
         // off macOS the menu is drawn in the window, so its shortcuts (bold, italic, …) are ours to handle
-        #[cfg(not(target_os = "macos"))]
-        for (id, m, k) in menu::shortcuts() {
+        for (id, m, k) in window_menu_shortcuts() {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) {
-                self.menu_command(id, &ctx, &mut acts);
-            }
-        }
-
-        // Ctrl+Tab / Ctrl+Shift+Tab: next and previous tab
-        for (m, id) in [
-            (Modifiers::CTRL | Modifiers::SHIFT, "prev_tab"),
-            (Modifiers::CTRL, "next_tab"),
-        ] {
-            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, Key::Tab))) {
                 self.menu_command(id, &ctx, &mut acts);
             }
         }

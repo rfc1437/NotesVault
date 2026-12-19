@@ -42,6 +42,9 @@ thread_local! {
     // Views of a base computed (`bases::run`), and bases read from their YAML (`Base::parse`).
     pub static BASE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static BASE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Covers of cards found (`table::cover`, a row each), and pins of a map view (`map::pins`).
+    pub static CARD_COVERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static MAP_PINS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Top-level blocks of a note laid out and drawn by a frontend (the window's `md::render`).
     pub static BLOCKS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Called with the final name once a new file's bytes are written, before it gets that name.

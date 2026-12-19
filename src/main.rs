@@ -484,6 +484,8 @@ struct App {
     agent_ui: agent::AgentUi,
     /// view state of bases embedded in notes
     embed_states: base_glue::EmbedStates,
+    /// what was computed for each base open in a tab (`bases::work::Kept`), by its file
+    base_kept: HashMap<PathBuf, bases::work::Kept>,
     /// folded lines per note
     // ponytail: folds are kept by line number; edits above a fold can shift it.
     folds: HashMap<PathBuf, Vec<usize>>,
@@ -636,6 +638,7 @@ impl App {
             scripts: Default::default(),
             agent_ui: Default::default(),
             embed_states: Default::default(),
+            base_kept: HashMap::new(),
             folds: HashMap::new(),
             find: None,
             slides: None,
