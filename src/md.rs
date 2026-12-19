@@ -1443,7 +1443,7 @@ mod tests {
     #[test]
     fn a_picture_far_down_a_note_is_drawn() {
         let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
+        crate::svg::install(&ctx);
         let uri = "bytes://far.svg";
         ctx.include_bytes(
             uri,

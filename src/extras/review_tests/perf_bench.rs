@@ -209,7 +209,7 @@ fn perf_bench() {
     AUTOSAVE_NOW.set(Some(Instant::now()));
     let ctx = egui::Context::default();
     install_fonts(&ctx);
-    egui_extras::install_image_loaders(&ctx);
+    crate::svg::install(&ctx);
     apply_theme(&ctx, false);
     let mut b = Bench {
         app: App::new(),

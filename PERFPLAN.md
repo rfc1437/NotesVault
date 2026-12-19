@@ -343,6 +343,8 @@ looks right.
   | file stats per frame, view of an unknown file or of a broken workbook | 1 a frame | 0 | 1.4 |
   | base runs and parses per frame at rest, note with two bases | 0 (was 2 and 2) | 0 | 2.1 |
   | scans of all properties per frame (each base shown) | 0 (was 1 a base) | 0 | 2.1 |
+  | Mermaid charts parsed and laid out per frame, at rest and in a drag of the width | 0 (was 1 a chart) | 0 | 2.3 |
+  | SVG rasters per frame, at rest and in a drag of the width | 0 in a frame; on the pool once per picture and step reached, never drawn from a smaller raster when the pool keeps up (was every picture at each width, in the frame) | 0 / per step | 2.4 |
   | vault scans per keystroke, Search and Backlinks open | 2 | 0 | 2.5, 2.6 |
   | vault scans per frame, Tags open | 1 | 0 | 2.7 |
   | link lines per frame, Backlinks open | one per linking note | 0 | 2.8 |
@@ -702,6 +704,130 @@ keys wait to be given, one a frame. The terminal computes in its loop (TUIGAP.md
 
 Found, not from this step: the first character typed right after a double-click on a cell
 of a base table is lost (so before step 2 as well).
+
+#### Built (2.3, 2.4)
+
+- **2.3** `mermaid::kept`: a chart parsed and laid out once per source text and scale of the
+  screen (its labels measured at 14 points, wrap 180, as before), kept for all windows of the
+  app (`Context::data`; a chart in the main window and in a popped-out tab's window on a
+  screen of another scale: two layouts, kept side by side). Let go of, when another is laid
+  out, once no window drew it in its last two passes (`seen::Seen`: egui counts each window's
+  passes apart). Scaled to a narrow column it is drawn from that layout; only its labels are
+  laid out at the scaled size (egui's galley cache, as before).
+- **2.4** `svg::Svgs`, a texture loader of egui tried before egui's own (`svg::install`), so
+  every `egui::Image` of an `.svg` takes it: notes (embeds `![[x.svg]]`, `|300`, Markdown
+  pictures, callouts, both modes), hover previews, the agent, embedded documents, a picture's
+  own tab, canvas cards, covers. Size and place are egui's, from the picture's own size, as
+  before (an embed in a table cell is a link, no picture). Per picture (address, texture
+  options) it keeps the bytes, its size and rasters by pixels. The size is `Known`,
+  `Reading` (a `loads::Load`) or `Unreadable`; a raster `Coming` (a `Load`), `Ready` (a
+  texture) or `Failed`:
+  - the bytes come from egui's loaders (the file loader's thread). In the frame they arrive
+    in, the size is read from the root element alone where that settles it (`certain_size`:
+    a valid `viewBox` with each of `width` and `height` absent or in an absolute unit, or
+    without one both in an absolute unit — none, px, pt, pc, mm, cm, in; an `em`, `ex`, `%`,
+    `auto` or anything else depends on what follows the root, e.g. a `<style>` setting the
+    font size, and goes to the pool; the XML
+    declaration, comments, DOCTYPE and `<svg …/>` without content, read by usvg, so its rules
+    and units; only the first 64 KiB looked at, no file it names opened); else it is read
+    from the whole picture on the pool (`whole_size`, with the fonts: usvg takes it from what
+    is drawn), and meanwhile the picture is one whose bytes still come (egui's room for a
+    picture loading);
+  - the pixels asked for (egui's size hint, as `egui_extras` sized it): the width the step at
+    or above it, `⌈2^(k/4)⌉` (a quarter octave, ≤ 19 % larger), the height from the
+    picture's proportions (a stretched size, `paint_at`: its own step), so a step is one
+    raster; no side over the window's longest texture. The raster of that step is begun on
+    the pool when not held (`raster`: usvg with the system's fonts, read once on the pool, as
+    `svg_text`; resvg as `egui_extras`); egui draws the texture scaled into its rect. For the
+    size a resize changed to — a window asked for the picture at a size it did not ask in
+    its pass before, while it asked another then (`Picture::sizes`, per window by
+    `seen::Seen`, no timer; other sizes of the picture shown meanwhile are not resized) —
+    the raster of the step above is begun too, ahead, and kept while each pass of the window
+    changes that size (`Seen::now`); in the first pass that does not, it goes if it was not
+    drawn. A picture at rest, a note opened and read, has one raster. Chosen over always drawing from one step above: a raster
+    at most 19 % larger than shown, not 41 %, the same number made per step crossed. A
+    continuous resize is drawn from a raster at least as large as shown whenever the worker
+    keeps up, and otherwise from one a few percent smaller (the step below) for the frames it
+    is behind, never from a blurred placeholder;
+  - while the raster of the step is coming, the picture draws the held raster of its nearest
+    width (at least as wide where there is one): a size that grows past a step at once (a
+    sidebar opened, the window maximised) is drawn from a smaller raster, a frame or two; with none held, egui's spinner in the room of its size (R5, R6);
+  - kept: what a window drew in its last two passes (`seen::Seen`, per window; a window
+    closed counts none). Of the others — rasters drawn before and rasters made ahead — up to
+    64 MiB of pixels in all (`KEEP_HIDDEN`; what is drawn is not counted), the ones ahead of
+    a resize going on first and kept while it goes on (else they would be made again in the
+    next frame: at most one per picture being resized), then the latest drawn (a tab shown
+    again, a drag back: no new raster); a raster made ahead and never drawn goes in the
+    first pass after the resize; a size or raster not made yet, or failed, not (one coming
+    ahead of a resize going on, yes). Kept outside the bound is only what a mark of a recent
+    pass of its window keeps (drawn in the last two, made ahead in the last), never what a
+    raster was before; a pass that leaves a mark to lapse at the end of the next (made ahead
+    in this pass, or drawn in the one before and not in this) asks egui for that next pass,
+    once, so it lapses also when the window is idle after a resize or after a picture is no
+    longer shown: at rest, held is what is drawn and at most `KEEP_HIDDEN` more. A window of
+    its own (an immediate viewport, run within a pass of the main window) that did not run in
+    a pass of the main window is closed: that pass asks for one more of the main window, in
+    which egui no longer counts it and what it drew comes under the bound (`State::windows`;
+    egui runs two passes for one request).
+    `Context::forget_image` (the watcher's `FileChanged`, a reread) drops the picture.
+- **Guards** (`frame_counts.rs`): a note with two SVGs, first frames 2 rasters begun (one
+  per picture), 2 textures, 0 rasterised on the window's thread; at rest 0 rasters, 0
+  textures; a drag of the sidebar (width 993–1093, never at rest, steps 1024 and 1218): 0 in
+  a frame, never drawn from a raster narrower than shown, 4 begun (ahead, the step above each
+  step reached, per picture), a texture per raster; the file changed: drawn anew at its new
+  size. The guard settles the workers each frame: it pins the count of jobs, not how soon a
+  raster comes.
+  A chart at rest and in a drag (scaled): 0 layouts. Counters `CHART_LAYOUTS`, `SVG_RASTERS`
+  (on the thread that rasterises: 0 on the window's), `SVG_JOBS` (counted where begun).
+  Behaviour: `svg::tests` (room before pixels; a width made larger pixel by pixel from 260 to
+  700 never drawn from a smaller raster, a raster per step; a jump drawn from the raster
+  there is; one step one raster, bound by width or height; a size the root does not settle
+  read on a thread, meanwhile as bytes still coming; drawn in the windows of two popped-out
+  tabs opened after the main window's passes; size and place as with egui's loader for five
+  ways of sizing and `paint_at`; a changed picture read anew; rasters not shown bounded; a
+  picture at rest has one raster; a raster made ahead goes when the resize stops, in the
+  passes egui is asked for; after a resize downwards across steps and one to and fro, in
+  the passes asked for, what is held is what is drawn (no bytes kept of others); a picture
+  no longer drawn held only within the bound; what a closed window of its own drew under
+  the bound in the passes asked for; only the size resized is made ahead; rasters made ahead count
+  toward the bound; a raster pixel for pixel what `egui_extras` made, text
+  in a system font; the root element gives the size where it settles it — absolute units,
+  `viewBox` — not otherwise: `em` with a `<style>`, `ex`, `%`, `auto`, unknown units),
+  `seen::tests` (a window's own passes; a window closed; a window closed after its first
+  pass), `mermaid::tests` (kept by text and scale, drawn as laid out anew, let go
+  of; in two windows at two scales laid out once for each).
+- **Measured** (the machine of "Measured again"; one run before, two after the review's fixes;
+  the machine was some 8 % slower in the runs after: "Plain" drag 29.4 → 31.6–32.0 ms):
+  "With drawings" first frame 55 → 28–29 ms, at rest 4.3 → 4.2, drag 92 → 33–34 (Plain
+  32); "With charts" first frame 28.5 → 28.0–28.4, at rest 4.4 → 4.3, drag 33.5 → 33.7–34.1
+  (4.1 over Plain before, 2.1 after); the reference note's drag 96 → 38 (reading view 96 →
+  38), its first frame 108 → 67–70; the frames while its pictures load 7.9 → 9.2–9.4 (the
+  textures arrive in them). Two runs after the second review (one raster a picture at rest,
+  the step above only while resized): the same within noise — drawings 27.4–27.5 / 4.2 /
+  33.2, charts 28.0–28.2 / 4.2–4.3 / 33.4–33.6, the reference note's drag 37.5–37.6 (reading
+  38.1), its first frame 67–70.5, the frames while its pictures load 9.2, Plain drag 31.6. One run
+  after the third (the raster ahead kept one pass, per size), the machine faster (Plain drag
+  29.2): drawings 25.8 / 3.9 / 29.7, charts 26.1 / 3.9 / 29.8, the reference note's drag
+  35.3 (reading 35.6), its first frame 65.5, the frames while its pictures load 9.0. One
+  after the fourth (marks about to lapse ask for one pass), Plain drag 31.9: drawings 27.6 /
+  4.3 / 33.4, charts 28.3 / 4.3 / 34.1, the reference note's drag 35.7 (reading 36.0), its
+  first frame 72.8, the frames while its pictures load 7.0. One after the fifth (a closed window's
+  rasters), Plain drag 29.3: drawings 25.9 / 3.9 / 29.8, charts 26.3 / 4.0 / 29.9, the
+  reference note's drag 35.4 (reading 35.9), its first frame 65.7, loading frames 9.1.
+
+Left: a picture seen for the first time takes the room of its size only once its bytes are
+read (egui's file loader), and where the root element does not settle its size, once that is
+read on the pool; before, egui's room for a picture loading (A6, step 3.2). A picture with a
+valid root element and content usvg cannot read takes the room of its size, then egui's room
+for an error. A size that grows past a step at once, or a resize faster than the worker, is
+drawn from a smaller raster until its own comes (a resize begins with no raster ahead: its
+first step crossed, if within a frame or two of the start, too). A resize that pauses for a
+pass (the pointer held still, a sidebar at its smallest width) lets go of the raster made
+ahead and makes it again when it goes on. The system's fonts are read twice (once by `egui_extras`' SVG loader at
+start, unused now for `.svg`, once on the pool). Pictures in a note are rasterised whether
+visible or not (on the pool), until step 3.3 culls them. A file deleted and made again at the
+same path outside the app keeps what was held of it (its bytes in egui's file loader, its
+rasters): the rescan does not report a path it finds again as changed (so at HEAD before).
 
 ### 3. The note view: one layout per paragraph, then draw only what is visible (A1, A2, A6)
 

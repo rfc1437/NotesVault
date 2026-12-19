@@ -47,6 +47,13 @@ thread_local! {
     pub static MAP_PINS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Top-level blocks of a note laid out and drawn by a frontend (the window's `md::render`).
     pub static BLOCKS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Mermaid charts parsed and laid out by the window (`mermaid::draw`).
+    pub static CHART_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // SVG pictures rasterised on this thread (`svg::raster`: on a thread of the pool, so the
+    // window's thread counts none), and the rasters begun from this thread for a thread of
+    // the pool (`svg::Svgs`, counted where they are begun).
+    pub static SVG_RASTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static SVG_JOBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Called with the final name once a new file's bytes are written, before it gets that name.
     pub static BEFORE_NEW_FILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     // The file system gives no locks (`settings::lock_within` finds it so).
@@ -476,6 +483,9 @@ pub struct Work {
     pub base_runs: usize,
     pub base_parses: usize,
     pub blocks: usize,
+    pub chart_layouts: usize,
+    pub svg_rasters: usize,
+    pub svg_jobs: usize,
 }
 
 impl Work {
@@ -490,6 +500,9 @@ impl Work {
             base_runs: BASE_RUNS.get(),
             base_parses: BASE_PARSES.get(),
             blocks: BLOCKS_DRAWN.get(),
+            chart_layouts: CHART_LAYOUTS.get(),
+            svg_rasters: SVG_RASTERS.get(),
+            svg_jobs: SVG_JOBS.get(),
         }
     }
 
@@ -505,6 +518,9 @@ impl Work {
             base_runs: now.base_runs - self.base_runs,
             base_parses: now.base_parses - self.base_parses,
             blocks: now.blocks - self.blocks,
+            chart_layouts: now.chart_layouts - self.chart_layouts,
+            svg_rasters: now.svg_rasters - self.svg_rasters,
+            svg_jobs: now.svg_jobs - self.svg_jobs,
         }
     }
 

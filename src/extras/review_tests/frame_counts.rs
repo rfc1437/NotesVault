@@ -387,3 +387,228 @@ fn a_hover_preview_touches_no_file() {
         assert_eq!(work.file_calls(), 0, "{link}: {work:?}");
     }
 }
+
+/// A frame of the whole window with `events`: the SVG textures it made (uploaded), and the
+/// rectangles it painted SVG textures into, with the width of each texture.
+fn svg_frame(
+    app: &mut App,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> (usize, Vec<(Rect, usize)>) {
+    let time = CLOCK.with(|c| c.replace(c.get() + 1.0 / 60.0));
+    let input = egui::RawInput {
+        time: Some(time),
+        focused: true,
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+        events,
+        ..Default::default()
+    };
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+    let svg = |id: &egui::TextureId| {
+        ctx.tex_manager()
+            .read()
+            .meta(*id)
+            .is_some_and(|m| m.name.ends_with(".svg"))
+    };
+    let made = out
+        .textures_delta
+        .set
+        .iter()
+        .filter(|(id, _)| svg(id))
+        .count();
+    let mut drawn = vec![];
+    for s in &out.shapes {
+        if let egui::Shape::Rect(r) = &s.shape
+            && let Some(b) = &r.brush
+            && svg(&b.fill_texture_id)
+            && let Some(meta) = ctx.tex_manager().read().meta(b.fill_texture_id)
+        {
+            drawn.push((r.rect, meta.size[0]));
+        }
+    }
+    out.textures_delta.clear();
+    (made, drawn)
+}
+
+/// SVG pictures are rasterised on a thread of the pool, at a width rounded up to a step, and
+/// drawn scaled to the width they are shown at (PERFPLAN step 2.4; A3: each width of a drag
+/// rasterised every picture of the note again in the frame, visible or not). A note opened
+/// and read rasterises each picture once. At rest no picture is rasterised or made a texture
+/// again; during a drag of the sidebar, where the width of the note follows, none in a frame,
+/// and on the thread, ahead, the step above each step the drag reaches, once per picture
+/// (dragged back, the rasters of before are drawn again). The test settles the workers each
+/// frame: it pins the count of jobs and that none is drawn from a raster narrower than it is
+/// shown when the workers keep up, not how soon a raster comes.
+#[test]
+fn svg_pictures_are_rasterised_once_per_step_and_never_in_a_frame() {
+    let _still = Still::new();
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400" viewBox="0 0 800 400"><rect x="10" y="10" width="780" height="380" fill="#38c"/></svg>"##;
+    let (_vault, mut app) = Vault::open(
+        "counts-svg",
+        &[
+            (
+                "Main.md",
+                b"# Drawings\n\n![[a.svg]]\n\nSome text.\n\n![[b.svg]]\n",
+            ),
+            ("a.svg", svg),
+            ("b.svg", svg),
+        ],
+    );
+    app.open(PathBuf::from("Main.md"), false);
+    app.readable = false;
+    let ctx = egui::Context::default();
+    crate::svg::install(&ctx);
+    // (the files are read by egui's loader, on a thread of its own)
+    let folder = app.core.vault.folder().unwrap().to_path_buf();
+    for f in ["a.svg", "b.svg"] {
+        let uri = crate::md::file_uri(&folder.join(f));
+        while !matches!(
+            ctx.try_load_bytes(&uri),
+            Ok(egui::load::BytesPoll::Ready { .. })
+        ) {
+            std::thread::yield_now();
+        }
+    }
+    // the first frames: each picture's raster
+    let before = Work::now();
+    let mut made = 0;
+    for _ in 0..2 {
+        made += svg_frame(&mut app, &ctx, vec![]).0;
+    }
+    crate::loads::settle();
+    let (last, drawn) = svg_frame(&mut app, &ctx, vec![]);
+    let first = before.since();
+    assert_eq!((made + last, drawn.len()), (2, 2), "both drawn: {drawn:?}");
+    assert_eq!((first.svg_jobs, first.svg_rasters), (2, 0), "{first:?}");
+    // at rest
+    let before = Work::now();
+    for _ in 0..3 {
+        let (made, drawn) = svg_frame(&mut app, &ctx, vec![]);
+        assert_eq!((made, drawn.len()), (0, 2));
+    }
+    let rest = before.since();
+    assert_eq!((rest.svg_jobs, rest.svg_rasters), (0, 0), "{rest:?}");
+    // a drag of the left sidebar's edge: 100 points in and out, 4 a frame (within its
+    // smallest width: the note's width changes every frame, it is never at rest)
+    let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let mut at = Pos2::new(37.0 + app.left_w, 500.0);
+    svg_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    svg_frame(&mut app, &ctx, vec![button(at, true)]);
+    let before = Work::now();
+    let (mut widths, mut made_in_drag) = (vec![], 0);
+    for i in 0..50 {
+        at.x += if i < 25 { -4.0 } else { 4.0 };
+        let (made, drawn) = svg_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        assert!(made <= 2, "frame {i}: {made} textures made");
+        made_in_drag += made;
+        assert_eq!(drawn.len(), 2, "frame {i}: drawn {drawn:?}");
+        for (rect, px) in &drawn {
+            // (the window's scale is 1: a point is a pixel)
+            assert!(
+                *px as f32 >= rect.width().round(),
+                "frame {i}: {rect:?} drawn from {px} pixels"
+            );
+        }
+        widths.push(drawn[0].0.width());
+        // (each raster is waited for as a frame of the window would, a little later)
+        crate::loads::settle();
+    }
+    svg_frame(&mut app, &ctx, vec![button(at, false)]);
+    let drag = before.since();
+    let (narrow, wide) = widths
+        .iter()
+        .fold((f32::MAX, 0f32), |(a, b), w| (a.min(*w), b.max(*w)));
+    assert!(wide - narrow > 90.0, "the width followed: {widths:?}");
+    // the steps the widths of the drag fall into, at the window's scale (1): the one it
+    // started in was made before
+    let mut steps: Vec<u32> = widths
+        .iter()
+        .map(|w| crate::svg::step(w.round()) as u32)
+        .collect();
+    steps.sort_unstable();
+    steps.dedup();
+    assert!(steps.len() >= 2, "a step was crossed: {steps:?}");
+    assert_eq!(drag.svg_rasters, 0, "none in a frame: {drag:?}");
+    assert_eq!(
+        drag.svg_jobs,
+        2 * steps.len(),
+        "the step above each step reached, once per picture: {drag:?}, steps {steps:?}"
+    );
+    assert_eq!(made_in_drag, drag.svg_jobs, "a texture per raster");
+    // the file changed (the watcher tells): read and rasterised anew, at its new size
+    fs::write(
+        folder.join("a.svg"),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200"/>"#,
+    )
+    .unwrap();
+    app.take_in(
+        vec![notes_core::vault::Effect::FileChanged(PathBuf::from(
+            "a.svg",
+        ))],
+        Some(&ctx),
+    );
+    let uri = crate::md::file_uri(&folder.join("a.svg"));
+    while !matches!(
+        ctx.try_load_bytes(&uri),
+        Ok(egui::load::BytesPoll::Ready { .. })
+    ) {
+        std::thread::yield_now();
+    }
+    svg_frame(&mut app, &ctx, vec![]);
+    crate::loads::settle();
+    let (_, drawn) = svg_frame(&mut app, &ctx, vec![]);
+    let ratio = |r: &(Rect, usize)| (r.0.width() / r.0.height()).round();
+    assert_eq!(
+        drawn.iter().map(ratio).collect::<Vec<_>>(),
+        [4.0, 2.0],
+        "{drawn:?}"
+    );
+}
+
+/// A Mermaid chart is parsed and laid out once per text, not per frame (PERFPLAN step 2.3; A3):
+/// neither at rest nor during a drag of the sidebar that scales it to the column.
+#[test]
+fn a_chart_is_laid_out_once() {
+    let _still = Still::new();
+    // (a chain from left to right, wider than the column: drawn scaled to it)
+    let wide: String = (0..12)
+        .map(|i| format!("  N{i}[A node of its own {i}] --> N{}\n", i + 1))
+        .collect();
+    let note = format!("# Chart\n\n```mermaid\nflowchart LR\n{wide}```\n\nAfter it.\n");
+    let (_vault, mut app) = Vault::open("counts-chart", &[("Main.md", note.as_bytes())]);
+    app.open(PathBuf::from("Main.md"), false);
+    app.readable = false;
+    let ctx = egui::Context::default();
+    let before = Work::now();
+    let work = at_rest(&mut app, &ctx, 3);
+    assert_eq!(
+        before.since().chart_layouts,
+        1,
+        "laid out in the first frame"
+    );
+    assert_eq!(work.chart_layouts, 0, "{work:?}");
+    let mut at = Pos2::new(37.0 + app.left_w, 500.0);
+    let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    window_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    window_frame(&mut app, &ctx, vec![button(at, true)]);
+    let left = app.left_w;
+    let before = Work::now();
+    for _ in 0..20 {
+        at.x -= 4.0;
+        window_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    }
+    window_frame(&mut app, &ctx, vec![button(at, false)]);
+    assert!(app.left_w < left, "the sidebar was dragged");
+    assert_eq!(before.since().chart_layouts, 0);
+}

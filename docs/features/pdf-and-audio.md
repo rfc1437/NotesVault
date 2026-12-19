@@ -39,8 +39,20 @@ it is. Above it:
 
 A picture larger than the pane is moved with the scroll bars.
 
-An SVG picture is drawn anew at each size, so it stays sharp. Text in it uses the fonts of
-your system; scripts and animations in it are not run.
+An SVG picture is drawn anew for the size it is shown at, so it stays sharp: in steps a
+little larger than that size, scaled down to it, in the background. While it is resized (the
+window or a sidebar dragged), the next larger step is drawn ahead too, and let go of once the
+size stands still, so a picture at rest is drawn once. A continuous resize shows the picture
+from a drawing at least as large as it is shown whenever the background keeps up, and
+otherwise, for the moments it is behind, from one a few percent smaller, never blurred or
+gone. A size that grows by more than a step at once (a sidebar opened, the window maximised)
+shows the picture a moment less sharp until its new size is drawn. While a picture is first drawn, its
+place shows a spinner at the size the picture will have, so the text below it does not move
+when it appears. Before that size is known, while the file is still being read (and, for a
+picture whose size follows from what it draws, or from units such as `em` or `%`, rather
+than from its `width`, `height` or `viewBox`, while that is worked out), its place is a square as wide as it may be, as for any
+picture still loading, and takes the picture's size once that is known. Text in it uses the
+fonts of your system; scripts and animations in it are not run.
 
 In a note, `![[Photo.png|300]]` limits the width of a picture. The formats are listed in
 [Accepted file formats](../files/accepted-file-formats.md).

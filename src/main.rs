@@ -22,6 +22,8 @@ mod panes;
 mod props;
 mod scripts;
 mod scroll;
+mod seen;
+mod svg;
 mod sys;
 mod vaults;
 mod watch;
@@ -3024,7 +3026,7 @@ fn main() -> eframe::Result {
         APP_ID,
         options,
         Box::new(move |cc| {
-            egui_extras::install_image_loaders(&cc.egui_ctx);
+            svg::install(&cc.egui_ctx);
             // the shared settings (`notes_core::settings`); eframe's storage keeps the window's own state
             // (with the language they name: the menu bar is built once, so it must be known first)
             // (a warning about damaged settings is shown in the window: a bundled app has no stderr)

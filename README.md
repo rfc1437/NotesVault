@@ -498,7 +498,9 @@ makes from it:
 | `src/view.rs` | window layout: title bar, tabs, sidebars, note area, pickers |
 | `src/md.rs` | Markdown parsing, highlighting and rendering |
 | `src/complete.rs` | Markdown editor, `[[` and slash completion, Format/Insert actions |
-| `src/mermaid.rs` | flowchart diagrams |
+| `src/mermaid.rs` | flowchart diagrams, laid out once per text |
+| `src/svg.rs` | SVG pictures, rasterised in the background in steps of size |
+| `src/seen.rs` | what a window (main or popped out) drew in its last passes, for what is kept |
 | `src/extras.rs` | find & replace, slides, file recovery, hotkeys, note composer, workspaces, links |
 | `src/panes.rs` | split panes, stacked tabs, pop-out windows, web viewer |
 | `src/media.rs` | PDF viewer and audio player |

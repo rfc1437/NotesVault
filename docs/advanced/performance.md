@@ -29,7 +29,7 @@ Two kinds of checks, kept apart:
 - **Counts**, in the ordinary `cargo test` run: the tests in
   `src/extras/review_tests/frame_counts.rs` count the work a frame of the window does (files
   read, looked at and written, passes over the whole vault, bases computed, blocks of a note
-  laid out) through the counters of `notes_core::test_hooks` (`Work`). They do not time
+  laid out, Mermaid charts laid out, SVG pictures rasterised) through the counters of `notes_core::test_hooks` (`Work`). They do not time
   anything, so a busy machine cannot fail them. Where the app does not meet its target yet, a
   test asserts today's number and names the step of the plan that changes it.
 - **Milliseconds**, on request: a benchmark over a generated reference vault (4000 notes,

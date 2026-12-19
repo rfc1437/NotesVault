@@ -35,6 +35,9 @@ notes-web.workspace = true
 eframe = { version = "0.37.0", features = ["persistence"] }
 # (`svg_text`: SVG pictures, their text in the fonts of the system)
 egui_extras = { version = "0.37.0", features = ["datepicker", "file", "http", "image", "serde", "svg_text"] }
+# SVG pictures rasterised on a thread of the views (`svg`), as `egui_extras` reads them: the
+# version and features it has
+resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
 # the formats of the pictures shown (`notes_content::IMAGES`); TIFF is also what WebKit's
 # picture of a page for the agent comes as (`webscrape`), read where it is made smaller
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico", "qoi", "pnm"] }
