@@ -53,16 +53,7 @@ fn kept(ui: &egui::Ui, src: &str, p: &Pal) -> Option<Arc<Laid>> {
     }
     #[cfg(test)]
     notes_core::test_hooks::bump(&notes_core::test_hooks::CHART_LAYOUTS);
-    let laid = parse(src).map(|chart| {
-        let font = FontId::proportional(14.0);
-        let layout = layout(&chart, |label| {
-            ui.painter()
-                .layout(label.to_owned(), font.clone(), p.text, 180.0)
-                .size()
-                .into()
-        });
-        Arc::new(Laid { chart, layout })
-    });
+    let laid = lay_out(ctx, src, p);
     // (what no window drew in its last two passes goes: a note left, a chart edited)
     charts.0.retain(|_, at| {
         at.retain_mut(|e| e.seen.shown(ctx));
@@ -78,6 +69,40 @@ fn kept(ui: &egui::Ui, src: &str, p: &Pal) -> Option<Arc<Laid>> {
     laid
 }
 
+/// The chart of `src` parsed and laid out at scale 1.
+fn lay_out(ctx: &egui::Context, src: &str, p: &Pal) -> Option<Arc<Laid>> {
+    parse(src).map(|chart| {
+        let font = FontId::proportional(14.0);
+        let layout = layout(&chart, |label| {
+            ctx.fonts_mut(|f| f.layout(label.to_owned(), font.clone(), p.text, 180.0))
+                .size()
+                .into()
+        });
+        Arc::new(Laid { chart, layout })
+    })
+}
+
+/// The size of the chart of `src` at scale 1, as drawing lays it out (`kept`), without
+/// keeping it. None: `src` is not a chart that is drawn.
+pub(crate) fn size(ctx: &egui::Context, src: &str, p: &Pal) -> Option<Vec2> {
+    let ppp = ctx.pixels_per_point();
+    let charts =
+        ctx.data(|d| d.get_temp::<Arc<Mutex<Kept>>>(egui::Id::NULL.with("mermaid charts")));
+    let kept = charts.and_then(|c| {
+        let c = c.lock().unwrap_or_else(|e| e.into_inner());
+        let e = c.0.get(src)?.iter().find(|e| e.ppp == ppp)?;
+        Some(e.laid.clone())
+    });
+    let laid = kept.unwrap_or_else(|| lay_out(ctx, src, p))?;
+    Some(Vec2::from(laid.layout.size))
+}
+
+/// The room a chart of `size` takes in a column `width` wide: as wide, and as high as it is
+/// once shrunk to fit (never grown).
+pub(crate) fn room(width: f32, size: Vec2) -> Vec2 {
+    Vec2::new(width, size.y * (width / size.x).min(1.0))
+}
+
 /// Draw the chart; returns false if `src` is not a supported diagram.
 pub fn draw(ui: &mut egui::Ui, src: &str, p: &Pal) -> bool {
     let Some(laid) = kept(ui, src, p) else {
@@ -90,8 +115,7 @@ pub fn draw(ui: &mut egui::Ui, src: &str, p: &Pal) -> bool {
     let size = Vec2::from(l.size);
     // shrink to fit the width of the note
     let s = (ui.available_width() / size.x).min(1.0);
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), size.y * s), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(room(ui.available_width(), size), Sense::hover());
     let origin = Pos2::new(rect.left() + (rect.width() - size.x * s) / 2.0, rect.top());
     let at = |v: [f32; 2]| origin + Vec2::from(v) * s;
     let painter = ui.painter_at(rect);

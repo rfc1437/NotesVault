@@ -275,7 +275,7 @@ impl App {
                         media::forget(&abs);
                         crate::files::forget(&abs);
                         if let Some(ctx) = ctx {
-                            ctx.forget_image(&crate::md::file_uri(&abs));
+                            crate::files::forget_picture(ctx, &crate::md::file_uri(&abs));
                             ctx.request_repaint();
                         }
                     }
@@ -291,7 +291,7 @@ impl App {
                             media::forget(&abs);
                             crate::files::forget(&abs);
                             if let Some(ctx) = ctx {
-                                ctx.forget_image(&crate::md::file_uri(&abs));
+                                crate::files::forget_picture(ctx, &crate::md::file_uri(&abs));
                             }
                         }
                         if let Some(ctx) = ctx {

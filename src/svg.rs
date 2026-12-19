@@ -431,7 +431,7 @@ fn pixels(hint: SizeHint, size: Vec2, max_side: f32, up: u32) -> [u32; 2] {
 /// by the SVG reader's rules, without the drawing (no text laid out, no file it names
 /// opened, nothing rasterised, only the first `HEAD_MAX` bytes looked at). Else `None`: the
 /// reader takes it from what the picture draws, and `whole_size` reads it on a thread.
-fn certain_size(bytes: &[u8]) -> Option<Vec2> {
+pub(crate) fn certain_size(bytes: &[u8]) -> Option<Vec2> {
     let head = root_element(&bytes[..bytes.len().min(HEAD_MAX)])?;
     let doc = usvg::roxmltree::Document::parse_with_options(
         &head,
@@ -473,7 +473,7 @@ fn certain_size(bytes: &[u8]) -> Option<Vec2> {
 
 /// The size of the picture `bytes` hold, read whole (on a thread of the pool), with what it
 /// draws: as a raster finds it.
-fn whole_size(bytes: &[u8]) -> Result<Vec2, String> {
+pub(crate) fn whole_size(bytes: &[u8]) -> Result<Vec2, String> {
     let tree = usvg::Tree::from_data(bytes, &options()).map_err(|e| e.to_string())?;
     Ok(Vec2::new(tree.size().width(), tree.size().height()))
 }

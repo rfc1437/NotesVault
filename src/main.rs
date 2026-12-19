@@ -2491,16 +2491,23 @@ impl App {
                 }
             }
             if s > prev_end && prev_end > 0 {
-                ui.add_space(size * 0.55);
+                ui.add_space(size * md::LIVE_GAP);
             }
             let before = clicks.len();
             let right = ui.input(|i| i.pointer.secondary_clicked());
             // what is drawn where is noted while a block may open: the cursor goes to the
             // Markdown of the text that was clicked, not to what the editor has at that place
             md::record_hits(click || right || drag_from.is_some());
-            let r = ui
-                .scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks))
-                .response;
+            // (the scope's room is its block's, `md::block_room`: measured in a debug build only,
+            // until the view uses it)
+            let at = cfg!(debug_assertions).then(|| (ui.cursor().top(), md::block_room(ui)));
+            let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks));
+            // (a click answers where the block drew, also where it drew wider than the column)
+            let answers = r.inner.union(r.response.rect).expand2(Vec2::new(0.0, 3.0));
+            let r = r.response;
+            if let Some(at) = at {
+                md::measure::drawn_live(ui, at, (s, e), rx);
+            }
             let hits = md::record_hits(false);
             let block = &text[md::live::span(&starts, (s, e))];
             let at = |o: Pos2| {
@@ -2532,24 +2539,19 @@ impl App {
             } else {
                 click
             };
-            if right && !is_base && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
+            if right && !is_base && ui.rect_contains_pointer(answers) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = ui.input(|i| i.pointer.interact_pos()).map(at);
                 complete::open_menu_next();
             }
-            if hit
-                && clicks.len() == before
-                && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0)))
-            {
+            if hit && clicks.len() == before && ui.rect_contains_pointer(answers) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = ui.input(|i| i.pointer.interact_pos()).map(at);
             }
-            if pressed_at.is_some_and(|o| r.rect.expand2(Vec2::new(0.0, 3.0)).contains(o)) {
+            if pressed_at.is_some_and(|o| answers.contains(o)) {
                 ui.data_mut(|d| d.insert_temp(press_id, true));
             }
-            if let Some(o) =
-                drag_from.filter(|o| !is_base && r.rect.expand2(Vec2::new(0.0, 3.0)).contains(*o))
-            {
+            if let Some(o) = drag_from.filter(|o| !is_base && answers.contains(*o)) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = Some(at(o));
             }

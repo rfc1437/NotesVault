@@ -139,6 +139,9 @@ thread_local! {
     /// the view embedded (`![[Books.base#All]]`; "" for the file): kept while it is read
     /// again (a change on disk), so that it takes the same room meanwhile (R6)
     static ROOM: RefCell<HashMap<(PathBuf, String), f32>> = RefCell::new(HashMap::new());
+    /// the size of each picture of the vault shown in a note, read from its file's header on
+    /// the pool (`picture_size`); None: it could not be read
+    static SIZES: RefCell<HashMap<PathBuf, PictureSize>> = RefCell::new(HashMap::new());
     /// the files shown as they are written, not formatted or as a table (until the app ends)
     static RAW: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     /// the pictures shown at a size chosen (1.0: a pixel a point); the others fit their pane
@@ -199,6 +202,110 @@ pub fn keep_room(path: &Path, view: &str, height: f32) {
         r.borrow_mut()
             .insert((path.to_path_buf(), view.to_string()), height)
     });
+}
+
+/// The size of a picture as its file's header gives it (`picture_size`): as it is read, and
+/// what a pass of the window took of it.
+struct PictureSize {
+    load: Load<Option<Vec2>>,
+    /// the pass that last asked for it (`Context::cumulative_pass_nr`), and what it was then
+    pass: u64,
+    now: Option<Option<Vec2>>,
+}
+
+/// The size in points of the picture at `path` as egui shows it (`egui::Image`: a pixel a
+/// point, turned as its EXIF says), read from the header of its file on the pool once this is
+/// first asked for: None while it is read, `Some(None)` where it could not be read. One value
+/// for the whole pass of the window, whatever comes during it: a picture shown twice in a
+/// note is drawn and measured with the same size both times.
+pub fn picture_size(ctx: &egui::Context, path: &Path) -> Option<Option<Vec2>> {
+    size_in_pass(ctx, path, true)
+}
+
+/// `picture_size`, where it was asked for already: nothing is started.
+pub fn known_picture_size(ctx: &egui::Context, path: &Path) -> Option<Option<Vec2>> {
+    size_in_pass(ctx, path, false)
+}
+
+fn size_in_pass(ctx: &egui::Context, path: &Path, start: bool) -> Option<Option<Vec2>> {
+    let pass = ctx.cumulative_pass_nr();
+    SIZES.with(|m| {
+        let mut m = m.borrow_mut();
+        if start && !m.contains_key(path) {
+            let read = path.to_path_buf();
+            let load = Load::start(ctx, move || header_size(&read));
+            let size = PictureSize {
+                load,
+                pass,
+                now: None,
+            };
+            m.insert(path.to_path_buf(), size);
+        }
+        let size = m.get_mut(path)?;
+        if size.pass != pass {
+            size.pass = pass;
+            size.now = size.load.poll(|| None).copied();
+        }
+        size.now
+    })
+}
+
+/// Let go of what egui holds of the picture at `uri` (`Context::forget_image`), also of each
+/// frame of an animated one (GIF, WebP), whose textures egui keeps under `uri#frame`: the
+/// picture is loaded anew where it is drawn next.
+pub fn forget_picture(ctx: &egui::Context, uri: &str) {
+    let frames = ctx.data(|d| d.get_temp::<egui::widgets::FrameDurations>(egui::Id::unique(uri)));
+    ctx.forget_image(uri);
+    for i in 0..frames.map_or(1, |f| f.all().len()) {
+        ctx.forget_image(&format!("{uri}#{i}"));
+    }
+}
+
+/// The size of the picture at `path` as its header gives it (an SVG: as `svg` reads it).
+fn header_size(path: &Path) -> Option<Vec2> {
+    use image::ImageDecoder as _;
+    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+    {
+        let bytes = std::fs::read(path).ok()?;
+        return crate::svg::certain_size(&bytes).or_else(|| crate::svg::whole_size(&bytes).ok());
+    }
+    let mut d = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = d.dimensions();
+    let turned = matches!(
+        d.orientation(),
+        Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH)
+    );
+    let (w, h) = if turned { (h, w) } else { (w, h) };
+    Some(Vec2::new(w as f32, h as f32))
+}
+
+/// The frame a file embedded in a note is shown in.
+pub(crate) fn embed_frame(p: &Pal) -> egui::Frame {
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(6.0)
+        .inner_margin(8.0)
+}
+
+/// The line over a file embedded in a note: its name.
+pub(crate) fn embed_name(path: &Path, p: &Pal) -> RichText {
+    RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
+        .size(12.5)
+        .color(p.muted)
+}
+
+/// The room a file embedded in a note takes while it is read (a document: as much as its
+/// scroll area takes at most).
+pub(crate) fn loading_room(path: &Path, document: bool) -> f32 {
+    embed_room(path, "", if document { EMBED_H } else { EMBED_LOADING_H })
 }
 
 /// The room a file embedded in a note takes while it is loaded: as much as it may take
@@ -308,7 +415,7 @@ pub fn gc(ctx: &egui::Context) {
         }
     });
     for uri in STALE.with(|s| std::mem::take(&mut *s.borrow_mut())) {
-        ctx.forget_image(&uri);
+        forget_picture(ctx, &uri);
     }
 }
 
@@ -328,6 +435,7 @@ pub fn forget(path: &Path) {
     BOOKS.with(|m| m.borrow_mut().remove(path));
     FACTS.with(|m| m.borrow_mut().remove(path));
     EMBEDDED.with(|m| m.borrow_mut().remove(path));
+    SIZES.with(|m| m.borrow_mut().remove(path));
     if let Some(v) = DOCUMENTS.with(|m| m.borrow_mut().remove(path)) {
         stale(&v.doc);
     }
@@ -344,6 +452,7 @@ pub fn forget_unless(kept: &dyn Fn(&Path) -> bool) {
     held.extend(FACTS.with(paths));
     held.extend(EMBEDDED.with(paths));
     held.extend(DOCUMENTS.with(paths));
+    held.extend(SIZES.with(paths));
     held.iter().filter(|p| !kept(p)).for_each(|p| forget(p));
 }
 
@@ -755,26 +864,18 @@ pub fn text_view(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal)
 
 /// `![[data.json]]` / `![[table.csv]]` inside a note: the file in a frame that scrolls.
 pub fn text_embed(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal) {
-    egui::Frame::new()
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(6.0)
-        .inner_margin(8.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
-                    .size(12.5)
-                    .color(p.muted),
-            );
-            // (each embed of a file in its own scroll place, wherever it stands)
-            let room = embed_room(path, "", EMBED_LOADING_H);
-            let r = ui.push_id(ui.next_auto_id(), |ui| {
-                text_ui(ui, path, lang, size * 0.95, p, Some(EMBED_H), room)
-            });
-            if r.inner {
-                keep_room(path, "", r.response.rect.height());
-            }
+    embed_frame(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(embed_name(path, p));
+        // (each embed of a file in its own scroll place, wherever it stands)
+        let room = loading_room(path, false);
+        let r = ui.push_id(ui.next_auto_id(), |ui| {
+            text_ui(ui, path, lang, size * 0.95, p, Some(EMBED_H), room)
         });
+        if r.inner {
+            keep_room(path, "", r.response.rect.height());
+        }
+    });
 }
 
 /// A workbook: a line that says what it is and offers its sheets, then the table of the
@@ -888,25 +989,17 @@ pub fn book_view(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal) {
 
 /// `![[book.xlsx]]` inside a note: the workbook in a frame that scrolls.
 pub fn book_embed(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal) {
-    egui::Frame::new()
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(6.0)
-        .inner_margin(8.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
-                    .size(12.5)
-                    .color(p.muted),
-            );
-            let room = embed_room(path, "", EMBED_LOADING_H);
-            let r = ui.push_id(ui.next_auto_id(), |ui| {
-                book_ui(ui, path, size * 0.95, p, Some(EMBED_H), room)
-            });
-            if r.inner {
-                keep_room(path, "", r.response.rect.height());
-            }
+    embed_frame(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(embed_name(path, p));
+        let room = loading_room(path, false);
+        let r = ui.push_id(ui.next_auto_id(), |ui| {
+            book_ui(ui, path, size * 0.95, p, Some(EMBED_H), room)
         });
+        if r.inner {
+            keep_room(path, "", r.response.rect.height());
+        }
+    });
 }
 
 /// The document at `path`, read on a thread of its own when it is first shown: its
@@ -1055,50 +1148,42 @@ pub fn document_embed(
 ) {
     let p = rx.p;
     let doc = document(ui.ctx(), path);
-    egui::Frame::new()
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(6.0)
-        .inner_margin(8.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
-                    .size(12.5)
-                    .color(p.muted),
-            );
-            // (while it is read: the room it took when last drawn, else the most it takes)
-            let r = ui.scope(|ui| {
-                let Some(doc) = doc else {
-                    crate::loads::loading(ui, embed_room(path, "", EMBED_H), p);
-                    return false;
-                };
-                match &*doc {
-                    Err(e) => {
-                        if unread(ui, p, path, e) {
-                            load_whole(path);
-                        }
-                    }
-                    Ok(doc) => {
-                        let sub = crate::md::Rx {
-                            depth: rx.depth + 1,
-                            size: rx.size * 0.95,
-                            ..*rx
-                        };
-                        egui::ScrollArea::vertical()
-                            .id_salt(("document embed", path, ui.next_auto_id()))
-                            .max_height(EMBED_H)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                document_ui(ui, doc, &sub, out);
-                            });
+    embed_frame(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(embed_name(path, p));
+        // (while it is read: the room it took when last drawn, else the most it takes)
+        let r = ui.scope(|ui| {
+            let Some(doc) = doc else {
+                crate::loads::loading(ui, loading_room(path, true), p);
+                return false;
+            };
+            match &*doc {
+                Err(e) => {
+                    if unread(ui, p, path, e) {
+                        load_whole(path);
                     }
                 }
-                true
-            });
-            if r.inner {
-                keep_room(path, "", r.response.rect.height());
+                Ok(doc) => {
+                    let sub = crate::md::Rx {
+                        depth: rx.depth + 1,
+                        size: rx.size * 0.95,
+                        ..*rx
+                    };
+                    egui::ScrollArea::vertical()
+                        .id_salt(("document embed", path, ui.next_auto_id()))
+                        .max_height(EMBED_H)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            document_ui(ui, doc, &sub, out);
+                        });
+                }
             }
+            true
         });
+        if r.inner {
+            keep_room(path, "", r.response.rect.height());
+        }
+    });
 }
 
 /// The zoom a click on − or + gives from `now`: a step, within what can be shown (`most`).

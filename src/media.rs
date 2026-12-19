@@ -275,6 +275,23 @@ fn start(a: &mut Audio, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The frame a sound is played in.
+pub(crate) fn audio_frame(p: &Pal) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.side)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(20.0)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+}
+
+/// The frame a PDF embedded in a note is shown in.
+pub(crate) fn pdf_frame(p: &Pal) -> egui::Frame {
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(6.0)
+        .inner_margin(8.0)
+}
+
 fn audio_ui(ui: &mut egui::Ui, path: &Path, p: &Pal) {
     AUDIO.with(|a| {
         let mut a = a.borrow_mut();
@@ -288,86 +305,81 @@ fn audio_ui(ui: &mut egui::Ui, path: &Path, p: &Pal) {
             _ => (Duration::ZERO, None, true),
         };
         let mut err = None;
-        egui::Frame::new()
-            .fill(p.side)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(20.0)
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width().min(520.0));
-                ui.horizontal(|ui| {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                    ui.painter().circle_filled(
-                        r.center(),
-                        13.0,
-                        if resp.hovered() {
-                            p.accent
-                        } else {
-                            p.accent.gamma_multiply(0.85)
-                        },
-                    );
-                    crate::icons::draw(
-                        ui.painter(),
-                        r.shrink(5.0),
-                        if paused { "play" } else { "pause" },
-                        Color32::WHITE,
-                    );
-                    if resp
-                        .on_hover_text(if paused { "Play" } else { "Pause" })
-                        .clicked()
-                    {
-                        match (&a.playing, mine) {
-                            (Some(pl), true) if !pl.player.empty() => {
-                                if paused {
-                                    pl.player.play();
-                                } else {
-                                    pl.player.pause();
-                                }
+        audio_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(520.0));
+            ui.horizontal(|ui| {
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                ui.painter().circle_filled(
+                    r.center(),
+                    13.0,
+                    if resp.hovered() {
+                        p.accent
+                    } else {
+                        p.accent.gamma_multiply(0.85)
+                    },
+                );
+                crate::icons::draw(
+                    ui.painter(),
+                    r.shrink(5.0),
+                    if paused { "play" } else { "pause" },
+                    Color32::WHITE,
+                );
+                if resp
+                    .on_hover_text(if paused { "Play" } else { "Pause" })
+                    .clicked()
+                {
+                    match (&a.playing, mine) {
+                        (Some(pl), true) if !pl.player.empty() => {
+                            if paused {
+                                pl.player.play();
+                            } else {
+                                pl.player.pause();
                             }
-                            _ => {
-                                if let Err(e) = start(&mut a, path) {
-                                    err = Some(e);
-                                }
+                        }
+                        _ => {
+                            if let Err(e) = start(&mut a, path) {
+                                err = Some(e);
                             }
                         }
                     }
-                    let tot = total.unwrap_or(Duration::ZERO);
-                    ui.label(
-                        RichText::new(format!(
-                            "{} / {}",
-                            mmss(pos),
-                            if total.is_some() {
-                                mmss(tot)
-                            } else {
-                                "–:––".into()
-                            }
-                        ))
+                }
+                let tot = total.unwrap_or(Duration::ZERO);
+                ui.label(
+                    RichText::new(format!(
+                        "{} / {}",
+                        mmss(pos),
+                        if total.is_some() {
+                            mmss(tot)
+                        } else {
+                            "–:––".into()
+                        }
+                    ))
+                    .size(12.5)
+                    .monospace()
+                    .color(p.muted),
+                );
+                let mut f = if tot.is_zero() {
+                    0.0
+                } else {
+                    pos.as_secs_f32() / tot.as_secs_f32()
+                };
+                ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(60.0);
+                let s = ui.add_enabled(
+                    mine && !tot.is_zero(),
+                    egui::Slider::new(&mut f, 0.0..=1.0).show_value(false),
+                );
+                if s.changed()
+                    && let Some(pl) = &a.playing
+                {
+                    let _ = pl.player.try_seek(tot.mul_f32(f));
+                }
+                ui.label(
+                    RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
                         .size(12.5)
-                        .monospace()
                         .color(p.muted),
-                    );
-                    let mut f = if tot.is_zero() {
-                        0.0
-                    } else {
-                        pos.as_secs_f32() / tot.as_secs_f32()
-                    };
-                    ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(60.0);
-                    let s = ui.add_enabled(
-                        mine && !tot.is_zero(),
-                        egui::Slider::new(&mut f, 0.0..=1.0).show_value(false),
-                    );
-                    if s.changed()
-                        && let Some(pl) = &a.playing
-                    {
-                        let _ = pl.player.try_seek(tot.mul_f32(f));
-                    }
-                    ui.label(
-                        RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
-                            .size(12.5)
-                            .color(p.muted),
-                    );
-                });
+                );
             });
+        });
         if let Some(e) = err {
             ui.label(RichText::new(e).size(12.5).color(p.muted));
         }
@@ -412,14 +424,10 @@ pub fn embed(ui: &mut egui::Ui, path: &Path, p: &Pal) {
         let v = m
             .entry(path.to_path_buf())
             .or_insert_with(|| PdfView::open(path, ui.ctx()));
-        egui::Frame::new()
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(6.0)
-            .inner_margin(8.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                v.ui(ui, path, p, Some(480.0));
-            });
+        pdf_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            v.ui(ui, path, p, Some(480.0));
+        });
     });
 }
 

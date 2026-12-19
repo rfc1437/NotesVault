@@ -2,9 +2,12 @@
 use eframe::egui::{
     self, Align, Color32, FontId, RichText, Sense, Stroke, TextFormat, Vec2, text::LayoutJob,
 };
+use notes_core::md::doc::{Kind, Marker};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+pub(crate) mod measure;
 
 pub struct Pal {
     pub bg: Color32,
@@ -295,12 +298,71 @@ pub fn file_uri(path: &Path) -> String {
     }
 }
 
-/// A picture inside a note, `w` wide at most and as tall as that makes it. Its size follows
-/// from the width alone, not from the height left: a scroll area leaves none below its first
-/// screenful, and an SVG drawn into no height fails to load.
-fn picture(ui: &egui::Ui, uri: String, w: f32) -> egui::Image<'static> {
-    egui::Image::new(uri).fit_to_exact_size(Vec2::new(w.min(ui.available_width()), f32::INFINITY))
+/// A picture inside a note, `w` wide (`w` asked for, at most the width there is: `room`) and
+/// as tall as that makes it. Its size follows from the width alone, not from the height left:
+/// a scroll area leaves none below its first screenful, and an SVG drawn into no height fails
+/// to load.
+fn picture(uri: String, w: f32, room: f32) -> egui::Image<'static> {
+    egui::Image::new(uri).fit_to_exact_size(Vec2::new(w.min(room), f32::INFINITY))
 }
+
+/// The room `image` takes in `room` where its size is known (`files::picture_size`, from its
+/// file's header): as egui sizes it, its height on the grid egui places things on (a 32nd of
+/// a point lower at most), which egui's rounding of places leaves as it is.
+fn picture_room(image: &egui::Image, room: Vec2, size: Vec2) -> Vec2 {
+    let s = image.calc_size(room, Some(size));
+    Vec2::new(s.x, egui::emath::GuiRounding::floor_ui(s.y))
+}
+
+/// Draw a picture as `egui::Image` draws itself; but where its size is known (`size`), in the
+/// room of that size (`picture_room`): also while egui loads it and knows no size of it yet,
+/// so nothing below it moves when it comes (A6). (It is loaded at the size egui asks for: the
+/// same in every frame.)
+fn draw_picture(ui: &mut egui::Ui, image: egui::Image<'static>, size: Option<Vec2>) {
+    let Some(size) = size else {
+        ui.add(image);
+        return;
+    };
+    let room = ui.available_size();
+    let loaded = image.load_for_size(ui.ctx(), room);
+    let (rect, r) = ui.allocate_exact_size(picture_room(&image, room, size), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::new(egui::Role::Image));
+    let uri = image.uri().unwrap_or("image");
+    match loaded {
+        Ok(egui::load::TexturePoll::Ready { texture }) => {
+            // (in its own proportions, in its room: a picture replaced by one of another shape
+            // whose header was read before egui loaded it is not stretched to that room)
+            let t = texture.size;
+            let at = egui::Rect::from_min_size(
+                rect.min,
+                t * (rect.width() / t.x).min(rect.height() / t.y),
+            );
+            egui::paint_texture_at(ui.painter(), at, image.image_options(), &texture);
+        }
+        Ok(egui::load::TexturePoll::Pending { .. }) => {
+            if ui.visuals().image_loading_spinners {
+                egui::Spinner::new().paint_at(ui, rect);
+            }
+            r.on_hover_text(format!("Loading {uri}…"));
+        }
+        Err(e) => {
+            let says = format!("Failed loading {uri}: {e}");
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().error_fg_color;
+            ui.painter().with_clip_rect(rect).text(
+                rect.left_top(),
+                egui::Align2::LEFT_TOP,
+                "⚠",
+                font,
+                color,
+            );
+            r.on_hover_text(says);
+        }
+    }
+}
+
+/// What the live preview leaves between two blocks that do not touch, in font sizes.
+pub(crate) const LIVE_GAP: f32 = 0.55;
 
 /// The room a base embedded from its file takes while the file is read (`files::embedded_text`).
 pub(crate) const EMBED_BASE_LOADING_H: f32 = 120.0;
@@ -461,7 +523,11 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
         return;
     };
     if is_image(&rel.to_string_lossy()) {
-        ui.add(picture(ui, file_uri(&rx.vault.join(&rel)), 380.0));
+        ui.add(picture(
+            file_uri(&rx.vault.join(&rel)),
+            380.0,
+            ui.available_width(),
+        ));
         return;
     }
     // A note as the vault holds it; another file (a CSV, a base) as the vault holds it where
@@ -1114,6 +1180,220 @@ fn fold_arrow(
 /// Width of one list nesting level.
 const LIST_STEP: f32 = 26.0;
 
+/// How far in from the left a list item's own mark begins: its level's indent, and a little
+/// more for a bullet or a number.
+fn item_indent(level: usize, marker: &Marker) -> f32 {
+    level as f32 * LIST_STEP
+        + match marker {
+            Marker::Task(_) => 0.0,
+            Marker::Bullet => 8.0,
+            Marker::Ordered(_) => 4.0,
+        }
+}
+
+/// The room of a list item's bullet, or of its number (a task's box is egui's checkbox).
+fn mark_room(marker: &Marker, size: f32) -> Vec2 {
+    let w = if matches!(marker, Marker::Bullet) {
+        14.0
+    } else {
+        20.0
+    };
+    Vec2::new(w, size * 1.5)
+}
+
+/// The room between the columns, and between the rows, of a table.
+const TABLE_GAP: Vec2 = Vec2::new(18.0, 8.0);
+
+/// How wide each of the `cols` columns of a table is in `room`: an even share within bounds,
+/// on egui's grid (to which egui takes the edges of a cell, and so the width it wraps at). Its
+/// cells wrap at that width (a wider table is scrolled sideways).
+fn column_width(room: f32, cols: usize) -> f32 {
+    let cols = cols.max(1) as f32;
+    egui::emath::GuiRounding::floor_ui(((room - TABLE_GAP.x * cols) / cols).clamp(60.0, 240.0))
+}
+
+/// The room of the name of a property, before its value.
+const PROP_KEY: Vec2 = Vec2::new(140.0, 20.0);
+
+/// The frames blocks are drawn in (`frame`).
+#[derive(Clone, Copy)]
+enum Boxed {
+    Props,
+    Base,
+    Chart,
+    Code,
+    Table,
+    Callout,
+    Quote,
+    Note,
+}
+
+/// The frame of a block: one for drawing and measuring it (`measure` takes its margins).
+fn frame(of: Boxed, p: &Pal) -> egui::Frame {
+    let lined = |corner: f32, margin: f32| {
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(corner)
+            .inner_margin(margin)
+    };
+    match of {
+        Boxed::Props | Boxed::Chart => lined(6.0, 10.0),
+        Boxed::Base => lined(8.0, 10.0),
+        Boxed::Table => lined(4.0, 8.0),
+        Boxed::Code => egui::Frame::new()
+            .fill(p.code_bg)
+            .corner_radius(4.0)
+            .inner_margin(12.0),
+        Boxed::Callout => egui::Frame::new()
+            .fill(p.accent.gamma_multiply(0.12))
+            .corner_radius(4.0)
+            .inner_margin(12.0),
+        Boxed::Quote => egui::Frame::new().inner_margin(egui::Margin {
+            left: 16,
+            right: 4,
+            top: 2,
+            bottom: 2,
+        }),
+        Boxed::Note => egui::Frame::new().inner_margin(egui::Margin {
+            left: 16,
+            right: 0,
+            top: 4,
+            bottom: 4,
+        }),
+    }
+}
+
+/// The room left above and below a block of this kind (none where 0).
+fn gaps(kind: &Kind, size: f32) -> (f32, f32) {
+    match kind {
+        Kind::FrontMatter(_) => (0.0, 8.0),
+        Kind::Base(_)
+        | Kind::Mermaid(_)
+        | Kind::Code { .. }
+        | Kind::Table(_)
+        | Kind::Callout { .. } => (0.0, 4.0),
+        Kind::Math(_) => (4.0, 4.0),
+        Kind::Heading { .. } => (size * 0.5, 0.0),
+        Kind::Rule => (8.0, 8.0),
+        Kind::Blank => (size * 0.6, 0.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// `Ui::add_space`, where there is room to leave (an `add_space(0)` would still take in the
+/// spacing after the widget before it).
+fn gap(ui: &mut egui::Ui, room: f32) {
+    if room > 0.0 {
+        ui.add_space(room);
+    }
+}
+
+// The texts of the blocks that are labels of their own, for drawing and measuring.
+
+fn props_title(size: f32, p: &Pal) -> RichText {
+    RichText::new(crate::i18n::tr("Properties"))
+        .size(size * 0.8)
+        .color(p.muted)
+}
+
+fn prop_key(k: &str, size: f32, p: &Pal) -> RichText {
+    RichText::new(k).size(size * 0.85).color(p.muted)
+}
+
+fn prop_value(v: &str, size: f32) -> RichText {
+    RichText::new(v).size(size * 0.85)
+}
+
+fn lang_text(lang: &str, size: f32, p: &Pal) -> RichText {
+    RichText::new(lang).size(size * 0.7).color(p.faint)
+}
+
+fn code_text(code: String, size: f32) -> RichText {
+    RichText::new(code).monospace().size(size * 0.88)
+}
+
+fn math_text(src: &str, size: f32) -> RichText {
+    RichText::new(crate::mathtext::to_text(src))
+        .size(size * 1.15)
+        .italics()
+}
+
+/// The number before a footnote's text.
+fn foot_number(id: &str, rx: &Rx) -> RichText {
+    let n = footnote_num(rx.lines, id);
+    RichText::new(format!(
+        "{}.",
+        if n > 0 { n.to_string() } else { id.to_string() }
+    ))
+    .size(rx.size * 0.85)
+    .color(rx.p.muted)
+}
+
+fn missing(name: &str, size: f32, p: &Pal) -> RichText {
+    RichText::new(format!("“{name}” could not be found."))
+        .size(size * 0.9)
+        .color(p.muted)
+        .italics()
+}
+
+/// The title of an embedded note (`frag`: the part of it embedded).
+fn note_title(rel: &Path, frag: Option<&str>, size: f32, p: &Pal) -> RichText {
+    let name = rel
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let title = match frag {
+        Some(f) => format!("{name} > {}", f.trim_start_matches('^')),
+        None => name,
+    };
+    bold(RichText::new(title).size(size * 1.1).color(p.accent))
+}
+
+fn callout_title(title: &str, size: f32, p: &Pal) -> RichText {
+    bold(RichText::new(title).size(size).color(p.accent))
+}
+
+fn number(n: &str, size: f32, p: &Pal) -> RichText {
+    RichText::new(n).size(size).color(p.muted)
+}
+
+/// What a block embeds that is drawn by what draws such a file (a base, a sound, a PDF, a
+/// workbook, a document, a text file): its content is not measured but drawn, and the room
+/// it took is kept by this key (`measure::drawn`). None: the block is measured as it is.
+/// (The key holds which of the blocks begun by the same line in the note it is: the same embed
+/// twice keeps a room for each, as lines are typed above them too.)
+fn own_content(b: &notes_core::md::doc::Block, rx: &Rx) -> Option<String> {
+    let key = match &b.kind {
+        Kind::Base(yaml) if rx.base.is_some() => format!("\u{1}{yaml}"),
+        Kind::Embed { target, file, .. } => {
+            let drawn = if file.to_lowercase().ends_with(".base") {
+                (rx.resolve)(file).is_some() && rx.base.is_some()
+            } else if rx.pictures.and_then(|f| f(file)).is_some() {
+                false
+            } else {
+                let rel = (rx.resolve)(file)?;
+                let name = rel.to_string_lossy();
+                !is_image(&name)
+                    && (is_media(&name)
+                        || notes_core::content::kind_of(&rel) == notes_core::content::Kind::Sheets
+                        || notes_core::content::is_document(&rel)
+                        || notes_core::content::text_lang(&rel).is_some())
+            };
+            if !drawn {
+                return None;
+            }
+            target.clone()
+        }
+        _ => return None,
+    };
+    // ponytail: counts the lines above for each such block, quadratic in embed-heavy notes;
+    // debug only today, count once per note before measuring every block in release (3.3)
+    let line = rx.lines.get(b.line);
+    let nth = line.map_or(0, |l| rx.lines[..b.line].iter().filter(|o| *o == l).count());
+    Some(format!("{key}\n{nth}"))
+}
+
 /// Thin vertical lines below the bullets of the parent levels, so nested items show
 /// where they belong. Drawn per row; consecutive rows join into one line.
 fn indent_guides(ui: &egui::Ui, row: egui::Rect, level: usize, p: &Pal) {
@@ -1129,9 +1409,18 @@ fn indent_guides(ui: &egui::Ui, row: egui::Rect, level: usize, p: &Pal) {
 }
 
 /// Render `lines`; the first one has index `first` in the note. The blocks are the core's
-/// (`notes_core::md::doc::parse`), as the terminal's reading view draws them too.
-pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mut Vec<Click>) {
-    use notes_core::md::doc::{Kind, Marker};
+/// (`notes_core::md::doc::parse`), as the terminal's reading view draws them too. Each block
+/// keeps to the room `measure` gives it (checked as it is drawn, in a debug build,
+/// `measure::check`), and does not widen the column for those after it (`unwidened`). Returns
+/// what the blocks drew reaches over, wider than the column where one drew wider: where it
+/// answers a click.
+pub fn render(
+    ui: &mut egui::Ui,
+    lines: &[&str],
+    first: usize,
+    rx: &Rx,
+    out: &mut Vec<Click>,
+) -> egui::Rect {
     let (p, size) = (rx.p, rx.size);
     // scroll to rx.scroll_line once the element holding it is drawn
     let mut prev: Option<(usize, f32)> = None;
@@ -1148,26 +1437,26 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
     };
     // code in its box; `src`: where it is written in the note (none: not as it is shown)
     let code_box = |ui: &mut egui::Ui, lang: &str, code: String, src: Option<live::Piece>| {
-        egui::Frame::new()
-            .fill(p.code_bg)
-            .corner_radius(4.0)
-            .inner_margin(12.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if !lang.is_empty() {
-                    ui.label(RichText::new(lang).size(size * 0.7).color(p.faint));
-                }
-                let label = egui::Label::new(RichText::new(code).monospace().size(size * 0.88));
-                match src {
-                    Some(piece) => drop(lbl_at(ui, label, piece)),
-                    None => drop(ui.add(label)),
-                }
-            });
-        ui.add_space(4.0);
+        frame(Boxed::Code, p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !lang.is_empty() {
+                // (the code at the box's width, whatever its language's name drew wider)
+                unwidened(ui, |ui| ui.label(lang_text(lang, size, p)));
+            }
+            let label = egui::Label::new(code_text(code, size));
+            match src {
+                Some(piece) => drop(lbl_at(ui, label, piece)),
+                None => drop(ui.add(label)),
+            }
+        });
     };
     let blocks = notes_core::md::doc::parse(lines, first);
     // (what a fold hides is not drawn: up to this line of the note)
     let mut hidden_to = 0;
+    // how high each block drawn was drawn, in this room (measured in a debug build only)
+    let (mut heights, room) = (vec![], cfg!(debug_assertions).then(|| block_room(ui)));
+    // what the blocks drew reaches over
+    let mut drew = egui::Rect::NOTHING;
     for (n, b) in blocks.iter().enumerate() {
         let li = b.line;
         if li < hidden_to {
@@ -1179,6 +1468,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
         }
         scroll(ui, prev, li);
         prev = Some((li, ui.cursor().top()));
+        let top = ui.cursor().top();
         // folded: skip what the fold hides (needs the whole note)
         let folded = rx.folded.contains(&li);
         let foldable = rx.depth == 0 && !rx.lines.is_empty() && fold_end(rx.lines, li) > li + 1;
@@ -1190,129 +1480,92 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 hidden_to = fold_end(rx.lines, li);
             }
         };
-        match b.kind.clone() {
-            Kind::FrontMatter(rows) => {
-                // front matter shown as properties
-                egui::Frame::new()
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(6.0)
-                    .inner_margin(10.0)
-                    .show(ui, |ui| {
+        let (above, below) = gaps(&b.kind, size);
+        // (what it draws wider than the column, a row of controls or a long name, does not
+        // widen the column for the blocks after it)
+        drew |= unwidened(ui, |ui| {
+            gap(ui, above);
+            match b.kind.clone() {
+                Kind::FrontMatter(rows) => {
+                    // front matter shown as properties
+                    frame(Boxed::Props, p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new(crate::i18n::tr("Properties"))
-                                .size(size * 0.8)
-                                .color(p.muted),
-                        );
+                        // (a row wider than the frame, in a narrow column, does not widen it
+                        // for the rows after it; nor does the title)
+                        unwidened(ui, |ui| ui.label(props_title(size, p)));
                         for (k, v) in rows {
-                            ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [140.0, 20.0],
-                                    egui::Label::new(
-                                        RichText::new(k).size(size * 0.85).color(p.muted),
-                                    ),
-                                );
-                                ui.add(egui::Label::new(RichText::new(v).size(size * 0.85)).wrap());
+                            unwidened(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let key = egui::Label::new(prop_key(&k, size, p));
+                                    ui.add_sized(PROP_KEY, key);
+                                    ui.add(egui::Label::new(prop_value(v, size)).wrap());
+                                })
                             });
                         }
                     });
-                ui.add_space(8.0);
-            }
-            Kind::Base(yaml) => match rx.base {
-                Some(base) => {
-                    egui::Frame::new()
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(8.0)
-                        .inner_margin(10.0)
-                        .show(ui, |ui| {
+                }
+                Kind::Base(yaml) => match rx.base {
+                    Some(base) => {
+                        frame(Boxed::Base, p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             base(ui, &yaml, None, out);
                         });
-                    ui.add_space(4.0);
+                    }
+                    None => code_box(ui, "base", yaml, None),
+                },
+                Kind::Mermaid(src) => {
+                    frame(Boxed::Chart, p).show(ui, |ui| crate::mermaid::draw(ui, &src, p));
                 }
-                None => code_box(ui, "base", yaml, None),
-            },
-            Kind::Mermaid(src) => {
-                egui::Frame::new()
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(6.0)
-                    .inner_margin(10.0)
-                    .show(ui, |ui| crate::mermaid::draw(ui, &src, p));
-                ui.add_space(4.0);
-            }
-            Kind::Code { lang, lines: code } => {
-                // (the lines of a note follow each other in its text, a line break between them)
-                let src = live::Piece {
-                    src: code.first().map_or(0, |l| l.as_ptr() as usize),
-                    len: code
-                        .iter()
-                        .map(|l| l.len() + 1)
-                        .sum::<usize>()
-                        .saturating_sub(1),
-                };
-                code_box(ui, lang, code.join("\n"), Some(src));
-            }
-            Kind::Math(src) => {
-                ui.add_space(4.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(crate::mathtext::to_text(&src))
-                            .size(size * 1.15)
-                            .italics(),
-                    )
-                });
-                ui.add_space(4.0);
-            }
-            Kind::Heading { level, text } => {
-                ui.add_space(size * 0.5);
-                let r = ui
-                    .scope(|ui| inline(ui, text, size * HSCALE[level], true, rx, out))
-                    .response;
-                fold(ui, r.rect, out);
-            }
-            Kind::Rule => {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
-            }
-            Kind::Footnote { id, text } => {
-                let n = footnote_num(rx.lines, id);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{}.",
-                            if n > 0 { n.to_string() } else { id.to_string() }
-                        ))
-                        .size(size * 0.85)
-                        .color(p.muted),
-                    );
-                    inline(ui, text, size * 0.85, false, rx, out);
-                });
-            }
-            Kind::Embed {
-                target,
-                file,
-                frag,
-                width: w,
-            } => {
-                // ![[File.base]] or ![[File.base#View]], ![[Note#Heading]], ![[Note#^block]]
-                let file_part = file;
-                if file_part.to_lowercase().ends_with(".base") {
-                    match ((rx.resolve)(&file_part), rx.base) {
-                        (Some(rel), Some(b)) => {
-                            // as the vault holds it (open in a tab), else as its file holds
-                            // it, read on a thread of its own and kept until it changes
-                            let abs = rx.vault.join(&rel);
-                            let text = match rx.texts.text(&rel) {
-                                Some(t) => Some(t.to_string()),
-                                None => crate::files::embedded_text(ui.ctx(), &abs)
-                                    .map(Option::unwrap_or_default),
-                            };
-                            egui::Frame::new()
-                                .stroke(Stroke::new(1.0, p.border))
-                                .corner_radius(8.0)
-                                .inner_margin(10.0)
-                                .show(ui, |ui| {
+                Kind::Code { lang, lines: code } => {
+                    // (the lines of a note follow each other in its text, a line break between them)
+                    let src = live::Piece {
+                        src: code.first().map_or(0, |l| l.as_ptr() as usize),
+                        len: code
+                            .iter()
+                            .map(|l| l.len() + 1)
+                            .sum::<usize>()
+                            .saturating_sub(1),
+                    };
+                    code_box(ui, lang, code.join("\n"), Some(src));
+                }
+                Kind::Math(src) => {
+                    ui.vertical_centered(|ui| ui.label(math_text(&src, size)));
+                }
+                Kind::Heading { level, text } => {
+                    let r = ui
+                        .scope(|ui| inline(ui, text, size * HSCALE[level], true, rx, out))
+                        .response;
+                    fold(ui, r.rect, out);
+                }
+                Kind::Rule => {
+                    ui.separator();
+                }
+                Kind::Footnote { id, text } => {
+                    ui.horizontal(|ui| {
+                        ui.label(foot_number(id, rx));
+                        inline(ui, text, size * 0.85, false, rx, out);
+                    });
+                }
+                Kind::Embed {
+                    target,
+                    file,
+                    frag,
+                    width: w,
+                } => {
+                    // ![[File.base]] or ![[File.base#View]], ![[Note#Heading]], ![[Note#^block]]
+                    let file_part = file;
+                    if file_part.to_lowercase().ends_with(".base") {
+                        match ((rx.resolve)(&file_part), rx.base) {
+                            (Some(rel), Some(b)) => {
+                                // as the vault holds it (open in a tab), else as its file holds
+                                // it, read on a thread of its own and kept until it changes
+                                let abs = rx.vault.join(&rel);
+                                let text = match rx.texts.text(&rel) {
+                                    Some(t) => Some(t.to_string()),
+                                    None => crate::files::embedded_text(ui.ctx(), &abs)
+                                        .map(Option::unwrap_or_default),
+                                };
+                                frame(Boxed::Base, p).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     // (while it is read: the room it took when last drawn)
                                     match &text {
@@ -1336,154 +1589,136 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                                         ),
                                     }
                                 });
+                            }
+                            _ => {
+                                ui.label(missing(&file_part, size, p));
+                            }
                         }
-                        _ => {
-                            ui.label(
-                                RichText::new(format!("“{file_part}” could not be found."))
-                                    .size(size * 0.9)
-                                    .color(p.muted)
-                                    .italics(),
-                            );
-                        }
-                    }
-                    continue;
-                }
-                if let Some(uri) = rx.pictures.and_then(|f| f(&file_part)) {
-                    ui.add(picture(ui, uri, w.unwrap_or(f32::INFINITY)).corner_radius(4.0));
-                    continue;
-                }
-                match (rx.resolve)(&file_part) {
-                    Some(rel) if is_image(&rel.to_string_lossy()) => {
-                        ui.add(
-                            picture(
-                                ui,
-                                file_uri(&rx.vault.join(&rel)),
-                                w.unwrap_or(f32::INFINITY),
-                            )
-                            .corner_radius(4.0),
-                        );
-                    }
-                    Some(rel) if is_media(&rel.to_string_lossy()) => {
-                        crate::media::embed(ui, &rx.vault.join(&rel), p);
-                    }
-                    Some(rel)
-                        if notes_core::content::kind_of(&rel)
-                            == notes_core::content::Kind::Sheets =>
-                    {
-                        crate::files::book_embed(ui, &rx.vault.join(&rel), size, p);
-                    }
-                    Some(rel) if notes_core::content::is_document(&rel) => {
-                        crate::files::document_embed(ui, &rx.vault.join(&rel), rx, out);
-                    }
-                    Some(rel) if notes_core::content::text_lang(&rel).is_some() => {
-                        if let Some(lang) = notes_core::content::text_lang(&rel) {
-                            crate::files::text_embed(ui, &rx.vault.join(&rel), lang, size, p);
-                        }
-                    }
-                    Some(rel) if rel.extension().is_some_and(|e| e == "md") && rx.depth < 1 => {
-                        // the note as the vault holds it: also an edit not saved yet
-                        let text = rx.texts.text(&rel).unwrap_or_default();
-                        let r = egui::Frame::new()
-                            .inner_margin(egui::Margin {
-                                left: 16,
-                                right: 0,
-                                top: 4,
-                                bottom: 4,
-                            })
-                            .show(ui, |ui| {
-                                let name = rel
-                                    .file_stem()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned();
-                                let title = match &frag {
-                                    Some(f) => format!("{name} > {}", f.trim_start_matches('^')),
-                                    None => name,
-                                };
-                                if ui
-                                    .add(
-                                        egui::Label::new(bold(
-                                            RichText::new(title).size(size * 1.1).color(p.accent),
-                                        ))
-                                        .sense(Sense::click()),
-                                    )
-                                    .clicked()
-                                {
-                                    out.push(Click::Link(target.clone()));
+                    } else if let Some(uri) = rx.pictures.and_then(|f| f(&file_part)) {
+                        let room = ui.available_width();
+                        let image = picture(uri, w.unwrap_or(f32::INFINITY), room);
+                        ui.add(image.corner_radius(4.0));
+                    } else {
+                        match (rx.resolve)(&file_part) {
+                            Some(rel) if is_image(&rel.to_string_lossy()) => {
+                                let abs = rx.vault.join(&rel);
+                                let size = crate::files::picture_size(ui.ctx(), &abs).flatten();
+                                let room = ui.available_width();
+                                let w = w.unwrap_or(f32::INFINITY);
+                                let image = picture(file_uri(&abs), w, room);
+                                draw_picture(ui, image.corner_radius(4.0), size);
+                            }
+                            Some(rel) if is_media(&rel.to_string_lossy()) => {
+                                crate::media::embed(ui, &rx.vault.join(&rel), p);
+                            }
+                            Some(rel)
+                                if notes_core::content::kind_of(&rel)
+                                    == notes_core::content::Kind::Sheets =>
+                            {
+                                crate::files::book_embed(ui, &rx.vault.join(&rel), size, p);
+                            }
+                            Some(rel) if notes_core::content::is_document(&rel) => {
+                                crate::files::document_embed(ui, &rx.vault.join(&rel), rx, out);
+                            }
+                            Some(rel) if notes_core::content::text_lang(&rel).is_some() => {
+                                if let Some(lang) = notes_core::content::text_lang(&rel) {
+                                    crate::files::text_embed(
+                                        ui,
+                                        &rx.vault.join(&rel),
+                                        lang,
+                                        size,
+                                        p,
+                                    );
                                 }
-                                let ls: Vec<&str> = text.split('\n').collect();
-                                // a heading or block embeds just that part
-                                let body = crate::props::parse(text)
-                                    .map_or(0, |(_, s)| s)
-                                    .min(ls.len());
-                                let (s, e) = frag
-                                    .as_deref()
-                                    .and_then(|f| section(&ls, f))
-                                    .unwrap_or((body, ls.len()));
-                                let sub = Rx {
-                                    depth: rx.depth + 1,
-                                    lines: &ls,
-                                    folded: &[],
-                                    scroll_line: None,
-                                    local: rx.local.map(|(_, link)| (rel.as_path(), link)),
-                                    ..*rx
-                                };
-                                render(ui, &ls[s..e], s, &sub, &mut vec![]);
-                            });
-                        let r = r.response.rect;
-                        ui.painter()
-                            .vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
-                    }
-                    _ => {
-                        ui.label(
-                            RichText::new(format!("“{target}” could not be found."))
-                                .size(size * 0.9)
-                                .color(p.muted)
-                                .italics(),
-                        );
+                            }
+                            Some(rel)
+                                if rel.extension().is_some_and(|e| e == "md") && rx.depth < 1 =>
+                            {
+                                // the note as the vault holds it: also an edit not saved yet
+                                let text = rx.texts.text(&rel).unwrap_or_default();
+                                let r = frame(Boxed::Note, p).show(ui, |ui| {
+                                    // (its blocks at the frame's width, whatever its title
+                                    // drew wider)
+                                    let title = egui::Label::new(note_title(
+                                        &rel,
+                                        frag.as_deref(),
+                                        size,
+                                        p,
+                                    ))
+                                    .sense(Sense::click());
+                                    let mut clicked = false;
+                                    unwidened(ui, |ui| clicked = ui.add(title).clicked());
+                                    if clicked {
+                                        out.push(Click::Link(target.clone()));
+                                    }
+                                    let ls: Vec<&str> = text.split('\n').collect();
+                                    let (s, e) = embedded_part(text, &ls, frag.as_deref());
+                                    let sub = Rx {
+                                        depth: rx.depth + 1,
+                                        lines: &ls,
+                                        folded: &[],
+                                        scroll_line: None,
+                                        local: rx.local.map(|(_, link)| (rel.as_path(), link)),
+                                        ..*rx
+                                    };
+                                    render(ui, &ls[s..e], s, &sub, &mut vec![]);
+                                });
+                                let r = r.response.rect;
+                                ui.painter().vline(
+                                    r.left() + 2.0,
+                                    r.y_range(),
+                                    Stroke::new(2.0, p.accent),
+                                );
+                            }
+                            _ => {
+                                ui.label(missing(&target, size, p));
+                            }
+                        }
                     }
                 }
-            }
-            Kind::Table(rows) => {
-                // where each cell is written: looked for in the order the cells come in
-                // ponytail: a cell with `\|` is not found as written; a click on it goes by its place on the screen
-                let table = &lines[li - first
-                    ..blocks
-                        .get(n + 1)
-                        .map_or(lines.len(), |next| next.line - first)];
-                let mut next = (0, 0);
-                let mut written = |c: &str| {
-                    let (mut k, mut off) = next;
-                    while k < table.len() && !c.is_empty() {
-                        let line: &str = table[k];
-                        if let Some(a) = line[off..].find(c).map(|j| off + j) {
-                            next = (k, a + c.len());
-                            return Some(&line[a..a + c.len()]);
+                Kind::Table(rows) => {
+                    // where each cell is written: looked for in the order the cells come in
+                    // ponytail: a cell with `\|` is not found as written; a click on it goes by its place on the screen
+                    let table = &lines[li - first
+                        ..blocks
+                            .get(n + 1)
+                            .map_or(lines.len(), |next| next.line - first)];
+                    let mut next = (0, 0);
+                    let mut written = |c: &str| {
+                        let (mut k, mut off) = next;
+                        while k < table.len() && !c.is_empty() {
+                            let line: &str = table[k];
+                            if let Some(a) = line[off..].find(c).map(|j| off + j) {
+                                next = (k, a + c.len());
+                                return Some(&line[a..a + c.len()]);
+                            }
+                            (k, off) = (k + 1, 0);
                         }
-                        (k, off) = (k + 1, 0);
-                    }
-                    None
-                };
-                egui::Frame::new()
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(4.0)
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
-                        let colw = ((ui.available_width() - 18.0 * cols) / cols).clamp(60.0, 240.0);
+                        None
+                    };
+                    frame(Boxed::Table, p).show(ui, |ui| {
+                        let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1);
+                        // (each cell wraps at the width of its column, whatever egui kept of
+                        // the widths of the frame before: so it is measured, `measure`)
+                        let colw = column_width(ui.available_width(), cols);
                         // (a table wider than the room it has is scrolled sideways in it:
                         // it does not widen what it is in)
                         egui::ScrollArea::horizontal()
                             .id_salt(("table scroll", li))
                             .show(ui, |ui| {
                                 egui::Grid::new(("table", li))
-                                    .spacing([18.0, 8.0])
+                                    .spacing(TABLE_GAP)
                                     .min_col_width(colw)
+                                    .max_col_width(colw)
                                     .show(ui, |ui| {
                                         for (r, row) in rows.iter().enumerate() {
                                             for c in row {
                                                 let drawn = hit_count();
                                                 ui.scope(|ui| {
+                                                    // (at its column's width, whatever a
+                                                    // cell above drew wider: the grid
+                                                    // widens a column to its widest cell)
+                                                    ui.set_max_width(colw);
                                                     inline(ui, c, size * 0.95, r == 0, rx, out)
                                                 });
                                                 if let Some(w) = written(c) {
@@ -1495,26 +1730,22 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                                     });
                             });
                     });
-                ui.add_space(4.0);
-            }
-            Kind::Callout {
-                title,
-                folded: start_folded,
-                body,
-                ..
-            } => {
-                // "[!note]-" starts it folded, "+" open; its line in the folds turns it the other way
-                let closed = start_folded != folded;
-                egui::Frame::new()
-                    .fill(p.accent.gamma_multiply(0.12))
-                    .corner_radius(4.0)
-                    .inner_margin(12.0)
-                    .show(ui, |ui| {
+                }
+                Kind::Callout {
+                    title,
+                    folded: start_folded,
+                    body,
+                    ..
+                } => {
+                    // "[!note]-" starts it folded, "+" open; its line in the folds turns it the other way
+                    let closed = start_folded != folded;
+                    frame(Boxed::Callout, p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        let r = ui.label(bold(RichText::new(title).size(size).color(p.accent)));
+                        // (each line at the frame's width, whatever one before drew wider)
+                        let r = unwidened(ui, |ui| ui.label(callout_title(&title, size, p)));
                         if !body.is_empty() && rx.depth == 0 {
                             let ar = egui::Rect::from_min_size(
-                                egui::pos2(r.rect.right() + 6.0, r.rect.center().y - 8.0),
+                                egui::pos2(r.right() + 6.0, r.center().y - 8.0),
                                 Vec2::splat(16.0),
                             );
                             let resp = ui.interact(
@@ -1534,86 +1765,120 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                         }
                         if !closed {
                             for b in body {
-                                inline(ui, b, size, false, rx, out);
+                                unwidened(ui, |ui| inline(ui, b, size, false, rx, out));
                             }
                         }
                     });
-                ui.add_space(4.0);
-            }
-            Kind::Quote(q) => {
-                let r = egui::Frame::new()
-                    .inner_margin(egui::Margin {
-                        left: 16,
-                        right: 4,
-                        top: 2,
-                        bottom: 2,
-                    })
-                    .show(ui, |ui| {
+                }
+                Kind::Quote(q) => {
+                    let r = frame(Boxed::Quote, p).show(ui, |ui| {
                         inline(ui, q, size, false, rx, out);
                     });
-                let r = r.response.rect;
-                ui.painter()
-                    .vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
-            }
-            Kind::Item {
-                level,
-                marker,
-                text,
-            } => {
-                let indent = level as f32 * LIST_STEP;
-                // (how far in the item's own mark begins)
-                let lead = match marker {
-                    Marker::Task(_) => 0.0,
-                    Marker::Bullet => 8.0,
-                    Marker::Ordered(_) => 4.0,
-                };
-                let r = ui.horizontal(|ui| {
-                    ui.add_space(indent + lead);
-                    match marker {
-                        Marker::Task(done) => {
-                            let mut c = done;
-                            if ui.checkbox(&mut c, "").changed() {
-                                out.push(Click::Task(li));
+                    let r = r.response.rect;
+                    ui.painter()
+                        .vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
+                }
+                Kind::Item {
+                    level,
+                    marker,
+                    text,
+                } => {
+                    let indent = item_indent(level, &marker);
+                    let r = ui.horizontal(|ui| {
+                        ui.add_space(indent);
+                        match marker {
+                            Marker::Task(done) => {
+                                let mut c = done;
+                                if ui.checkbox(&mut c, "").changed() {
+                                    out.push(Click::Task(li));
+                                }
+                                if done {
+                                    inline_styled(ui, text, size, false, true, rx, out);
+                                } else {
+                                    inline(ui, text, size, false, rx, out);
+                                }
                             }
-                            if done {
-                                inline_styled(ui, text, size, false, true, rx, out);
-                            } else {
+                            Marker::Bullet => {
+                                let (r, _) = ui
+                                    .allocate_exact_size(mark_room(&marker, size), Sense::hover());
+                                ui.painter().circle_filled(
+                                    r.left_center() + Vec2::new(3.0, 0.0),
+                                    2.5,
+                                    if folded { p.accent } else { p.faint },
+                                );
+                                inline(ui, text, size, false, rx, out);
+                            }
+                            Marker::Ordered(n) => {
+                                ui.add_sized(
+                                    mark_room(&marker, size),
+                                    egui::Label::new(number(n, size, p)),
+                                );
                                 inline(ui, text, size, false, rx, out);
                             }
                         }
-                        Marker::Bullet => {
-                            let (r, _) =
-                                ui.allocate_exact_size(Vec2::new(14.0, size * 1.5), Sense::hover());
-                            ui.painter().circle_filled(
-                                r.left_center() + Vec2::new(3.0, 0.0),
-                                2.5,
-                                if folded { p.accent } else { p.faint },
-                            );
-                            inline(ui, text, size, false, rx, out);
-                        }
-                        Marker::Ordered(number) => {
-                            ui.add_sized(
-                                [20.0, size * 1.5],
-                                egui::Label::new(RichText::new(number).size(size).color(p.muted)),
-                            );
-                            inline(ui, text, size, false, rx, out);
-                        }
-                    }
-                });
-                indent_guides(ui, r.response.rect, level, p);
-                fold(
-                    ui,
-                    r.response
-                        .rect
-                        .with_min_x(r.response.rect.left() + indent + lead),
-                    out,
-                );
+                    });
+                    indent_guides(ui, r.response.rect, level, p);
+                    fold(
+                        ui,
+                        r.response.rect.with_min_x(r.response.rect.left() + indent),
+                        out,
+                    );
+                }
+                Kind::Blank => {}
+                Kind::Text(line) => inline(ui, line, size, false, rx, out),
             }
-            Kind::Blank => ui.add_space(size * 0.6),
-            Kind::Text(line) => inline(ui, line, size, false, rx, out),
+            gap(ui, below);
+        });
+        // (what drawing takes is measured in a debug build only, until the view uses it)
+        if cfg!(debug_assertions) {
+            heights.push((b, measure::drawn(ui, top, b, rx)));
         }
     }
     scroll(ui, prev, first + lines.len());
+    if let Some(room) = room {
+        measure::check(ui, (lines, first), rx, room, &heights);
+    }
+    drew
+}
+
+/// The room `render` draws its next block in (`unwidened`): egui takes its edges to its grid,
+/// so it is the width the block is drawn at, and measured at (`measure::check`).
+pub(crate) fn block_room(ui: &egui::Ui) -> egui::Rect {
+    ui.available_rect_before_wrap()
+}
+
+/// Draw with `add` in a `Ui` of its own begun at the cursor of `ui`, which takes it down to
+/// where its cursor ends, as `Ui::scope` takes a child, but no wider than the room it had:
+/// what is drawn wider (a row of controls, a long name) does not widen `ui`, as egui widens a
+/// `Ui` to what it holds, for what comes after it. Returns what it drew reaches over.
+fn unwidened<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::Rect {
+    let room = block_room(ui);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room));
+    add(&mut child);
+    let (reach, end) = (child.min_rect(), child.cursor().top());
+    if end > room.top() {
+        let right = reach.right().clamp(room.left(), room.right());
+        let gap = ui.spacing().item_spacing.y;
+        ui.advance_cursor_after_rect(egui::Rect::from_min_max(
+            room.min,
+            egui::pos2(right, end - gap),
+        ));
+        // (a space at its end reaches as far as its cursor, as in `ui` itself)
+        if reach.bottom() >= ui.cursor().top() {
+            ui.expand_to_include_y(reach.bottom());
+        }
+    }
+    reach
+}
+
+/// The lines of an embedded note that are embedded (`frag`: a heading or block, else all but
+/// its properties), as a range of `ls`, the lines of its `text`.
+fn embedded_part(text: &str, ls: &[&str], frag: Option<&str>) -> (usize, usize) {
+    let body = crate::props::parse(text)
+        .map_or(0, |(_, s)| s)
+        .min(ls.len());
+    frag.and_then(|f| section(ls, f))
+        .unwrap_or((body, ls.len()))
 }
 
 /// Where `needle` is painted among `shapes`: the place of its characters (of their first row
@@ -2164,7 +2429,9 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let embed = drawn(&|ui, rx| render(ui, &["![[Other]]"], 0, rx, &mut vec![]));
+        let embed = drawn(&|ui, rx| {
+            render(ui, &["![[Other]]"], 0, rx, &mut vec![]);
+        });
         assert!(
             embed.iter().any(|t| t == "Other") && embed.iter().any(|t| t == "Typed, not saved"),
             "{embed:?}"
@@ -2210,7 +2477,7 @@ mod tests {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(1000.0);
                 let left = ui.available_size();
-                let image = picture(ui, uri.to_string(), f32::INFINITY);
+                let image = picture(uri.to_string(), f32::INFINITY, ui.available_width());
                 let size = image.load_and_calc_size(ui, left);
                 seen = Some((
                     left.y <= 0.0,

@@ -302,6 +302,29 @@ fn perf_bench() {
         None,
     );
 
+    // ---- the room of every block of the note, measured without drawing (step 3.2) ----
+    // (cold: in a context that laid nothing out yet, its fonts loaded)
+    let cold = egui::Context::default();
+    install_fonts(&cold);
+    apply_theme(&cold, false);
+    cold.run_ui(egui::RawInput::default(), |_| {})
+        .textures_delta
+        .clear();
+    let first = measure(&b.app, &dir, &text, &cold);
+    b.row(
+        "Reference: measure every block at 700, cold galley cache",
+        &[first],
+        None,
+    );
+    let warm: Vec<f64> = (0..30)
+        .map(|_| measure(&b.app, &dir, &text, &b.ctx))
+        .collect();
+    b.row(
+        "Reference: measure every block at 700, warm galley cache",
+        &warm,
+        None,
+    );
+
     // ---- the panels ----
     b.app.open(reference.clone(), false);
     b.settle();
@@ -475,4 +498,31 @@ fn perf_bench() {
     });
     AUTOSAVE_NOW.set(None);
     assert!(b.rows.len() > 30);
+}
+
+/// Milliseconds to measure every block of the note `text` of `app` at 700 points (what the
+/// note's column is at most), in a pass of `ctx`, as the reading view draws it.
+fn measure(app: &App, root: &Path, text: &str, ctx: &egui::Context) -> f64 {
+    let (p, vault) = (crate::md::pal(false), &app.core.vault);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let resolve = |t: &str| vault.resolve(t);
+    let base: crate::md::DrawBase = &|_, _, _, _| {};
+    let rx = Rx {
+        lines: &lines,
+        base: Some(base),
+        ..Rx::new(&p, 14.0, root, &resolve, vault)
+    };
+    let mut ms = 0.0;
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        // (the spacing of the note's column, `view`)
+        let mut style = (**ui.style()).clone();
+        style.spacing.item_spacing.y = 2.0;
+        let gauge = crate::md::measure::Gauge::new(ctx, &style, egui::Id::NULL);
+        let start = Instant::now();
+        std::hint::black_box(gauge.blocks(&lines, 0, &rx, 700.0).len());
+        ms = start.elapsed().as_secs_f64() * 1000.0;
+    })
+    .textures_delta
+    .clear();
+    ms
 }

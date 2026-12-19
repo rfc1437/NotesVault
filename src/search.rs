@@ -415,7 +415,7 @@ const GAP: f32 = 8.0;
 const SLACK: f64 = 1.0 / 1024.0;
 
 /// `points` taken up to a whole number of pixels at `ppp` pixels a point.
-fn pixels(points: f32, ppp: f32) -> i64 {
+pub(crate) fn pixels(points: f32, ppp: f32) -> i64 {
     (points as f64 * ppp as f64 - SLACK).ceil() as i64
 }
 

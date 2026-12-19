@@ -26,7 +26,8 @@ this machine or another.
 | 2.7 Tags, 2.8 Linking lines | done (on macOS) | see `git log` |
 | 2.9 Tables in a note | nothing of its own (see 3.1, 3.3) | |
 | 3.1 One layout per paragraph | done (on macOS) | see `git log` |
-| 3.2 Heights without drawing, 3.3 Only what is visible | **next** | |
+| 3.2 Heights without drawing | done (on macOS) | see `git log` |
+| 3.3 Only what is visible | **next** | |
 | 4. Disk out of the tick | open; its design is to be written first | |
 | 5. Agent sidebar, tick's other work | open | |
 | 6. Small ones | open | |
@@ -1273,6 +1274,93 @@ is that of an empty wrapping row.
   embed already has — and nothing is loaded while the block is off screen.
 - A test draws each kind of block and compares the drawn height with the measured one, so
   the two cannot drift apart.
+
+##### Built (3.2)
+
+- **A room for every block, without drawing it** (`md::measure`). `Gauge::blocks` (reading
+  view) and `Gauge::live` (a Live block in its scope) give each top-level block a `Room`: a
+  property of the block, the column's width, the style and the scale alone, never of where
+  the block lies or where drawing ended. The measure uses the layout jobs, frames, gaps and
+  widths drawing uses (`para`, the labels, `frame`, `gaps`, `item_indent`, `mark_room`,
+  `column_width`, `picture_room`, `files::embed_frame`, `media::audio_frame`/`pdf_frame`,
+  `mermaid::room`, `LIVE_GAP`) and egui 0.37's rules for placing widgets (`Col`, `Row`, the
+  Grid: a table's rows as the grid places them, each row's cells centred in the height down
+  to the lowest cell drawn so far). No `Ui`; nothing is loaded or started.
+- **What a Room promises:** drawn from the top of a column (0, on egui's 1/32-point grid),
+  the block moves the column's cursor by exactly `points`; `px` is `points` taken up to
+  whole physical pixels at the scale measured (`search::pixels`). Drawn anywhere else (far
+  down, scrolled above the top, off the grid), it may take up to `bound() = (places + 1)/32`
+  point more or less: `places` counts the places in the block where egui rounds a size that
+  is off the grid (there `f32` can round the sum otherwise than at 0, ties go away from
+  zero, and the block may begin off the grid). The bounds at a scale of 2.2: a paragraph of
+  25 rows 0.6 points, a callout of 60 lines or a list of 60 items as one Live block 1.9, a
+  table of 60 rows 9.4; the largest difference seen anywhere is 1/32 point. A measure that
+  followed egui's rounding at the block's own place was built and taken out again: a room
+  that changes with the place changes with every frame of scrolling.
+- **For 3.3:** a block is drawn from the top of its room and may end up to its bound short
+  of its room's end or past it, into the gap that follows: do not clip a block to its room,
+  do not read back where drawing ended, place each next block at the sum of the rooms before
+  it. `own_content` numbers an embed by looking at every line above it (quadratic in a note
+  of many embeds; in debug builds only today): to be counted once per note before release
+  builds measure. Kept rooms are recorded in debug builds only so far.
+- **Widths:** a block is measured at the width of the room it is drawn in (`md::block_room`,
+  whose edges egui takes to its grid). A table's columns are an even share floored to the
+  grid (`column_width`). Each line or cell is drawn at the width its container gives,
+  whatever an earlier one drew wider by: each top-level block, each callout line and title,
+  each property row and the properties' title, a code block's language label and an embedded
+  note's title in a `Ui` of its own (`unwidened`); each table cell held to its column's
+  width (`set_max_width`). What overflows is drawn as before, not clipped. Quotes, list
+  items, footnotes, headings, math, rules and charts are one item each and inherit nothing.
+- **Where each kind's room comes from:** pictures from their file's header
+  (`files::picture_size`, read on the pool, EXIF turned; one value per pass); charts from
+  their kept or freshly made layout; embedded notes measured through. `sure = false` for
+  bases, PDFs, sounds, workbooks, documents, text files, and pictures whose header is not
+  read yet: the room they last took (`ROOMS`, by scroll area — `place_of` —, note, embed,
+  and which of the note's identical embed lines it is; bounded at 64 besides those drawn in
+  the last two passes of their own window, `seen::Seen`), else the room they take while they
+  wait.
+- **Drawn differently:** a block wider than the column (a sound's player, a PDF's controls,
+  a long name) no longer widens the column for what follows, which wraps at the pane's
+  width; it answers clicks over all it drew (`render` returns that rect, Live's hit tests
+  use it; not so inside an embedded note). Table cells wrap at their column's width in the
+  frame of a resize (not at the width of the frame before), and cells and callout lines
+  below one that overflowed no longer wrap wider. A picture whose header is known takes that
+  room while egui loads it (A6, once the header is read), its height floored to the grid,
+  its texture painted in its own proportions, never stretched; one that cannot be loaded
+  shows ⚠ with the message on hover. A picture changed on disk is let go of with each
+  frame's texture too (`files::forget_picture`: an animated picture replaced was shown
+  stale).
+- **Guards** (`md::measure::tests`): `every_kind_of_block_keeps_to_its_room` (every kind;
+  both modes; widths 700/260/150; zoom 1/1.1/1.25; text sizes 14, 13.7, 31.89; light and
+  dark; folded and unfolded; a find marked: exact at the top, within the bound at 40,000,
+  40,000.12, −40,000 and across 32,768, after blocks of uncertain height),
+  `a_long_block_keeps_to_its_room_anywhere`, `a_slide_off_the_grid_keeps_to_its_rooms`,
+  `a_table_cell_wraps_as_it_is_measured`,
+  `a_table_row_below_a_tall_one_is_measured_as_the_grid_places_it`,
+  `a_line_drawn_wider_does_not_widen_the_lines_after_it`,
+  `a_picture_shown_twice_has_one_size_in_a_pass`,
+  `a_block_wider_than_the_column_does_not_widen_it`,
+  `a_block_drawn_wider_than_the_column_answers_there`,
+  `the_same_embed_twice_keeps_a_room_for_each`, `the_room_of_a_base_is_kept_for_its_note`,
+  `the_rooms_kept_are_bounded` (two windows),
+  `a_replaced_picture_is_shown_anew_in_its_own_proportions`,
+  `a_block_with_content_of_its_own_is_measured_as_it_waits_for_it`. In debug builds every
+  note drawn checks each block against its room (`measure::check`, `drawn_live`); release
+  builds compile all of it out.
+- **Measured** (macOS, M5 Max; the machine varies by some 10 % between runs; the commit
+  before and the change back to back, two runs each): reference note, Live at rest 3.5–3.6 →
+  3.6–3.7 ms, typing 4.9–5.2 → 5.1, drag with the width following 26–29 → 27–28, first frame
+  72–74 → 72–73; reading view at rest 3.6–3.7 → 3.7–3.8: no change. Measuring every block of
+  the reference note at 700 points: 63 ms with nothing laid out before, 1.4 ms with egui's
+  galleys kept.
+
+Left: on the first frame a picture whose header is not read yet takes egui's room for a
+picture loading (reading headers ahead is 3.3's). The rooms of a sound and a PDF while they
+wait are not tested, nor a base's in a vault large enough to compute it on the pool. In a
+table a later tall cell begins half-way down its row and pushes the next row lower (egui's
+grid centres; so before this plan too): cells aligned to the top of their row would look
+better there but change every table whose cells differ in height; not done. The bound of a
+long table is loose (9 points for 60 rows at a fractional scale).
 
 #### 3.3 Draw only what is visible
 
