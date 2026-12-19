@@ -34,6 +34,7 @@ pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
 pub const ALIASES: usize = 0;
 pub const NAMES: usize = 1;
 pub const LINKS: usize = 2;
+pub const TAGS: usize = 3;
 
 /// What a cache made from the notes and files was made from (see `Vault::made_from`).
 pub type Made = (u64, usize, usize);
@@ -144,6 +145,8 @@ type TreeMade = (u64, usize, usize, usize);
 type Tree = HashMap<PathBuf, crate::note::Folder>;
 /// The notes that link to each file, by where they stand in `notes` (`Vault::back_cache`).
 type Backlinks = HashMap<PathBuf, Vec<usize>>;
+/// Every tag of the notes (lower case) with how many carry it (`Vault::tags_cache`).
+type Tags = std::collections::BTreeMap<String, usize>;
 /// The notes a search finds, each with its first matching lines (`Vault::search_cache`).
 type Hits = Vec<(usize, Vec<String>)>;
 
@@ -307,9 +310,9 @@ pub struct Vault {
     /// counts the readings of the whole index for Bases begun (`index_job`): only the last
     /// one's index is taken
     index_jobs: std::cell::Cell<u64>,
-    /// counts the changes of the notes' aliases, of their headings or aliases, and of their
-    /// links or aliases (see `reshaped`)
-    shape_gen: [u64; 3],
+    /// counts the changes of the notes' aliases, of their headings or aliases, of their
+    /// links or aliases, and of their tags (see `reshaped`)
+    shape_gen: [u64; 4],
     /// counts the scans of the vault: what is made from the lists of files alone depends on it
     lists_gen: u64,
     /// what each folder holds, as the file tree shows it
@@ -318,6 +321,11 @@ pub struct Vault {
     names_cache: Cache<(Made, Rc<Vec<String>>)>,
     link_cache: Cache<(Made, Rc<crate::index::LinkIndex>)>,
     back_cache: Cache<(Made, Rc<Backlinks>)>,
+    /// the tags of the notes with their counts, and as they complete (`tags`, `tag_names`)
+    tags_cache: Cache<(Made, Rc<Tags>, Rc<Vec<String>>)>,
+    /// the lines of each note that link to the notes last shown with their backlinks
+    /// (`link_lines`)
+    lines_kept: RefCell<read::Kept>,
     /// the notes that name the given note without linking to it (`unlinked_mentions`)
     mention_cache: Cache<read::Mentions>,
     /// the notes a search finds, each with its first matching lines
@@ -363,12 +371,14 @@ impl Default for Vault {
             index_cache: Default::default(),
             index_touched: Default::default(),
             index_jobs: Default::default(),
-            shape_gen: [0; 3],
+            shape_gen: [0; 4],
             lists_gen: 0,
             tree_cache: Default::default(),
             names_cache: Default::default(),
             link_cache: Default::default(),
             back_cache: Default::default(),
+            tags_cache: Default::default(),
+            lines_kept: Default::default(),
             mention_cache: Default::default(),
             search_cache: Default::default(),
             lines_cache: Default::default(),
@@ -664,10 +674,10 @@ impl Vault {
         *self.index_touched.get_mut() = None;
     }
 
-    /// An edit changed the aliases, headings or links of a note (see `Note::reparse`): what
-    /// is made from those is made anew. An edit that changed none of them, as most do,
-    /// leaves the link index, the names for completion and the backlinks as they are.
-    fn reshaped(&mut self, [aliases, headings, links]: [bool; 3]) {
+    /// An edit changed the aliases, headings, links or tags of a note (see `Note::reparse`):
+    /// what is made from those is made anew. An edit that changed none of them, as most do,
+    /// leaves the link index, the names for completion, the backlinks and the tags as they are.
+    fn reshaped(&mut self, [aliases, headings, links, tags]: [bool; 4]) {
         // (the index for Bases has the Markdown links of every note as the files they mean,
         // which an alias can name: it is read anew)
         if aliases {
@@ -676,7 +686,7 @@ impl Vault {
         for (g, changed) in
             self.shape_gen
                 .iter_mut()
-                .zip([aliases, aliases || headings, aliases || links])
+                .zip([aliases, aliases || headings, aliases || links, tags])
         {
             *g += changed as u64;
         }
@@ -710,7 +720,7 @@ impl Vault {
     }
 
     /// What a cache was made from that reads only the aliases (`ALIASES`), also the headings
-    /// (`NAMES`), or the links (`LINKS`) of the notes.
+    /// (`NAMES`), the links (`LINKS`), or the tags (`TAGS`) of the notes.
     pub fn made_of(&self, what: usize) -> Made {
         (self.shape_gen[what], self.notes.len(), self.files.len())
     }

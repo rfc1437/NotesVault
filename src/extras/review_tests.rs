@@ -495,6 +495,9 @@ mod bases_once;
 // the search panel kept per query and brought up to date per change, on a thread where the
 // vault is not small (PERFPLAN.md, step 2.5)
 mod search_panel;
+// the tags and the lines that link kept in the vault and brought up to date per change
+// (PERFPLAN.md, steps 2.7, 2.8)
+mod tags_and_link_lines;
 // the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
 #[cfg(feature = "timing-tests")]
 mod perf_bench;

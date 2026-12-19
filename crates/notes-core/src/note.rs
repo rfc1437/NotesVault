@@ -144,13 +144,15 @@ impl Note {
         }
     }
     /// Read links, tags, headings and aliases from the text. What of them is another one
-    /// now: the aliases, the headings (their texts), the links. Most edits change none.
-    pub fn reparse(&mut self) -> [bool; 3] {
+    /// now: the aliases, the headings (their texts), the links, the tags (as written, in
+    /// their order). Most edits change none.
+    pub fn reparse(&mut self) -> [bool; 4] {
         let was = (
             std::mem::take(&mut self.aliases),
             std::mem::take(&mut self.headings),
             std::mem::take(&mut self.links),
             std::mem::take(&mut self.urls),
+            std::mem::take(&mut self.tags),
         );
         self.read();
         let titles =
@@ -159,6 +161,7 @@ impl Note {
             was.0 != self.aliases,
             titles(&was.1) != titles(&self.headings),
             was.2 != self.links || was.3 != self.urls,
+            was.4 != self.tags,
         ]
     }
     fn read(&mut self) {

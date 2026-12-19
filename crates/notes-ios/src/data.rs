@@ -1445,10 +1445,10 @@ pub(crate) fn tags(host: &Host) -> Vec<TagCount> {
     host.core
         .vault
         .tags()
-        .into_iter()
+        .iter()
         .map(|(tag, count)| TagCount {
-            tag,
-            count: count as u32,
+            tag: tag.clone(),
+            count: *count as u32,
         })
         .collect()
 }

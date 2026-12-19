@@ -1,7 +1,7 @@
 //! What is read from the notes and files of a vault: links and backlinks, mentions, search,
 //! tags, the names for completion, the file tree. Each is made once for a state of the vault
 //! (see `made_from`, `made_of`): a frontend asks for them on every frame.
-use super::{ALIASES, LINKS, NAMES, Vault};
+use super::{ALIASES, LINKS, NAMES, TAGS, Vault};
 
 /// The notes a search finds (where they stand in `notes`), each with its matching lines: the
 /// line of the note, and the line as it is shown (`Vault::search_lines`).
@@ -31,8 +31,28 @@ use crate::index::LinkIndex;
 use crate::note::{Folder, Note};
 use crate::paths::{exact_link, link_plain, rel_str};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+/// How many notes `Vault::link_lines` keeps the lines that link to: more than are shown with
+/// their backlinks at once (the sidebar, and below the note in each pane). Lines to more
+/// notes than that are found again when asked for.
+pub(super) const KEEP_TARGETS: usize = 8;
+
+/// The lines that link to the notes last asked for (`Vault::link_lines`), the note asked
+/// for last first: for each note asked about, which text it had (`Note::rev`) and its lines
+/// as places in that text. All are let go of when what a link means may be another file
+/// now (`made_of(ALIASES)`, which a scan changes too).
+#[derive(Default)]
+pub(super) struct Kept {
+    made: Option<super::Made>,
+    targets: Vec<(PathBuf, HashMap<PathBuf, Lines>)>,
+}
+
+/// Which text of a note (`Note::rev`) its lines that link to a note were found in, and where
+/// they are in it.
+type Lines = (u64, Vec<Range<usize>>);
 
 /// The unlinked mentions of one note, as `Vault::unlinked_mentions` keeps them.
 pub(super) struct Mentions {
@@ -221,12 +241,36 @@ impl Vault {
     pub fn url_link(&self, from: &Path, place: &str) -> Option<String> {
         self.link_index().url_link(from, place)
     }
-    /// The lines of the note `from` with a link to the file at `to`, of either kind.
+    /// The lines of the note `from` with a link to the file at `to`, of either kind. Found
+    /// once for a text of `from` (`Note::rev`) and kept (`Kept`): the backlinks ask on every
+    /// frame.
     pub fn link_lines<'a>(&self, from: &'a Note, to: &Path) -> Vec<&'a str> {
+        let mut kept = self.lines_kept.borrow_mut();
+        let made = self.made_of(ALIASES);
+        if kept.made != Some(made) {
+            *kept = Kept {
+                made: Some(made),
+                targets: vec![],
+            };
+        }
+        match kept.targets.iter().position(|(t, _)| t == to) {
+            Some(i) => kept.targets[..=i].rotate_right(1),
+            None => {
+                kept.targets.insert(0, (to.to_path_buf(), HashMap::new()));
+                kept.targets.truncate(KEEP_TARGETS);
+            }
+        }
+        let notes = &mut kept.targets[0].1;
+        let lines = |at: &Vec<Range<usize>>| at.iter().map(|r| &from.text[r.clone()]).collect();
+        if let Some((rev, at)) = notes.get(&from.rel)
+            && *rev == from.rev
+        {
+            return lines(at);
+        }
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::bump(&crate::test_hooks::LINK_LINES);
         let ix = self.link_index();
-        crate::md::link_lines(&from.text, &|t, url| {
+        let found = crate::md::link_lines(&from.text, &|t, url| {
             if url {
                 ix.resolve_url(&from.rel, t)
             } else {
@@ -234,7 +278,18 @@ impl Vault {
             }
             .as_deref()
                 == Some(to)
-        })
+        });
+        // (each line is a slice of the text)
+        let at: Vec<Range<usize>> = found
+            .iter()
+            .map(|l| {
+                let a = l.as_ptr() as usize - from.text.as_ptr() as usize;
+                a..a + l.len()
+            })
+            .collect();
+        let found = lines(&at);
+        notes.insert(from.rel.clone(), (from.rev, at));
+        found
     }
     /// The notes that link to the file at `rel`, in the order of the list.
     pub fn backlinks(&self, rel: &Path) -> Vec<&Note> {
@@ -397,27 +452,38 @@ impl Vault {
         found
     }
     /// Every tag of the notes (lower case), with how often they carry it.
-    pub fn tags(&self) -> BTreeMap<String, usize> {
-        #[cfg(any(test, feature = "test-hooks"))]
-        crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for n in &self.notes {
-            for t in &n.tags {
-                *counts.entry(t.to_lowercase()).or_default() += 1;
-            }
-        }
-        counts
+    pub fn tags(&self) -> Rc<BTreeMap<String, usize>> {
+        self.tag_lists().0
     }
     /// The tags of the vault as `#tag`, each once, as the first note that has it writes it
     /// (tags differ by more than their case): what a tag typed in a note completes to.
     pub fn tag_names(&self) -> Vec<String> {
+        self.tag_lists().1.to_vec()
+    }
+    /// `tags` and `tag_names`, read from all notes once, and again only after the tags of a
+    /// note changed (`made_of(TAGS)`): the Tags panel asks on every frame.
+    fn tag_lists(&self) -> (Rc<BTreeMap<String, usize>>, Rc<Vec<String>>) {
+        let mut cache = self.tags_cache.borrow_mut();
+        if let Some((made, counts, names)) = &*cache
+            && *made == self.made_of(TAGS)
+        {
+            return (counts.clone(), names.clone());
+        }
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut seen: BTreeMap<String, &String> = BTreeMap::new();
         for t in self.notes.iter().flat_map(|n| &n.tags) {
-            seen.entry(t.to_lowercase()).or_insert(t);
+            let low = t.to_lowercase();
+            *counts.entry(low.clone()).or_default() += 1;
+            seen.entry(low).or_insert(t);
         }
-        seen.into_values().cloned().collect()
+        let (counts, names) = (
+            Rc::new(counts),
+            Rc::new(seen.into_values().cloned().collect::<Vec<_>>()),
+        );
+        *cache = Some((self.made_of(TAGS), counts.clone(), names.clone()));
+        (counts, names)
     }
     /// Names offered by `[[` completion: notes by name, attachments by file name.
     /// The names `[[` completes to. Collected once after a change: the editor asks on every frame.

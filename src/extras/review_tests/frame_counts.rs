@@ -200,8 +200,11 @@ fn a_base_at_rest_is_not_run_again() {
     );
 }
 
-/// The panels of the right sidebar at rest: the tags are counted over every note each frame,
-/// the lines that link are searched in each linking note each frame (C1).
+/// The panels of the right sidebar at rest scan no note: the tags are kept until the tags of a
+/// note change (PERFPLAN step 2.7), the lines that link until the linking note changes (step
+/// 2.8; each was done over all notes every frame before, C1). A keystroke in the body of a note
+/// counts no tag; one that writes a tag counts them once. An edit of one linking note finds the
+/// lines of that note alone again.
 #[test]
 fn the_panels_at_rest_scan_no_note() {
     let _still = Still::new();
@@ -213,14 +216,43 @@ fn the_panels_at_rest_scan_no_note() {
     app.right = true;
     app.right_view = RightView::Tags;
     let work = at_rest(&mut app, &ctx, 3);
-    // PERFPLAN step 2.7: 0
-    assert_eq!(work.vault_scans - note.vault_scans, 3, "{work:?}");
+    assert_eq!(work.vault_scans - note.vault_scans, 0, "{work:?}");
+    let rel = PathBuf::from("Main.md");
+    app.apply(Act::StartEdit(rel.clone(), 2, 1), &ctx);
+    let rest = at_rest(&mut app, &ctx, 2);
+    let typed = |app: &mut App, text: &str| {
+        let before = Work::now();
+        window_frame(app, &ctx, vec![egui::Event::Text(text.into())]);
+        window_frame(app, &ctx, vec![]);
+        before.since()
+    };
+    let work = typed(&mut app, "x");
+    assert!(app.core.vault.note(&rel).unwrap().text.contains("#topic.x"));
+    assert_eq!(
+        work.vault_scans, rest.vault_scans,
+        "{work:?}, at rest {rest:?}"
+    );
+    let work = typed(&mut app, " #new");
+    assert!(app.core.vault.tags().contains_key("#new"));
+    assert_eq!(work.vault_scans, rest.vault_scans + 1, "{work:?}");
+    app.apply(Act::StopEdit(2), &ctx);
     app.right_view = RightView::Backlinks;
     let work = at_rest(&mut app, &ctx, 3);
     // the unlinked mentions are kept for the state of the vault: none at rest already
     assert_eq!(work.vault_scans, note.vault_scans, "{work:?}");
-    // PERFPLAN step 2.8: 0 (two notes link to "Main")
-    assert_eq!(work.link_lines, 2 * 3, "{work:?}");
+    // (two notes link to "Main")
+    assert_eq!(work.link_lines, 0, "{work:?}");
+    // one of them edited: its lines alone are found again, once
+    let before = Work::now();
+    app.set_text(
+        Path::new("Linking.md"),
+        "A line about [[Main]], edited.\n\nAnd [[Main]] again.".into(),
+    );
+    for _ in 0..3 {
+        window_frame(&mut app, &ctx, vec![]);
+    }
+    let work = before.since();
+    assert_eq!(work.link_lines, 1, "{work:?}");
 }
 
 /// A keystroke in a note searches no other note (R2): neither the search of the left

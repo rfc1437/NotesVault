@@ -923,10 +923,10 @@ impl App {
                         None,
                     ));
                 }
-                for (t, n) in tags {
+                for (t, n) in tags.iter() {
                     out.push(SideRow {
                         extra: n.to_string(),
-                        ..side(t.clone(), Look::Item, Some(Go::Tag(t)))
+                        ..side(t.clone(), Look::Item, Some(Go::Tag(t.clone())))
                     });
                 }
             }

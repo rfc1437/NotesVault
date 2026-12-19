@@ -567,9 +567,9 @@ impl eframe::App for App {
                                         .color(p.muted),
                                     );
                                 }
-                                for (t, c) in counts {
+                                for (t, c) in counts.iter() {
                                     ui.horizontal(|ui| {
-                                        if link_label(ui, RichText::new(&t).color(p.accent))
+                                        if link_label(ui, RichText::new(t).color(p.accent))
                                             .clicked()
                                         {
                                             acts.push(Act::Search(t.clone()));

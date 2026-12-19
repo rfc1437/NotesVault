@@ -581,7 +581,7 @@ fn tags_are_counted_in_lower_case() {
         ],
     );
     let v = dir.open();
-    let tags: Vec<(String, usize)> = v.tags().into_iter().collect();
+    let tags: Vec<(String, usize)> = v.tags().iter().map(|(t, n)| (t.clone(), *n)).collect();
     assert_eq!(tags, [("#home".to_string(), 1), ("#work".to_string(), 2)]);
 }
 
@@ -631,7 +631,7 @@ fn caches_stay_until_what_they_read_changes() {
     let shape = v.note_mut(a).unwrap().reparse();
     v.edited(a);
     v.reshaped(shape);
-    assert_eq!(shape, [false; 3]);
+    assert_eq!(shape, [false; 4]);
     assert!(Rc::ptr_eq(&links, &v.link_index()) && Rc::ptr_eq(&back, &v.back_index()));
     // one that changes a link makes the backlinks anew, and the link index stays
     v.note_mut(a).unwrap().text = "nothing".into();
@@ -643,6 +643,69 @@ fn caches_stay_until_what_they_read_changes() {
     // everything is made anew after the vault is read again
     v.changed_all();
     assert!(!Rc::ptr_eq(&links, &v.link_index()));
+}
+
+/// The lines that link are found once for a text of the linking note, kept for the notes
+/// last asked for (`KEEP_TARGETS` of them) and found again for the one edited, or for all
+/// where an alias may make a link mean another note.
+#[test]
+fn link_lines_are_kept_per_text_for_the_notes_last_asked_for() {
+    let mut files = vec![
+        ("A.md".to_string(), "[[B]] one\n[[B]] two".to_string()),
+        ("C.md".to_string(), "[[B]] three".to_string()),
+        ("B.md".to_string(), "b".to_string()),
+    ];
+    for i in 0..super::read::KEEP_TARGETS {
+        files.push((format!("T{i}.md"), String::new()));
+        files.push((format!("L{i}.md"), format!("[[T{i}]]")));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(f, t)| (f.as_str(), t.as_str()))
+        .collect();
+    let dir = Dir::new("kept-lines", &files);
+    let mut v = dir.open();
+    let (a, b, c) = (Path::new("A.md"), Path::new("B.md"), Path::new("C.md"));
+    let found = |v: &Vault| {
+        let before = crate::test_hooks::LINK_LINES.get();
+        let lines: Vec<Vec<String>> = [a, c]
+            .map(|n| {
+                v.link_lines(v.note(n).unwrap(), b)
+                    .iter()
+                    .map(|l| l.to_string())
+                    .collect()
+            })
+            .into();
+        (lines, crate::test_hooks::LINK_LINES.get() - before)
+    };
+    let both = |one: &str, three: &str| {
+        vec![
+            vec![one.to_string(), "[[B]] two".to_string()],
+            vec![three.to_string()],
+        ]
+    };
+    assert_eq!(found(&v), (both("[[B]] one", "[[B]] three"), 2));
+    assert_eq!(found(&v), (both("[[B]] one", "[[B]] three"), 0));
+    v.set_text(a, "[[B]] uno\n[[B]] two".into());
+    assert_eq!(found(&v), (both("[[B]] uno", "[[B]] three"), 1));
+    // an alias of B: the line of C that names it is one now, C unchanged
+    v.set_text(c, "[[B]] three\n[[Bee]] four".into());
+    found(&v);
+    v.set_text(b, "---\naliases: [Bee]\n---\nb".into());
+    let (lines, extracted) = found(&v);
+    assert_eq!(lines[1], ["[[B]] three", "[[Bee]] four"]);
+    assert_eq!(extracted, 2);
+    // as many other notes asked for as are kept: B's lines are let go of
+    for i in 0..super::read::KEEP_TARGETS - 1 {
+        let l = v.note(Path::new(&format!("L{i}.md"))).unwrap();
+        v.link_lines(l, Path::new(&format!("T{i}.md")));
+    }
+    assert_eq!(found(&v).1, 0);
+    for i in 0..super::read::KEEP_TARGETS {
+        let l = v.note(Path::new(&format!("L{i}.md"))).unwrap();
+        v.link_lines(l, Path::new(&format!("T{i}.md")));
+    }
+    assert_eq!(found(&v).1, 2);
 }
 
 #[test]

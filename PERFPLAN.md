@@ -23,9 +23,9 @@ this machine or another.
 | 2.1, 2.2 Bases once per change, rows in sight | done | `dc36de4` |
 | 2.3, 2.4 Mermaid kept, SVG on a worker | done | `e060aed` |
 | 2.5, 2.6 Search on a worker, unlinked mentions | done | `1300b5a` |
-| 2.7 Tags, 2.8 Linking lines | **next** | |
+| 2.7 Tags, 2.8 Linking lines | done (on macOS) | see `git log` |
 | 2.9 Tables in a note | nothing of its own (see 3.1, 3.3) | |
-| 3. The note view (3.1, 3.2, 3.3) | open | |
+| 3. The note view (3.1, 3.2, 3.3) | **next** | |
 | 4. Disk out of the tick | open; its design is to be written first | |
 | 5. Agent sidebar, tick's other work | open | |
 | 6. Small ones | open | |
@@ -437,8 +437,8 @@ looks right.
   | vault scans per keystroke, Search and Backlinks open | 0 (was 2; the edited note searched again, once) | 0 | 2.5, 2.6 |
   | searches per change of the query, Search open | 1, begun on a thread from 256 KiB of notes (was 1 in each frame of the change) | 1 | 2.5 |
   | search results drawn per frame, 300 found | those in sight (was all) | in sight | 2.5 |
-  | vault scans per frame, Tags open | 1 | 0 | 2.7 |
-  | link lines per frame, Backlinks open | one per linking note | 0 | 2.8 |
+  | vault scans per frame, Tags open | 0 (was 1) | 0 | 2.7 |
+  | link lines per frame, Backlinks open | 0 (was one per linking note) | 0 | 2.8 |
   | top-level blocks laid out per frame, 400 paragraphs | all (400; 801 in reading) | visible | 3.3 |
   | file calls of the autosave in a frame (first save, with its snapshot) | 1 read, 8 stats, 3 writes | 0 | 4.2 |
 
@@ -1145,6 +1145,47 @@ of one line, and its lines when they come (the results below it move then, as on
 of a note found). Switching notes with Backlinks open still searches the vault for the new
 note's mentions in the frame (once). The terminal searches anew in its loop after each
 change (TUIGAP.md).
+
+#### Built (2.7, 2.8)
+
+- **2.7 Tags** (`Vault::tags`, `tag_names`): counted once, with the names they complete to,
+  in one pass, kept in the vault (`tags_cache`) by `made_of(TAGS)`. `Note::reparse` says
+  whether a note's tags changed (as written, in their order; `[bool; 4]`). An edit or reload
+  that changes them bumps `TAGS` (`reshaped`), and so does every scan (`changed_all`: a
+  rename, move, trash, rescan, reread). Typing in a body counts nothing. `tags()` returns
+  `Rc<BTreeMap>`; the GUI, the terminal, the scripts and the iPhone app read it as before;
+  `tag_names()` stays `Vec<String>` (cloned from what is kept, asked only where a tag is
+  typed); no exported signature of the iPhone app changed.
+- **2.8 Linking lines** (`Vault::link_lines`, `read::Kept`): for each of the 8 notes last
+  asked for (`KEEP_TARGETS`, the one asked for last first: the sidebar and "Backlinks in
+  document" in each pane), per linking note, the text it was found in (`Note::rev`) and the
+  places of its lines in that text; a note asked for with the same text gets its lines
+  sliced from those places, with no search. Found again: a linking note whose text changed
+  (that note alone); all of them where a link may mean another file now
+  (`made_of(ALIASES)`: an alias, any scan); a ninth note asked for lets go of the oldest.
+  Same signature; the terminal and the iPhone app gain the same.
+- **Guards** (`frame_counts.rs`): Tags open at rest 0 vault scans (was 1 a frame); a
+  keystroke in a body 0, one that writes a tag 1; Backlinks open at rest 0 link lines (was
+  one per linking note a frame); an edit of one linking note 1. Behaviour:
+  `review_tests/tags_and_link_lines.rs` (the Tags panel and the tag names, and the lines of
+  the Backlinks panel with "Backlinks in document" on, as counted or found anew after every
+  change: a tag added, taken away, written in another case, one of the properties, a save, a
+  rename, a move, a trash, files made and changed outside with a rescan, a reread, another
+  vault; for the lines also an edit of a linking note and of the note shown, an alias by
+  which an unchanged note links); core
+  `vault::tests::link_lines_are_kept_per_text_for_the_notes_last_asked_for` (found once per
+  text, again for the note edited alone, for all after an alias, let go of past 8 notes).
+- **Measured** (macOS, M5 Max; one run before, one after): the reference note with Tags at
+  rest 8.3 → 5.9 ms (5.7 without the panel); Hub (1,000 backlinks) with Backlinks at rest
+  6.7 → 1.0, typing 6.9 → 1.15.
+
+Left: the first frame after the tags of a note changed counts the tags over all notes in
+the frame. More than 8 notes shown with their backlinks at once find their lines every
+frame, as before. A note that no longer links keeps its kept lines until the next alias
+change or scan (bounded by the notes). Every scan drops both, as it drops all the vault
+keeps (`changed_all`), also one that finds nothing changed — a folder that cannot be listed
+is scanned again every 5 s: 3–6 ms after a scan of 100 ms and more in the frame; to be set
+right with the scan itself (step 4.1).
 
 ### 3. The note view: one layout per paragraph, then draw only what is visible (A1, A2, A6)
 

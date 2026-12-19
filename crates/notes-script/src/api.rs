@@ -767,8 +767,8 @@ fn serve(
             Ok(Value::Object(
                 core.vault
                     .tags()
-                    .into_iter()
-                    .map(|(t, n)| (t, json!(n)))
+                    .iter()
+                    .map(|(t, n)| (t.clone(), json!(n)))
                     .collect(),
             ))
         }
