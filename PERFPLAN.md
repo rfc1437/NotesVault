@@ -416,6 +416,67 @@ What follows from it:
 - **D2** is small on this disk (6–10 ms), around the 8 ms of a frame of typing: over it
   as often as not.
 
+#### Measured again, after step 1, on another machine
+
+The baseline for steps 2 and later, at commit `e6a8d93`. Release build, Linux on aarch64 (ten
+Cortex-X925 and ten Cortex-A725 cores, NVMe, ext4), the machine idle; the same window, vault
+and note as above. Two runs, which agree within 2 % but for the rename; no stalls. The
+numbers above are of another machine and of the code before step 1: they compare with these
+in their proportions only.
+
+| Scenario | Run 1, median ms | Run 2, median ms | Counted per frame |
+|---|---:|---:|---|
+| Live Preview, at rest (any repaint) | 11.5 | 11.5 | 0 file calls, 1 base run, 1 property scan, 311 blocks |
+| typing in Live Preview | 12.8 | 12.8 | as at rest |
+| scrolling in Live Preview | 11.9 | 11.6 | as at rest |
+| sidebar drag, width follows (A2 case 1) | 100 | 99 | as at rest |
+| sidebar drag, width fixed at 700 (A2 case 2) | 12.8 | 12.9 | as at rest |
+| reading view, at rest / scrolling | 13.1 / 13.2 | 13.4 / 13.3 | 503 blocks |
+| reading view, sidebar drag, width follows | 101 | 100 | |
+| opening the note, first frame | 138 | 136 | |
+| the frames after it, while pictures load | 15.0 | 15.0 | |
+| jump to a heading, first frame | 12.6 | 12.8 | |
+| "Plain", Live, at rest / drag, width follows | 3.9 / 28.8 | 3.9 / 28.9 | 271 blocks |
+| same text with only tables / pictures / SVGs / Mermaid: at rest | 5.8 / 4.0 / 3.9 / 4.1 | 5.8 / 3.9 / 3.9 / 4.0 | |
+| the same: drag, width follows | 32.5 / 29.2 / 88.0 / 29.6 | 32.5 / 29.1 / 88.3 / 29.6 | |
+| the same: first frame (Plain: 26) | 16.6 / 25.3 / 55.7 / 26.6 | 16.4 / 25.3 / 54.4 / 26.7 | |
+| Hub, Backlinks open (1,000 backlinks), at rest / typing | 6.8 / 8.1 | 6.7 / 8.0 | 1,000 link lines; typing 1 scan more |
+| Tags open, at rest, more than Outline open | +2.7 | +2.7 | 1 tag count |
+| Search panel, each letter of a query (slowest) | 204 (263) | 203 (263) | 1 search |
+| Search panel open, at rest / typing in the note | 36 / 46 | 36 / 47 | 0 / 1 search |
+| one run of a base view, 200 of 4,000 rows | 2.1 | 2.1 | |
+| base tab, first frame / at rest | 8.1 / 5.5 | 9.2 / 5.6 | 1 run, 1 property scan |
+| opening the vault | 112 | 109 | 8,070 file calls |
+| watcher rescan | 99 | 99 | 8,069 file calls |
+| full reread | 99 | 99 | 8,069 file calls |
+| first frame after a rescan / reread | 81 / 24 | 81 / 24 | 0 file calls |
+| base index from scratch | 49 | 48 | 0 file calls |
+| autosave of the 99 KB note | 2.6 | 1.8 | 3 file calls |
+| rename of Hub (1,000 linking notes) | 1,206 | 1,615 | 15,065 file calls |
+| copy, split and parse of the 99 KB note | 0.15 | 0.14 | |
+
+What follows from it:
+
+- **Step 1 holds here**: no file call in any frame that draws, also in the first frame after
+  a rescan or reread.
+- **Over the budget of 8 ms**: every frame of the complex note (11.5–13 ms; the same text
+  alone 3.9 ms), every drag where the width follows (29 ms for the text alone, 100 ms with
+  the SVGs), the Search panel (36 ms at rest, 200 ms a letter). Over 16 ms once: opening the
+  note (137 ms), the first frame after a rescan (81 ms, of which the index of Bases 48 ms).
+- **In the frame, far over it**: opening the vault, a rescan and a reread (100–110 ms each),
+  the rename (1.2–1.6 s).
+- **Other proportions than on the first machine.** The SVGs are 60 % of a drag here, not
+  95 %: the text's reshaping (29 ms) counts as much as 2.4 does, which speaks for step 3.1.
+  One run of a base is 2 ms, not 40–55 ms: whether 2.1 needs its worker is open again on
+  this machine (the index, 48 ms, does). The complex note costs 7.6 ms a frame more than its
+  text at rest: tables 1.9 ms, the base's run 2 ms, the rest the property scan and the
+  embeds.
+- **To look at**: a rescan counts 8,069 file calls here and counted 4,048 on Windows before
+  step 1; open and reread are unchanged at some 8,050. That is two calls a note where it was
+  one: either this system's scan, or what the scan takes or the counters count since step 1
+  (the file facts of 1.3). Not yet found which. The rename counts 15,065 against 8,047, by
+  the same change or by the snapshots now counted.
+
 ### 1. Take the disk out of drawing (A4, B2, E1)
 
 1. Embedded notes and hover previews read the vault's memory, through a lookup on `Rx`.
