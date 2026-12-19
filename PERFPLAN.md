@@ -11,6 +11,90 @@ Every finding comes from reading the code. Step 0 added the measurements (see
 [Measured](#measured)); the severities of A3, B2 and D3 were raised by them, the others
 stand.
 
+## Where it stands
+
+As of 2026-12-20, commit `1300b5a`. Read this first when the work is taken up again, on
+this machine or another.
+
+| Step | State | Commit |
+|---|---|---|
+| 0. Measure first | done | `e4ad2c0` |
+| 1. Disk out of drawing | done | `e6a8d93` |
+| 2.1, 2.2 Bases once per change, rows in sight | done | `dc36de4` |
+| 2.3, 2.4 Mermaid kept, SVG on a worker | done | `e060aed` |
+| 2.5, 2.6 Search on a worker, unlinked mentions | done | `1300b5a` |
+| 2.7 Tags, 2.8 Linking lines | **next** | |
+| 2.9 Tables in a note | nothing of its own (see 3.1, 3.3) | |
+| 3. The note view (3.1, 3.2, 3.3) | open | |
+| 4. Disk out of the tick | open; its design is to be written first | |
+| 5. Agent sidebar, tick's other work | open | |
+| 6. Small ones | open | |
+
+Each done step has its "Built" note under the step, with what is left of it.
+
+**Numbers now** (Linux machine of "Measured again", median ms; baseline after step 1 → now):
+
+| Scenario | Baseline | Now | Budget |
+|---|---:|---:|---|
+| complex note, Live, at rest / typing | 11.5 / 12.8 | 5.9 / 7.6 | 8: met |
+| reading view, at rest | 13.1 | 6.7 | met |
+| sidebar drag, width follows | 100 | 35 (text alone 29) | over: step 3.1, 3.3 |
+| opening the note, first frame | 138 | 66 | over 16: step 3.3 |
+| note with six SVGs: drag / first frame | 88 / 56 | 30 / 26 | as the text alone |
+| base tab, at rest | 5.5 | 0.45 | met |
+| Search: a letter of the query | 204 | 11 (8 in a run alone) | at the edge |
+| Search open, at rest / typing in the note | 36 / 46 | 6.8 / 9.0 | met / at the edge |
+| Tags open, at rest, more than without | +2.7 | +2.7 | step 2.7 |
+| Hub, Backlinks open, typing | 8.1 | 7.2 | 1,000 link lines a frame: step 2.8 |
+| first frame after a rescan | 81 | 46 | over 16 |
+| opening the vault / rescan / reread | 112 / 99 / 99 | 121 / 100 / 100 | in the frame: step 4 |
+| rename of Hub | 1,206–1,615 | 1,170 | in the frame: step 4 |
+
+**To take it up on another machine:**
+
+1. `cargo test --workspace --locked` must pass before anything else.
+2. Take a baseline of that machine before the next step, as the numbers of one machine do
+   not compare with another's:
+   `cargo test --release --locked --features timing-tests --bin notes-vault perf_bench -- --ignored --nocapture`
+   (about a minute once built; never while the test suite runs). Put it into this file
+   beside the others if the work goes on there.
+3. Go on with 2.7 and 2.8, then step 3 in its order (3.1, 3.2, 3.3).
+
+**How the steps so far were made**, and what it taught:
+
+- One step, or two small ones that belong together, at a time: implemented, then reviewed by
+  another model on the uncommitted change, the realistic findings handed back, in rounds
+  until the review approved; then `cargo fmt`, clippy with `-D warnings`, the whole test
+  run, and the commit. 2.1/2.2 took seven rounds, 2.3/2.4 six, 2.5/2.6 seven.
+- Nearly all rounds went into what was invented on the way, not into the step itself: the
+  queue of keys that wait while a base computes; the SVG raster made ahead and when it is let
+  go; the results list of Search with rows of unknown height. Step 3.3 is that last problem
+  again at the size of the note view: take over what `src/search.rs` (`List`) ended with —
+  rooms in whole physical pixels, one decision a frame of what is in sight, all of it
+  measured before the offset is handed to egui, hands off while egui itself aims the view
+  at a place, and one event for everything that makes the rooms wrong.
+- A test must be shown to fail without what it guards; counters of `test_hooks` are
+  thread-local, so work on a worker is counted where it is started; a test that forces
+  frames or settles the workers hides a missing repaint: where it matters only the frames
+  egui asks for are run.
+
+**Open beside the steps:**
+
+- A rescan counts 8,069 file calls on Linux, 4,048 on Windows before step 1 (two calls a
+  note for one): not yet found whether it is the system, the file facts of 1.3 or the
+  counters. To settle before step 4.
+- `notes-git`, `tests::agent::the_agent_reads_the_repository_with_its_tools`, fails about
+  once in 25 runs (its stub answers 500 after the tool calls); once twelve tests of that
+  binary failed together under load. Not from this plan, not looked into.
+- `src/search.rs` reads egui 0.37's private scroll state by serialising it (`motion()`,
+  `stop()`): to be looked at with every update of egui; its tests fail if the names change.
+- The user's own note that lags (open question 1) has still not been looked at with
+  "Toggle frame times"; it needs a screen.
+- The first character typed right after a double-click on a cell of a base is lost, on the
+  code before this plan too.
+- A file deleted and made again at the same path keeps what was cached of it (SVG rasters,
+  embedded text) until a reread: a rescan does not report a path it finds anew as changed.
+
 ## Goals
 
 The app should feel efficient to use. Three goals, in this order when they conflict:
