@@ -341,8 +341,45 @@ fn perf_bench() {
             vec![]
         },
     );
+    // (each letter begins its search on a thread: the last one's result comes in a frame of
+    // its own, and the results out of sight are measured in the frames after it)
+    crate::loads::settle();
+    b.frames("Search: the frame the result comes in", 1, |_, _| vec![]);
+    b.frames("Search: the 10 frames after it", 10, |_, _| vec![]);
+    // (until all are measured: some 4000 results, `search::MEASURE` a frame)
+    for _ in 0..200 {
+        b.frame(vec![]);
+    }
     b.frames("Reference + Search, at rest", 20, |_, _| vec![]);
     b.typing("Reference + Search, typing in the note", &reference, 4);
+    // what the thread does: the copy of the notes (in the frame, the first time; after that
+    // the notes changed alone), and the search
+    let copies: Vec<f64> = (0..10)
+        .map(|_| {
+            let start = Instant::now();
+            std::hint::black_box(b.app.core.vault.texts(None).len());
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    b.row(
+        "Search: the notes copied for its thread (Vault::texts)",
+        &copies,
+        None,
+    );
+    let texts = b.app.core.vault.texts(None);
+    let runs: Vec<f64> = (0..10)
+        .map(|_| {
+            let job = notes_core::vault::SearchJob::new(query, texts.clone());
+            let start = Instant::now();
+            std::hint::black_box(job.run().map(|f| f.notes().len()));
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    b.row(
+        "Search: the vault searched on its thread (SearchJob::run)",
+        &runs,
+        None,
+    );
     b.app.left_view = LeftView::Files;
     b.app.search.clear();
 

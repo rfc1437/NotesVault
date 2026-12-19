@@ -145,6 +145,12 @@ whether that is a limit of a terminal or something not built yet.
   with their lines, `#tag` finds a tag), `Ctrl-o` is the quick switcher (aliases included; a
   name that is no note offers to create it), `:` or `Ctrl-p` the command palette, which lists
   the core's commands under the window's names with their terminal keys.
+- **Partial — searching in the background.** When the notes to search hold more than 256 KiB
+  of text, the window searches on a thread and says *Searching…* meanwhile; it keeps the
+  results of the query and searches again only the notes changed since
+  ([Search](docs/features/search.md#while-you-type)). The terminal searches all notes anew in
+  its loop after each change (unlinked mentions are the core's in both: only the other notes
+  changed are searched again).
 - **Supported — the right sidebar** (`B`, `O` for the outline): backlinks with the line they
   are in and unlinked mentions, outgoing links (missing ones and folders marked), all tags with their
   counts (a tag opens the search), the outline (a heading scrolls to it), git (the branch,

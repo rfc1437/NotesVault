@@ -289,6 +289,209 @@ fn unlinked_mentions_leave_out_the_note_and_the_notes_linking_to_it() {
     ));
 }
 
+/// The unlinked mentions are searched for again only in the notes that changed, never in the
+/// note they are of: typing into it searches nothing (PERFPLAN step 2.6). A note that comes to
+/// name it, or to link to it (also through an alias it is given), is taken in or left out.
+#[test]
+fn unlinked_mentions_are_searched_again_only_in_other_notes_that_changed() {
+    use crate::test_hooks::{NOTES_SEARCHED, VAULT_SCANS};
+    let dir = Dir::new(
+        "mentions-kept",
+        &[
+            ("Plan.md", "the plan itself"),
+            ("Named.md", "about the PLAN"),
+            ("Other.md", "nothing"),
+            ("Later.md", "[[Draft]] links here"),
+        ],
+    );
+    let mut v = dir.open();
+    let plan = Path::new("Plan.md");
+    let names = |v: &Vault| -> Vec<String> {
+        v.unlinked_mentions(plan, "Plan")
+            .iter()
+            .map(|i| rel_str(&v.notes[*i].rel))
+            .collect()
+    };
+    let count = || (VAULT_SCANS.get(), NOTES_SEARCHED.get());
+    assert_eq!(names(&v), ["Named.md"]);
+    let at = count();
+    // typed into the note itself: nothing searched, the same list
+    let found = v.unlinked_mentions(plan, "Plan");
+    v.set_text(plan, "the plan itself, Plan and more".into());
+    assert!(Rc::ptr_eq(&found, &v.unlinked_mentions(plan, "Plan")));
+    assert_eq!(count(), at);
+    // another note comes to name it: that note alone is searched
+    v.set_text(Path::new("Other.md"), "a plan now".into());
+    assert_eq!(names(&v), ["Named.md", "Other.md"]);
+    assert_eq!(count(), (at.0, at.1 + 1));
+    // it is given the alias another note links to, which leaves out that one, if it names it
+    v.set_text(
+        Path::new("Later.md"),
+        "[[Draft]] links here, to the plan".into(),
+    );
+    assert_eq!(names(&v), ["Later.md", "Named.md", "Other.md"]);
+    v.set_text(plan, "---\naliases: [Draft]\n---\nthe plan itself".into());
+    assert_eq!(names(&v), ["Named.md", "Other.md"]);
+    assert_eq!(count(), (at.0, at.1 + 2));
+    // a note that came: searched; the list as a search from scratch has it
+    dir.write("New.md", "plans");
+    v.rescan();
+    let kept = names(&v);
+    assert_eq!(kept, ["Named.md", "New.md", "Other.md"]);
+    // (asked for another note, then for this one again: searched from scratch)
+    v.unlinked_mentions(Path::new("Other.md"), "Other");
+    assert_eq!(names(&v), kept);
+}
+
+/// A search kept for its query is brought up to date note by note: an edit searches the note
+/// edited again and no other, a note that comes is searched, one that goes is left out, and
+/// what it holds is what a search from scratch finds (PERFPLAN step 2.5). A note with more
+/// text than may be searched in a frame waits for a search on a thread, the others stay; a
+/// search of the copy of the notes (on a thread) takes the edits made meanwhile the same way.
+#[test]
+fn a_kept_search_is_brought_up_to_date_note_by_note() {
+    use crate::test_hooks::{NOTES_SEARCHED, VAULT_SCANS};
+    let dir = Dir::new(
+        "search-kept",
+        &[
+            ("Apple.md", "red"),
+            ("B.md", "one apple\nno\nApple pie\napple tree\napple four"),
+            ("C.md", "pear"),
+        ],
+    );
+    let mut v = dir.open();
+    let fresh = |v: &Vault| Found::of(v, Needle::new("apple")).notes().to_vec();
+    let mut found = Found::of(&v, Needle::new("apple"));
+    assert_eq!(found.query(), "apple");
+    let shown: Vec<(String, Option<Vec<String>>)> = found
+        .notes()
+        .iter()
+        .map(|s| (rel_str(&s.rel), s.lines.clone()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Apple.md".to_string(), Some(vec![])),
+            (
+                "B.md".to_string(),
+                Some(vec![
+                    "one apple".to_string(),
+                    "Apple pie".into(),
+                    "apple tree".into()
+                ])
+            ),
+            ("C.md".to_string(), None),
+        ]
+    );
+    assert_eq!(found.update(&v, usize::MAX), Update::Same);
+    let at = (VAULT_SCANS.get(), NOTES_SEARCHED.get());
+    v.set_text(Path::new("C.md"), "an apple".into());
+    assert_eq!(found.update(&v, usize::MAX), Update::Notes(vec![2]));
+    assert_eq!((VAULT_SCANS.get(), NOTES_SEARCHED.get()), (at.0, at.1 + 1));
+    assert_eq!(found.update(&v, usize::MAX), Update::Same);
+    assert_eq!(found.notes(), fresh(&v));
+    // more than may be searched here: the note waits, as it was, for a search on a thread;
+    // the others stay
+    let at = (VAULT_SCANS.get(), NOTES_SEARCHED.get());
+    v.set_text(Path::new("B.md"), "apple, no more".into());
+    assert_eq!(found.update(&v, 0), Update::Notes(vec![1]));
+    assert_eq!(found.waiting(), [1]);
+    assert!(found.notes()[1].waiting());
+    assert_eq!(
+        found.notes()[1].lines.as_ref().map(Vec::len),
+        Some(3),
+        "as it was"
+    );
+    assert_eq!(
+        (VAULT_SCANS.get(), NOTES_SEARCHED.get()),
+        at,
+        "nothing searched"
+    );
+    assert_eq!(
+        found.update(&v, 0),
+        Update::Same,
+        "waits, not searched again"
+    );
+    let job = found.job(&v, &found.waiting());
+    assert_eq!(
+        NOTES_SEARCHED.get(),
+        at.1 + 1,
+        "the note, counted where begun"
+    );
+    assert_eq!(found.notes()[2], fresh(&v)[2]);
+    let done = std::thread::spawn(move || job.run())
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.take(done), [1]);
+    assert!(found.waiting().is_empty());
+    assert_eq!(found.notes(), fresh(&v));
+    // what a search on a thread found of a text edited since is not taken
+    v.set_text(Path::new("B.md"), "apple pie".into());
+    assert_eq!(found.update(&v, 0), Update::Notes(vec![1]));
+    let job = found.job(&v, &found.waiting());
+    v.set_text(Path::new("B.md"), "no".into());
+    assert_eq!(found.update(&v, 0), Update::Notes(vec![1]));
+    assert_eq!(found.take(job.run().unwrap()), Vec::<usize>::new());
+    assert_eq!(found.waiting(), [1]);
+    assert_eq!(
+        found.take(found.job(&v, &found.waiting()).run().unwrap()),
+        [1]
+    );
+    assert_eq!(found.notes(), fresh(&v));
+    let at = (VAULT_SCANS.get(), NOTES_SEARCHED.get());
+    // a note came, one went
+    dir.write("Ab.md", "APPLE");
+    fs::remove_file(dir.0.join("Apple.md")).unwrap();
+    let revs: Vec<u64> = v.notes.iter().map(|n| n.rev).collect();
+    v.rescan();
+    // (the scan reads again what it cannot be sure of: a file written in the last moments)
+    let other = v.notes.iter().filter(|n| !revs.contains(&n.rev)).count();
+    assert!(other >= 1, "the note that came");
+    assert_eq!(found.update(&v, usize::MAX), Update::List);
+    assert_eq!(found.notes(), fresh(&v));
+    assert_eq!(
+        NOTES_SEARCHED.get(),
+        at.1 + other,
+        "the notes read anew alone"
+    );
+    // searched on a thread from a copy, edited meanwhile: the edit is taken in
+    let texts = v.texts(None);
+    v.set_text(Path::new("C.md"), "pear".into());
+    let again = v.texts(Some(texts.clone()));
+    assert_eq!(
+        (again.len(), again.shared(&texts)),
+        (3, 2),
+        "the edited note copied anew"
+    );
+    let job = SearchJob::new("apple", again);
+    v.set_text(Path::new("B.md"), "no more".into());
+    let mut done = std::thread::spawn(move || job.run())
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.update(&v, usize::MAX), Update::Notes(vec![1]));
+    assert_eq!(done.notes(), fresh(&v));
+    // a job let go of stops
+    let job = SearchJob::new("apple", v.texts(None));
+    drop(job.wanted());
+    assert!(job.run().is_none());
+}
+
+/// A search kept for one vault is not taken for another one of the same folder, opened after
+/// its notes changed: its state (`Vault::made_from`) is no other vault's.
+#[test]
+fn a_search_is_not_taken_for_another_vault_of_the_same_folder() {
+    let dir = Dir::new("search-two", &[("A.md", "apple"), ("B.md", "pear")]);
+    let one = dir.open();
+    let mut found = Found::of(&one, Needle::new("apple"));
+    dir.write("A.md", "pear");
+    dir.write("B.md", "apple");
+    let two = dir.open();
+    assert_ne!(found.update(&two, usize::MAX), Update::Same);
+    assert_eq!(found.notes(), Found::of(&two, Needle::new("apple")).notes());
+}
+
 #[test]
 fn search_finds_names_and_lines_and_is_made_anew_after_an_edit() {
     let dir = Dir::new(

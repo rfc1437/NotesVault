@@ -34,6 +34,76 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// The unlinked mentions of one note, as `Vault::unlinked_mentions` keeps them.
+pub(super) struct Mentions {
+    /// the note they are of
+    of: PathBuf,
+    /// its name, in lower case
+    needle: super::Needle,
+    /// every note as it was searched for the name, in the order of `notes`: its path, its
+    /// text (`Note::rev`) and whether it has the name (the note `of` itself: never)
+    notes: Vec<(PathBuf, u64, bool)>,
+    /// the state of the vault it was last brought up to date with
+    made: super::Made,
+    /// the state of the links it left out the notes linking with (`Vault::made_of`)
+    links: Option<super::Made>,
+    found: Rc<Vec<usize>>,
+}
+
+impl Mentions {
+    /// Search the notes of `notes` whose text or path is not as it was searched (all of
+    /// them, the first time) for the name, but the note it is of. Whether what has the
+    /// name changed. `one_by_one`: counted as notes searched (else the caller counted a
+    /// search of the vault).
+    fn update(&mut self, notes: &[Note], one_by_one: bool) -> bool {
+        let Mentions {
+            of,
+            needle,
+            notes: seen,
+            ..
+        } = self;
+        let search = |n: &Note| {
+            #[cfg(any(test, feature = "test-hooks"))]
+            if one_by_one {
+                crate::test_hooks::bump(&crate::test_hooks::NOTES_SEARCHED);
+            }
+            #[cfg(not(any(test, feature = "test-hooks")))]
+            let _ = one_by_one;
+            n.rel != *of && needle.in_text(&n.text)
+        };
+        // (the same notes in the same order, as after an edit: each compared in its place)
+        if seen.len() == notes.len() && seen.iter().zip(notes).all(|(s, n)| s.0 == n.rel) {
+            let mut changed = false;
+            for (s, n) in seen.iter_mut().zip(notes).filter(|(s, n)| s.1 != n.rev) {
+                s.1 = n.rev;
+                if n.rel != *of {
+                    let names = search(n);
+                    changed |= names != s.2;
+                    s.2 = names;
+                }
+            }
+            return changed;
+        }
+        let had: HashMap<&Path, (u64, bool)> = seen
+            .iter()
+            .map(|(rel, rev, names)| (rel.as_path(), (*rev, *names)))
+            .collect();
+        let now: Vec<(PathBuf, u64, bool)> = notes
+            .iter()
+            .map(|n| {
+                let names = match had.get(n.rel.as_path()) {
+                    Some((rev, names)) if *rev == n.rev => *names,
+                    _ => search(n),
+                };
+                (n.rel.clone(), n.rev, names)
+            })
+            .collect();
+        drop(had);
+        *seen = now;
+        true
+    }
+}
+
 impl Vault {
     /// The note or file a link to `target` means, if any.
     pub fn resolve(&self, target: &str) -> Option<PathBuf> {
@@ -220,38 +290,55 @@ impl Vault {
         seen
     }
     /// The notes that name the note at `rel` without linking to it (where they stand in
-    /// `notes`). Worked out once for a note and a state of the vault, like `search_hits`.
+    /// `notes`): whose text has `name`, case aside. Each note is searched for the name once,
+    /// and again only when its text changed: an edit of the note at `rel` itself searches
+    /// nothing (it is not among them). Which of them link to it is asked of the backlinks.
     pub fn unlinked_mentions(&self, rel: &Path, name: &str) -> Rc<Vec<usize>> {
         let mut cache = self.mention_cache.borrow_mut();
-        if let Some((made, of, found)) = &*cache
-            && *made == self.made_from()
-            && of == rel
-        {
-            return found.clone();
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        crate::test_hooks::MENTION_SCANS.with(|scans| scans.set(scans.get() + 1));
-        #[cfg(any(test, feature = "test-hooks"))]
-        crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
+        let made = self.made_from();
         let name = name.to_lowercase();
-        let back = self.back_index();
-        let linked: HashSet<usize> = back.get(rel).into_iter().flatten().copied().collect();
-        let found: Vec<usize> = self
-            .notes
-            .iter()
-            .enumerate()
-            .filter(|(i, o)| {
-                o.rel != rel && !linked.contains(i) && o.text.to_lowercase().contains(&name)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        let found = Rc::new(found);
-        *cache = Some((self.made_from(), rel.to_path_buf(), found.clone()));
-        found
+        let kept = cache
+            .as_mut()
+            .filter(|m| m.of == rel && m.needle.query() == name);
+        let m = match kept {
+            Some(m) if m.made == made => return m.found.clone(),
+            Some(m) => m,
+            None => {
+                #[cfg(any(test, feature = "test-hooks"))]
+                crate::test_hooks::MENTION_SCANS.with(|scans| scans.set(scans.get() + 1));
+                #[cfg(any(test, feature = "test-hooks"))]
+                crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
+                cache.insert(Mentions {
+                    of: rel.to_path_buf(),
+                    needle: super::Needle::new(&name),
+                    notes: vec![],
+                    made,
+                    links: None,
+                    found: Rc::default(),
+                })
+            }
+        };
+        let changed = m.update(&self.notes, !m.notes.is_empty());
+        let links = self.made_of(LINKS);
+        if changed || m.links != Some(links) {
+            let back = self.back_index();
+            let linked: HashSet<usize> = back.get(rel).into_iter().flatten().copied().collect();
+            m.found = Rc::new(
+                m.notes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, (_, _, names))| *names && !linked.contains(i))
+                    .map(|(i, _)| i)
+                    .collect(),
+            );
+            m.links = Some(links);
+        }
+        m.made = made;
+        m.found.clone()
     }
     /// The notes a search for `q` (lower case) finds, each with its first three matching
-    /// lines as they are shown. Worked out once for a query and a state of the vault: the
-    /// search panel is drawn on every frame.
+    /// lines as they are shown (`note_lines`). Worked out once for a query and a state of the
+    /// vault.
     pub fn search_hits(&self, q: &str) -> Rc<Vec<(usize, Vec<String>)>> {
         let mut cache = self.search_cache.borrow_mut();
         if let Some((made, query, found)) = &*cache
@@ -262,19 +349,13 @@ impl Vault {
         }
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
-        let mut found = vec![];
-        for (i, n) in self.notes.iter().enumerate() {
-            let hits: Vec<String> = n
-                .text
-                .lines()
-                .filter(|l| l.to_lowercase().contains(q))
-                .take(3)
-                .map(|l| l.trim().chars().take(140).collect())
-                .collect();
-            if !hits.is_empty() || n.name.to_lowercase().contains(q) {
-                found.push((i, hits));
-            }
-        }
+        let needle = super::Needle::new(q);
+        let found: Vec<(usize, Vec<String>)> = self
+            .notes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| Some((i, super::note_lines(&needle, &n.name, &n.text)?)))
+            .collect();
         let found = Rc::new(found);
         *cache = Some((self.made_from(), q.to_string(), found.clone()));
         found
@@ -293,16 +374,21 @@ impl Vault {
         crate::test_hooks::LINE_SEARCHES.with(|n| n.set(n.get() + 1));
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
+        let needle = super::Needle::new(q);
         let mut found = vec![];
         for (i, n) in self.notes.iter().enumerate() {
-            let hits: Vec<(usize, String)> = n
-                .text
-                .split('\n')
-                .enumerate()
-                .filter(|(_, l)| l.to_lowercase().contains(q))
-                .map(|(k, l)| (k, l.trim().chars().take(140).collect()))
-                .collect();
-            if !hits.is_empty() || n.name.to_lowercase().contains(q) {
+            // (a line that has the query is in a text that has it)
+            let hits: Vec<(usize, String)> = if needle.in_text(&n.text) {
+                n.text
+                    .split('\n')
+                    .enumerate()
+                    .filter(|(_, l)| needle.in_text(l))
+                    .map(|(k, l)| (k, l.trim().chars().take(140).collect()))
+                    .collect()
+            } else {
+                vec![]
+            };
+            if !hits.is_empty() || needle.in_text(&n.name) {
                 found.push((i, hits));
             }
         }

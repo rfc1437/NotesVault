@@ -57,7 +57,7 @@ impl Window {
         (texts, copied)
     }
 
-    fn click(&mut self, app: &mut App, pos: Pos2) {
+    pub(super) fn click(&mut self, app: &mut App, pos: Pos2) {
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

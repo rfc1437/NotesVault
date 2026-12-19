@@ -390,6 +390,7 @@ impl eframe::App for App {
                 });
             self.left_w = r.response.rect.width();
         }
+        self.searched.end_pass();
 
         // ---- right sidebar ----
         if self.right {
@@ -1615,42 +1616,7 @@ impl App {
                         );
                         return;
                     }
-                    egui::ScrollArea::vertical()
-                        .id_salt("search")
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            let found = self.core.vault.search_hits(&q);
-                            for (i, hits) in found.iter() {
-                                let n = &self.core.vault.notes()[*i];
-                                if link_label(ui, bold(RichText::new(&n.name).size(14.0))).clicked()
-                                {
-                                    acts.push(Act::Open(n.rel.clone(), false));
-                                }
-                                for h in hits {
-                                    egui::Frame::new()
-                                        .fill(p.bg)
-                                        .corner_radius(4.0)
-                                        .inner_margin(6.0)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            if link_label(
-                                                ui,
-                                                RichText::new(h).size(12.5).color(p.muted),
-                                            )
-                                            .clicked()
-                                            {
-                                                acts.push(Act::Open(n.rel.clone(), false));
-                                            }
-                                        });
-                                }
-                                ui.add_space(8.0);
-                            }
-                            if found.is_empty() {
-                                ui.label(
-                                    RichText::new(crate::i18n::tr("No matches.")).color(p.muted),
-                                );
-                            }
-                        });
+                    self.searched.ui(ui, &self.core.vault, &q, p, acts);
                 }
             });
     }

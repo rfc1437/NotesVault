@@ -37,6 +37,13 @@ thread_local! {
     // unlinked mentions, the tags and their names, the properties a base can show. Once per
     // change of the vault, never per frame or keystroke (PERFPLAN R2).
     pub static VAULT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Notes searched one by one for a query, or for the name of the note whose unlinked
+    // mentions are shown, where a kept result is brought up to date with the notes changed
+    // (`vault::Found::update`, `Vault::unlinked_mentions`): a search of the whole vault counts
+    // as a vault scan, not here.
+    pub static NOTES_SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Results of the search panel drawn by the window (a note found, with its lines).
+    pub static SEARCH_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Notes searched for the lines that link to another (`Vault::link_lines`).
     pub static LINK_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Views of a base computed (`bases::run`), and bases read from their YAML (`Base::parse`).
@@ -486,6 +493,8 @@ pub struct Work {
     pub chart_layouts: usize,
     pub svg_rasters: usize,
     pub svg_jobs: usize,
+    pub notes_searched: usize,
+    pub search_rows: usize,
 }
 
 impl Work {
@@ -503,6 +512,8 @@ impl Work {
             chart_layouts: CHART_LAYOUTS.get(),
             svg_rasters: SVG_RASTERS.get(),
             svg_jobs: SVG_JOBS.get(),
+            notes_searched: NOTES_SEARCHED.get(),
+            search_rows: SEARCH_ROWS.get(),
         }
     }
 
@@ -521,6 +532,8 @@ impl Work {
             chart_layouts: now.chart_layouts - self.chart_layouts,
             svg_rasters: now.svg_rasters - self.svg_rasters,
             svg_jobs: now.svg_jobs - self.svg_jobs,
+            notes_searched: now.notes_searched - self.notes_searched,
+            search_rows: now.search_rows - self.search_rows,
         }
     }
 

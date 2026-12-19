@@ -19,6 +19,7 @@ mod bases;
 mod files;
 mod read;
 mod recover;
+mod search;
 #[cfg(test)]
 mod tests;
 mod write;
@@ -26,6 +27,7 @@ mod write;
 pub use bases::{IndexJob, IndexTicket};
 pub use read::{LinkTo, SearchLines};
 pub use recover::{Keeping, Spare};
+pub use search::{Found, Needle, SearchJob, Seen, Texts, Update, Wanted, note_lines};
 pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
 
 /// For `Vault::made_of`.
@@ -35,6 +37,12 @@ pub const LINKS: usize = 2;
 
 /// What a cache made from the notes and files was made from (see `Vault::made_from`).
 pub type Made = (u64, usize, usize);
+
+/// A number for `Vault::data_gen` that no vault had before.
+fn next_gen() -> u64 {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 /// How a link is written once files have moved, `None` for one that stays as it is
 /// (`Vault::retargeter`).
@@ -137,7 +145,7 @@ type Tree = HashMap<PathBuf, crate::note::Folder>;
 /// The notes that link to each file, by where they stand in `notes` (`Vault::back_cache`).
 type Backlinks = HashMap<PathBuf, Vec<usize>>;
 /// The notes a search finds, each with its first matching lines (`Vault::search_cache`).
-type Found = Vec<(usize, Vec<String>)>;
+type Hits = Vec<(usize, Vec<String>)>;
 
 /// A cache of the vault: what it was made from, and what was made.
 type Cache<T> = RefCell<Option<T>>;
@@ -286,7 +294,9 @@ pub struct Vault {
     /// to be stopped (`keep_copies`): each stands for its text the next time too, while its
     /// file holds it (no second one is made of the same text). Each names its vault.
     spares: Vec<Spare>,
-    /// bumped whenever note contents or the file list change
+    /// bumped whenever note contents or the file list change: to a number no vault had before
+    /// (`next_gen`), so what was made from another vault, also of the same folder, is not
+    /// taken for this one's
     data_gen: u64,
     /// (kept by what reads it, `base_index`: also one that only draws, and cannot change the vault)
     index_cache: Cache<(Made, std::sync::Arc<crate::bases::expr::Index>)>,
@@ -308,10 +318,10 @@ pub struct Vault {
     names_cache: Cache<(Made, Rc<Vec<String>>)>,
     link_cache: Cache<(Made, Rc<crate::index::LinkIndex>)>,
     back_cache: Cache<(Made, Rc<Backlinks>)>,
-    /// the notes that name the given note without linking to it (where they stand in `notes`)
-    mention_cache: Cache<(Made, PathBuf, Rc<Vec<usize>>)>,
+    /// the notes that name the given note without linking to it (`unlinked_mentions`)
+    mention_cache: Cache<read::Mentions>,
     /// the notes a search finds, each with its first matching lines
-    search_cache: Cache<(Made, String, Rc<Found>)>,
+    search_cache: Cache<(Made, String, Rc<Hits>)>,
     /// the same, each matching line with its number (`search_lines`)
     lines_cache: Cache<(Made, String, Rc<SearchLines>)>,
     /// where each note stands in `notes`, and how long that list was when this was read
@@ -349,7 +359,7 @@ impl Default for Vault {
             snaps_made: Default::default(),
             held: HashSet::new(),
             spares: vec![],
-            data_gen: 0,
+            data_gen: next_gen(),
             index_cache: Default::default(),
             index_touched: Default::default(),
             index_jobs: Default::default(),
@@ -649,7 +659,7 @@ impl Vault {
     /// Everything may be another thing now (the vault was read again): all that is made from
     /// the notes and files is made anew.
     fn changed_all(&mut self) {
-        self.data_gen += 1;
+        self.data_gen = next_gen();
         self.shape_gen.iter_mut().for_each(|g| *g += 1);
         *self.index_touched.get_mut() = None;
     }
@@ -675,7 +685,7 @@ impl Vault {
     /// The text of this one note changed, and nothing else: what is made from the notes is
     /// made anew, and the index for Bases only as far as this note goes.
     fn edited(&mut self, rel: &Path) {
-        self.data_gen += 1;
+        self.data_gen = next_gen();
         // (once for a run of edits of the same note, as typing is)
         if let Some(touched) = self.index_touched.get_mut()
             && touched.last().is_none_or(|last| last.as_path() != rel)
@@ -687,13 +697,14 @@ impl Vault {
     /// The file at `rel`, which is no note, changed on disk: Bases list it with its size and
     /// times, which are other ones now (only its row is read anew).
     fn file_changed(&mut self, rel: &Path) {
-        self.data_gen += 1;
+        self.data_gen = next_gen();
         if let Some(touched) = self.index_touched.get_mut() {
             touched.push(rel.to_path_buf());
         }
     }
 
-    /// What the caches made from the notes and files depend on: any edit, and the lists.
+    /// What the caches made from the notes and files depend on: any edit, and the lists. No
+    /// other vault ever has the same.
     pub fn made_from(&self) -> Made {
         (self.data_gen, self.notes.len(), self.files.len())
     }

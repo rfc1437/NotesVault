@@ -1884,6 +1884,7 @@ static DE: &[(&str, &str)] = &[
     ),
     ("Search results", "Suchergebnisse"),
     ("Search the web with {}: {}", "Im Web suchen mit {}: {}"),
+    ("Searching…", "Wird gesucht…"),
     ("Search…", "Suchen …"),
     ("Select All", "Alles auswählen"),
     ("Select a command…", "Befehl auswählen …"),

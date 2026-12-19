@@ -12,6 +12,18 @@ Search finds text in all notes of the vault.
 
 Each result is a note with the first lines that match.
 
+## While you type
+
+In a large vault (more than some 256 KB of notes) the search runs in the background: the panel
+says *Searching…* until the results are there, and you can go on typing meanwhile. Each letter
+starts a new search at once; the one before stops. The results stay as they are while you edit
+notes: only the notes that changed are searched again, so the list follows your edits, renames,
+deletions and files changed outside the app. A very large note (more than some 256 KB) is
+searched again in the background: until it is done, its result says *Searching…* in place of
+its lines.
+
+This is the window's; the terminal app searches in place after each change.
+
 ## What is found
 
 - A note matches if a line of it, or its name, contains exactly what you typed. Several words

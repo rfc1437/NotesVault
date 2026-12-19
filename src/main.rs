@@ -22,6 +22,7 @@ mod panes;
 mod props;
 mod scripts;
 mod scroll;
+mod search;
 mod seen;
 mod svg;
 mod sys;
@@ -421,6 +422,8 @@ struct App {
     vault_prefs: Option<vaults::VaultPrefsForm>,
     vault_prefs_opened: u64,
     search: String,
+    /// what the search panel found for `search` (`search::Search`)
+    searched: search::Search,
     focus_search: bool,
     palette: Option<(PKind, String, usize)>,
     canvas_pos: Vec2,
@@ -598,6 +601,7 @@ impl App {
             vault_prefs: None,
             vault_prefs_opened: 0,
             search: String::new(),
+            searched: search::Search::default(),
             focus_search: false,
             palette: None,
             canvas_pos: Vec2::ZERO,

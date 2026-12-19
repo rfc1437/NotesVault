@@ -224,8 +224,9 @@ fn the_panels_at_rest_scan_no_note() {
 }
 
 /// A keystroke in a note searches no other note (R2): neither the search of the left
-/// sidebar nor the unlinked mentions, which the edited note cannot change. Today each runs
-/// over the whole vault again (C1), and the index of Bases looks at the file of the note (B2).
+/// sidebar, which searches the edited note again and keeps what it found in the others
+/// (PERFPLAN step 2.5), nor the unlinked mentions, which the edited note cannot change (step
+/// 2.6; each ran over the whole vault again before, C1).
 #[test]
 fn a_keystroke_scans_no_vault() {
     let _still = Still::new();
@@ -255,11 +256,84 @@ fn a_keystroke_scans_no_vault() {
     // (beyond what the same two frames do at rest: `a_frame_at_rest_touches_no_file`,
     // `a_base_at_rest_is_not_run_again`)
     let more = |of: fn(&Work) -> usize| of(&work) - of(&rest);
-    // PERFPLAN steps 2.5 and 2.6: 0 (one search, one search for unlinked mentions)
-    assert_eq!(more(|w| w.vault_scans), 2, "{work:?}, at rest {rest:?}");
+    assert_eq!(more(|w| w.vault_scans), 0, "{work:?}, at rest {rest:?}");
+    // the edited note, searched again for the query (the mentions: not at all)
+    assert_eq!(more(|w| w.notes_searched), 1, "{work:?}, at rest {rest:?}");
     // (the row of the edited note in the index of Bases takes its times from what the vault
     // knows of its file: PERFPLAN step 1.3)
     assert_eq!(work.file_calls(), 0, "{work:?}, at rest {rest:?}");
+}
+
+/// A vault of `n` notes that each have "apple" on a line of their own, and the window with the
+/// search panel open (nothing typed yet) and the first note open.
+fn apples(name: &str, n: usize) -> (Vault, App) {
+    let notes: Vec<(String, Vec<u8>)> = (0..n)
+        .map(|i| {
+            let text = format!("# Note {i}\n\nAn apple, a pear.\nAnother apple.\n");
+            (format!("Note {i:03}.md"), text.into_bytes())
+        })
+        .collect();
+    let files: Vec<(&str, &[u8])> = notes
+        .iter()
+        .map(|(f, t)| (f.as_str(), t.as_slice()))
+        .collect();
+    let (vault, mut app) = Vault::open(name, &files);
+    app.open(PathBuf::from("Note 000.md"), false);
+    app.left = true;
+    app.left_view = LeftView::Search;
+    (vault, app)
+}
+
+/// Each change of the query begins one search of the vault, on a thread where the vault is
+/// not small (counted in the frame that begins it), and none follows at rest or for a
+/// keystroke in a note, which searches that note alone (PERFPLAN step 2.5; each letter
+/// searched the vault in its frame before, and each keystroke in a note once more, C1).
+#[test]
+fn a_query_is_searched_once_per_change_on_a_thread() {
+    let _still = Still::new();
+    let _thread = crate::search::in_frame_up_to(0);
+    let (_vault, mut app) = apples("counts-search", 30);
+    let ctx = egui::Context::default();
+    at_rest(&mut app, &ctx, 1);
+    for (i, query) in ["a", "ap", "app", "ap", "pear"].into_iter().enumerate() {
+        app.search = query.into();
+        let before = Work::now();
+        window_frame(&mut app, &ctx, vec![]);
+        assert_eq!(before.since().vault_scans, 1, "{query}: begun in its frame");
+        if i % 2 == 0 {
+            // (the next change comes while this one is searched for: it is let go of)
+            continue;
+        }
+        let work = at_rest(&mut app, &ctx, 3);
+        assert_eq!(work.vault_scans, 0, "{query}, at rest: {work:?}");
+    }
+    let rel = PathBuf::from("Note 000.md");
+    app.apply(Act::StartEdit(rel.clone(), 2, 1), &ctx);
+    at_rest(&mut app, &ctx, 1);
+    let before = Work::now();
+    window_frame(&mut app, &ctx, vec![egui::Event::Text("x".into())]);
+    window_frame(&mut app, &ctx, vec![]);
+    let work = before.since();
+    assert!(app.core.vault.note(&rel).unwrap().text.contains("pear.x"));
+    assert_eq!((work.vault_scans, work.notes_searched), (0, 1), "{work:?}");
+}
+
+/// The search panel draws the results in sight (and the first and the last), not all of them
+/// (PERFPLAN step 2.5; all were drawn in every frame before, C1).
+#[test]
+fn the_search_panel_draws_the_results_in_sight() {
+    let _still = Still::new();
+    let (_vault, mut app) = apples("counts-search-rows", 300);
+    app.search = "apple".into();
+    let ctx = egui::Context::default();
+    // (the results out of sight are measured in the frames the panel asks for)
+    for _ in 0..10 {
+        window_frame(&mut app, &ctx, vec![]);
+    }
+    let work = at_rest(&mut app, &ctx, 3);
+    // 900 points of a window, some 120 points a result
+    assert!(work.search_rows <= 3 * 12, "{work:?}");
+    assert!(work.search_rows >= 3 * 5, "{work:?}");
 }
 
 /// Autosave writes from the frame's tick (D2): it reads the file (whether another program

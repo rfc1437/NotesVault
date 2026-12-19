@@ -492,6 +492,9 @@ mod frame_counts;
 mod disk_out_of_drawing;
 // a base computed once per change, its rows in sight drawn (PERFPLAN.md, step 2.1, 2.2)
 mod bases_once;
+// the search panel kept per query and brought up to date per change, on a thread where the
+// vault is not small (PERFPLAN.md, step 2.5)
+mod search_panel;
 // the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
 #[cfg(feature = "timing-tests")]
 mod perf_bench;

@@ -331,7 +331,8 @@ looks right.
   `content::facts`, and the window's own places that a frame reaches),
   `VAULT_SCANS` (search, unlinked mentions, tags, tag names, the properties a base offers),
   `LINK_LINES`, `BASE_RUNS`, `BASE_PARSES`, `BLOCKS_DRAWN` (top-level blocks in
-  `md::render`). Compiled only for tests, as the others.
+  `md::render`); later `NOTES_SEARCHED` (a note searched again for a kept result) and
+  `SEARCH_ROWS` (results drawn), step 2.5. Compiled only for tests, as the others.
 - **Guards** in `src/extras/review_tests/frame_counts.rs`, in the default run. Each asserts
   today's number and names the step that turns it into its target; that step changes the
   number in the test:
@@ -345,7 +346,9 @@ looks right.
   | scans of all properties per frame (each base shown) | 0 (was 1 a base) | 0 | 2.1 |
   | Mermaid charts parsed and laid out per frame, at rest and in a drag of the width | 0 (was 1 a chart) | 0 | 2.3 |
   | SVG rasters per frame, at rest and in a drag of the width | 0 in a frame; on the pool once per picture and step reached, never drawn from a smaller raster when the pool keeps up (was every picture at each width, in the frame) | 0 / per step | 2.4 |
-  | vault scans per keystroke, Search and Backlinks open | 2 | 0 | 2.5, 2.6 |
+  | vault scans per keystroke, Search and Backlinks open | 0 (was 2; the edited note searched again, once) | 0 | 2.5, 2.6 |
+  | searches per change of the query, Search open | 1, begun on a thread from 256 KiB of notes (was 1 in each frame of the change) | 1 | 2.5 |
+  | search results drawn per frame, 300 found | those in sight (was all) | in sight | 2.5 |
   | vault scans per frame, Tags open | 1 | 0 | 2.7 |
   | link lines per frame, Backlinks open | one per linking note | 0 | 2.8 |
   | top-level blocks laid out per frame, 400 paragraphs | all (400; 801 in reading) | visible | 3.3 |
@@ -828,6 +831,192 @@ start, unused now for `.svg`, once on the pool). Pictures in a note are rasteris
 visible or not (on the pool), until step 3.3 culls them. A file deleted and made again at the
 same path outside the app keeps what was held of it (its bytes in egui's file loader, its
 rasters): the rescan does not report a path it finds again as changed (so at HEAD before).
+
+#### Built (2.5, 2.6)
+
+- **Matching** (`notes_core::vault::Needle`): the query lowered once; a text is matched as
+  `text.to_lowercase().contains(query)` was, without the copy: ASCII bytes compared
+  case-blind where text and query allow it, else over the text's characters each lowered by
+  `char::to_lowercase`, which is `str::to_lowercase` for all of Unicode but `Σ` (final
+  sigma); a text with `Σ` is lowered whole, as before. Both ways are one pass (KMP with the
+  query's failure table): linear in the text, whatever repeats. The panel, the terminal
+  (`search_hits`, `search_lines`) and unlinked mentions use it.
+- **2.5 Result kept by query** (`vault::Found`): per note found its path, revision
+  (`Note::rev`, one per text a note takes), name and lines. `Found::update` against the
+  vault: nothing changed (`made_from`, which no other vault has, also not one of the same
+  folder: `data_gen` from a counter of the process), `Same`; else each note whose revision
+  changed is searched again (`Notes`), a note added, renamed, moved or removed reorders the
+  list (`List`). Notes are searched in the frame up to 256 KiB of their text (`IN_FRAME`);
+  the rest that changed (a large note edited, a reread) wait (`Seen::waiting`) and are
+  searched on the pool (`Found::job`, the texts of those notes alone; `Found::take` takes
+  what it found for each note that still waits with the text it searched): each note with
+  each of its texts once — a search going on is kept for the others when one of its notes is
+  edited, and that note alone is searched again (the panel keeps which text of which note a
+  search has); a search none of whose notes still waits is let go of. Meanwhile such a note
+  says *Searching…* where its lines go, never its lines of before (R5); the other results
+  stay. Every change thus reaches it: an edit, a save (nothing), a rename or move, a
+  trash, a file made or changed outside (watcher, rescan), a reread; another query or vault
+  drops it.
+- **2.5 On a thread** (`src/search.rs`, `vault::SearchJob`): a query whose notes hold at
+  most 256 KiB is searched in the frame; else the notes' texts are shared with a job
+  (`Vault::texts`, `Arc`s kept by path and revision between searches, so only notes changed
+  since are copied, held while the panel is drawn) and searched on the pool
+  (`loads::Load`). Meanwhile the panel says *Searching…* in 120 px of its own, nothing of an
+  earlier result. Each change of the query begins its search in that frame (no timer); the
+  one before is dropped and stops at its next note (`Wanted`). A result is taken only for
+  the query it was begun for, and in the frame it comes in it is brought up to date with the
+  edits made meanwhile (`Found::update`, by revision) before it is drawn. The field is not
+  touched: what is typed goes in as before.
+- **2.5 Rows in sight** (`search::List`): the results in the clip rectangle are drawn, the
+  ones between passed over in their room. That room is a function of the result, the width
+  and the scale alone, never read back from where drawing ended: its texts laid out as the
+  label lays them out (`galleys`), or, not measured yet, one row a text (`Guess`), taken up
+  to a whole number of the screen's pixels (`pixels`; a sixteenth of a pixel over counts as
+  none, what `f32` sums leave). Places in the list and the offset are counted in whole
+  pixels below the pixel egui puts the top of its content on (as egui rounds an offset), so
+  every result begins on a pixel, sums are exact at any length, and a result that does not
+  move in the list is painted on the same pixels. Allowed difference from before: a result
+  takes up to one pixel more than it did (its room rounded up), which nobody sees. The width
+  is the one the scroll area will give its content (`inner_width`: egui's rounding of its
+  edges to whole pixels), reckoned before it is entered. In every frame, before the scroll
+  area is entered: (i) the result at the top of the view (`Anchor`: its note, how many
+  pixels into it the view begins) and every result down to the bottom of the view are
+  measured at this frame's width and scale (where the list ends above the bottom of the
+  view, the results up from its end too); (ii) where the view begins (the offset handed to
+  egui) follows from them: the anchor where it was, unless the end of the list is above the
+  bottom of the view (then the end at the bottom), never past an end of the list handed in
+  the same frame (an offset asked for too); where egui's view is at the end of the list, it
+  stays at the end (also while the thumb of the scroll bar is held there). Nothing but the
+  anchor is carried to the next frame. Where the offset handed lies beyond the bounds egui
+  keeps from the frame before (the list grew above the view), egui's springs past the ends
+  are off for that frame (`KineticScrollStyle::rubber_band`, set on the same `Ui` and set
+  back after), else egui would take it for a pull past the end and spring back; egui
+  clamps it at the end of the frame to this frame's length. (iii) The length changes only
+  by results measured, and while a button is held only below the view (the results below
+  it take their places from the end the list had when it was pressed, never up into the
+  view, to the frame of the release; other results lift that).
+  Which results are in sight is decided once a frame, by one function (`in_sight`), in the
+  screen's pixels: the clip rectangle's edges taken outward to whole pixels, below the pixel
+  egui puts the top of the content on, widened by how far egui's own motion can take the
+  view in the frame (`Motion::reach`); those are measured before the offset is handed (again
+  until none is left unmeasured), and the same list is handed to the drawing, not reckoned
+  there anew, so a result drawn that was not measured before the offset is impossible (a
+  debug assertion).
+  egui moving the view by itself (`Motion`, read from egui's stored scroll state, its target
+  and bounds through `serde` as they are not public) comes in two kinds. Toward an offset
+  (`Motion::aimed`): it springs back from past an end, or heads for an offset it was given
+  (as when a click on a result's text puts the text's cursor in view: egui's label
+  selection, before step 2.5 too); meanwhile the list hands no offset and measures nothing
+  above the view, so that offset keeps its meaning, and a click while results are measured
+  lands where it lands once all are. By a velocity only (coasting after a flick): the list
+  keeps the anchor as at rest, a result above it measured moves the offset by its change,
+  the velocity left alone. Anything that makes the rooms others — other results, another
+  width, another zoom — is one event (`stop`, where `show` finds the rooms invalid): egui's
+  motion ends (target and velocity cleared in the stored state) and the view is brought
+  onto the anchor within the new list in the same frame, never blank. After each frame the anchor is taken from where egui left the view, with
+  the rooms the frame was drawn with, so it is kept across other results by its note, and
+  where its note is not among them taken from the offset. Results are measured 32 a frame
+  besides, nearest the view first, in frames asked of egui until all are, not while a
+  button is held. The first and last results and those next to the one with the keyboard's
+  focus are measured before and drawn, so Tab and Shift+Tab reach what they reached; a
+  result's ids come from its path (`UiBuilder::scope_id`), so a click while results move is
+  its row's.
+- **2.6 Unlinked mentions** (`read::Mentions`): kept per note and name; another note whose
+  revision changed is searched again (only it), the note shown never (its own text does not
+  count); which of them already link to it is filtered anew only when the links change
+  (`made_of(LINKS)`: an alias, a link typed).
+- **Guards** (`frame_counts.rs`): a keystroke with Search and Backlinks open 0 vault scans,
+  1 note searched (was 2 scans); queries `a`, `ap`, `app`, `ap`, `pear` on the thread: 1
+  search each, begun in its frame, 0 at rest; 300 results at rest: 15–36 drawn a frame (was
+  300). Behaviour: `review_tests/search_panel.rs` (*Searching…* on a thread, the field and
+  focus kept; edits made while searching are in the result; the result follows an edit, a
+  save, a rename, a trash, files made and changed outside with a rescan, a reread, another
+  query and another vault, in the frame and on a thread; a click on a result scrolled to
+  opens it; what a thread found drawn in the frames egui is asked for, no other run; a note
+  of 256 KiB and more edited three times: 0 vault scans, the others as they were, the note
+  *Searching…*, then its lines; six such notes waiting after a reread, one edited three
+  times: one note searched for each edit, the search of the others kept),
+  `search::tests` (texts compared where the painter puts them, on whole pixels; every frame
+  of every list test has a result, or that there is none, in sight; results in sight drawn
+  where drawing all draws them (`whole_from`: each found by drawing it as before 2.5, in
+  its room up to whole pixels), at four widths and zooms and six offsets; Tab, Shift+Tab and Enter open what
+  they opened; 3,400 results at 120 % and 150 % come to rest in the frames asked for, also
+  at the end; the width changed at offset 300,000: at most 32 + 30 results laid out a frame,
+  the text at the top of the view where it was, also once all are measured; a thumb dragged
+  and held still: what is in sight and the length do not change, nor after the release; at
+  100, 120 and 150 %, the top of the list unmoved while measured, the thumb dragged to the
+  bottom before all are measured and let go of: the last result in sight, nothing moves in
+  the frames asked for after; another query far down with the same results: the same text
+  at the same place from the first frame, one without the anchor's note never blank; the
+  edge of the panel dragged by 0.7 points a frame with a button held, then a zoom: the result
+  at the top stays, no result laid out at a width other than reckoned; at 120 % with 400
+  notes: `note 22` to `note 2`, `Note 22` in its place in every frame; far down, a button
+  held and a query finding one note done meanwhile: the note in sight from its frame on; 15
+  trackpad deltas past the end and let go of: the end where a list drawn whole puts it in
+  every frame, held past the end, sprung back to the bottom; a click on the title at the
+  top far down while measuring (as before 2.5, egui moves it a few points to put the text's
+  cursor in view): in sight in every frame, landing where the click at rest lands; other
+  results three frames into a spring back at the bottom (`appl`, `note 2`): in sight in
+  every frame; other results while egui heads for the click's offset: the title stays where
+  it is from that frame on; the panel's edge dragged inward while springing back at 100 and
+  120 %: a result in sight in every frame, at rest where a list drawn whole puts it; a
+  touch flick upward through results not measured (`appl` → `apple` far down in 800 notes,
+  the frame after): a text mid-view moves no more from frame to frame than in the one
+  before, beyond a pixel (the pointer drags no list: egui's `DragScroll::OnTouch`); the
+  top of the view on the same pixels in every frame at 100,
+  120 and 150 % after `appl` → `apple` and 260 → 256 points far down; a result's beginning
+  exactly at the top of the view at 100, 120, 125 and 150 %, the panel's edge dragged
+  inward 8 points at a time: the title at the top on the same pixel row in every frame
+  asked for (at 125 % it was a result lower for a frame); and after each of
+  these scenarios at rest, the top and the end painted where a list drawn whole puts them —
+  at the end of 4,000 notes against the last 40 drawn whole, since a list of all drawn
+  whole there is off by what egui's `f32` sums lose, points),
+  core `vault::search::tests` (a needle finds what the lowered text contains, with K,
+  Kelvin, İ, Σ/σ/ς, ß, ﬃ, Å; an ASCII query in steps of at most three times the text's
+  bytes), `vault::tests::a_kept_search_is_brought_up_to_date_note_by_note` (a note over the
+  limit waits; a result for a text edited since not taken),
+  `a_search_is_not_taken_for_another_vault_of_the_same_folder`,
+  `unlinked_mentions_are_searched_again_only_in_other_notes_that_changed`.
+- **Measured** (the machine of "Measured again"; one run before, one after; the machine some
+  12 % slower in the run after: Live at rest 6.0 → 6.8 ms): a letter of the query 203 (263)
+  → 10.2 (12.5) ms, the frame the result comes in 10.6, the frames after 9.6; Search open at
+  rest 27.2 → 7.0 (the note alone 7.3), typing in the note with it 38.4 → 8.9 (Live typing
+  8.6); Hub with Backlinks typing 8.2 → 7.3, at rest 6.8 → 7.2. Off the window's thread: the
+  copy of the texts 1.7 ms, the search 8.3 ms. After the review's fixes (one run, Live at
+  rest 6.6): a letter 9.1 (12.6), the frame the result comes in 12.7, the frames after 9.1,
+  Search at rest 6.8, typing in the note with it 8.8; the search on the thread 8.4 ms. After
+  the second review's fixes (one run, the machine as before the change: Live at rest 6.0): a
+  letter 8.5 (11.6), the frame the result comes in 10.1, the frames after 8.0, Search at
+  rest 6.0 (the note alone 6.3), typing in the note with it 7.7 (Live typing 7.6); Hub with
+  Backlinks typing 6.7; the search on the thread 8.1 ms. After the third (one run, the
+  machine slower: Live at rest 6.6, the note alone 7.2): a letter 9.9 (12.0), the frame the
+  result comes in 13.1, the frames after 9.4, Search at rest 6.8, typing in the note with it
+  9.0 (Live typing 8.5); Hub with Backlinks typing 7.2; the search on the thread 8.6 ms.
+  After the fourth (one run, Live at rest 6.7, the note alone 7.3): a letter 11.5 (12.9),
+  the frame the result comes in 13.2, the frames after 9.5, Search at rest 7.0, typing in
+  the note with it 9.1 (Live typing 8.5); Hub with Backlinks typing 7.2; the search on the
+  thread 8.5 ms. After the fifth (one run, the machine as before the change: Live at rest
+  6.0, the note alone 6.3): a letter 7.8 (11.5), the frame the result comes in 12.2, the
+  frames after 8.1, Search at rest 6.0, typing in the note with it 7.7 (Live typing 7.6);
+  Hub with Backlinks typing 6.8; the search on the thread 8.2 ms. After the sixth (one run,
+  Live at rest 6.0): a letter 8.0 (11.6), the frame the result comes in 12.1, the frames
+  after 8.0, Search at rest 6.0, typing in the note with it 7.7 (Live typing 7.6); Hub with
+  Backlinks typing 6.8; the search on the thread 8.2 ms.
+
+Left: the first search of a large vault copies its texts in the frame (1.7 ms here), a
+reread the texts of the notes searched on the thread. Results not measured yet take a guess,
+which only the scroll bar shows, until they are (32 a frame: some 100 frames for 3,400
+results); a change of the width or zoom measures them all anew so. A frame sums the rooms
+of all results (additions, no layout). Where the list ends above the bottom of the view, the
+view follows the end, not the anchor (as egui would). What a held button keeps out of the
+list's length below the view is given back when it is let go of. While egui springs back
+or heads for an offset, a result not measured that comes into sight at the top is measured
+as it comes (what is below it in sight moves by its change then); coasting is corrected as
+at rest. A note that waits to be searched takes the room
+of one line, and its lines when they come (the results below it move then, as on any edit
+of a note found). Switching notes with Backlinks open still searches the vault for the new
+note's mentions in the frame (once). The terminal searches anew in its loop after each
+change (TUIGAP.md).
 
 ### 3. The note view: one layout per paragraph, then draw only what is visible (A1, A2, A6)
 

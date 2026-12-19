@@ -21,6 +21,10 @@ pub enum Load<T> {
 pub struct Slot<T> {
     state: Mutex<State<T>>,
     changed: Condvar,
+    /// the window was told the job ended (`settle` waits for this, not for the result alone:
+    /// the frame it asks for comes after)
+    #[cfg(test)]
+    told: std::sync::atomic::AtomicBool,
 }
 
 enum State<T> {
@@ -85,14 +89,20 @@ struct Told<T> {
 
 impl<T> Drop for Told<T> {
     fn drop(&mut self) {
-        if let Some(slot) = self.slot.upgrade() {
+        let slot = self.slot.upgrade();
+        if let Some(slot) = &slot {
             let mut state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(*state, State::Waiting) {
                 *state = State::Failed;
             }
-            slot.changed.notify_all();
         }
         self.ctx.request_repaint();
+        if let Some(slot) = slot {
+            let _state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            #[cfg(test)]
+            slot.told.store(true, std::sync::atomic::Ordering::SeqCst);
+            slot.changed.notify_all();
+        }
     }
 }
 
@@ -117,6 +127,8 @@ impl<T: Send + 'static> Load<T> {
         let slot = Arc::new(Slot {
             state: Mutex::new(State::Waiting),
             changed: Condvar::new(),
+            #[cfg(test)]
+            told: std::sync::atomic::AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&slot);
         let ctx = ctx.clone();
@@ -165,7 +177,7 @@ impl<T: Send + 'static> Load<T> {
                 s.borrow_mut().push(Box::new(move || {
                     if let Some(slot) = waited.upgrade() {
                         let mut state = slot.state.lock().unwrap();
-                        while matches!(*state, State::Waiting) {
+                        while !slot.told.load(std::sync::atomic::Ordering::SeqCst) {
                             state = slot.changed.wait(state).unwrap();
                         }
                     }
