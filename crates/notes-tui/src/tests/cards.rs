@@ -111,6 +111,8 @@ fn a_rename_and_a_move_are_followed_by_the_cards_of_open_and_closed_canvases() {
     );
     // the one a tab shows stays held; the other went once its cards were on disk
     assert!(held(&app, "Open.canvas") && !held(&app, "Closed.canvas"));
+    // (the links rewrote in the notes are written in the frame after)
+    app.tick(Instant::now());
     assert!(
         app.core.vault.dirty().is_empty() && app.msg.is_none(),
         "{:?}",

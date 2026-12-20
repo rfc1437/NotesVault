@@ -235,9 +235,7 @@ impl Scripts {
                         kind: "PermissionError".into(),
                         msg: format!("the user did not allow {}()", call.name),
                     };
-                    if !run.tell(&refused) {
-                        run.lost();
-                    }
+                    go_on(core, run, &refused, docs, out);
                 } else {
                     answer(core, run, call, docs, out);
                 }
@@ -306,12 +304,11 @@ impl Scripts {
                                 break;
                             }
                             Some(Err((kind, msg))) => {
-                                if !run.tell(&ToWorker::Raise {
+                                let raise = ToWorker::Raise {
                                     kind: kind.to_string(),
                                     msg,
-                                }) {
-                                    run.lost();
-                                }
+                                };
+                                go_on(core, run, &raise, docs, out);
                                 continue;
                             }
                             None => {}
@@ -326,7 +323,11 @@ impl Scripts {
                             }
                         }
                     }
-                    Event::Spawned(child, stdin) => run.spawned(child, stdin),
+                    Event::Spawned(child, stdin) => {
+                        // (what it starts with is read from disk: `go_on`)
+                        out.extend(core.relinks_first(docs));
+                        run.spawned(child, stdin)
+                    }
                     Event::Unstarted(why) => run.unstarted(why),
                     Event::Msg(FromWorker::Done { error }) => run.finish(error),
                     Event::Stderr(line) => run.complain(line),
@@ -372,7 +373,21 @@ fn answer(core: &mut Core, run: &mut Run, call: Call, docs: &mut dyn Docs, out: 
             msg,
         },
     };
-    if !run.tell(&reply) {
+    go_on(core, run, &reply, docs, out);
+}
+
+/// Hand `msg` to `run`, which lets its Python go on: it reads the files on disk itself, so
+/// the links a rename rewrote are written first (`Core::relinks_first`). Every reply to the
+/// runner goes through here; `Scripts::answer` writes them before `Run::reply` likewise.
+fn go_on(
+    core: &mut Core,
+    run: &mut Run,
+    msg: &ToWorker,
+    docs: &mut dyn Docs,
+    out: &mut Vec<Effect>,
+) {
+    out.extend(core.relinks_first(docs));
+    if !run.tell(msg) {
         run.lost();
     }
 }
@@ -1173,6 +1188,7 @@ fn serve(
                 }
             });
             settle_quiet(core, fx, docs, out)?;
+            // (the links it rewrote are written before the script goes on: `go_on`)
             // (where it is already: a rename to its own name, a move into its own folder)
             Ok(Value::String(rel_str(&to.unwrap_or(rel))))
         }

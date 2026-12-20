@@ -130,7 +130,9 @@ whether that is a limit of a terminal or something not built yet.
 - **Supported — the file tree.** Folders open and close (`h`, `l`, `Enter`, `Z` for all; `l`
   on a file opens it and goes to the note, `h` there comes back);
   `a` makes a note and `A` a folder in the folder selected, named at once; `r` (or `F2` for
-  the file shown) renames, and links to a renamed note are updated by the core; `d` moves to
+  the file shown) renames, and links to a renamed note are updated by the core (while the
+  notes that link are saved, the status line says `Updating links… (n left)` where no message
+  stands; the window says it in a note's status bar); `d` moves to
   the vault's `.trash` after asking; `b` bookmarks; `f` reveals the file shown in the tree.
   Files that are not notes carry their extension as a badge (`CANVAS`, `BASE`, `PDF`…).
 - **Partial — moving files.** `m` opens a picker of the folders to move the file or folder

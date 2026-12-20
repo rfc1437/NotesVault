@@ -430,6 +430,7 @@ impl Vault {
         fx.extend(told);
         if all {
             self.dirty.clear();
+            self.relinks.clear();
         }
         all
     }

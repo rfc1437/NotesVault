@@ -89,6 +89,9 @@ impl notes_core::script::Host for Scripts {
         docs: &mut dyn Docs,
         out: &mut Vec<Effect>,
     ) {
+        // (it reads the files on disk itself once it goes on: the links a rename rewrote
+        // meanwhile are written first)
+        out.extend(core.relinks_first(docs));
         if self.runs.get_mut(rel).is_some_and(|r| r.reply(answer)) {
             self.pump_into(core, Instant::now(), docs, out);
         }
@@ -104,6 +107,10 @@ impl notes_core::script::Host for Scripts {
 
     fn clear(&mut self) {
         self.runs.clear();
+    }
+
+    fn running(&self) -> bool {
+        self.runs.iter().any(|r| r.active())
     }
 }
 

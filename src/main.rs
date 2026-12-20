@@ -1397,6 +1397,13 @@ impl App {
         self.core_call(|c, d| ((), c.flush(d)), None);
     }
 
+    /// What was typed, saved (`Core::save_typed`): the links a rename rewrote are left to
+    /// the frames that write them. Where only an edit of the window's own is to be on disk
+    /// now (another pane, a canvas let go).
+    fn save_typed(&mut self) {
+        self.core_call(|c, d| ((), c.save_typed(d)), None);
+    }
+
     /// Make a file and show it (`Vault::create`).
     #[cfg(test)]
     fn create(&mut self, rel: PathBuf, body: &str) {

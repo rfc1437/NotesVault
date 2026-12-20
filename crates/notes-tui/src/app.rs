@@ -2169,6 +2169,7 @@ impl App {
         let vault = &self.core.vault;
         if self.msg.is_some()
             || vault.saves_waiting()
+            || vault.relinks_waiting() > 0
             || !vault.conflicts().is_empty()
             || self.core.settings_error().is_some()
         {

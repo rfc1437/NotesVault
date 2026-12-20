@@ -69,6 +69,17 @@ fn rename_rewrites_links_in_the_latest_disk_text() {
     let links = vault.0.join("Links.md");
     fs::write(&links, "See [[Old]]\nAdded elsewhere").unwrap();
     app.rename("Old.md".into(), "New".into());
+    // in the vault at once; on disk, as it is there, once the frames after have written it
+    let l = Path::new("Links.md");
+    assert_eq!(
+        app.core.vault.note(l).unwrap().text,
+        "See [[New]]\nAdded elsewhere"
+    );
+    assert_eq!(
+        fs::read_to_string(&links).unwrap(),
+        "See [[Old]]\nAdded elsewhere"
+    );
+    app.relinks_written();
     assert_eq!(
         fs::read_to_string(&links).unwrap(),
         "See [[New]]\nAdded elsewhere"
@@ -83,6 +94,11 @@ fn rename_rewrites_links_in_the_latest_disk_text() {
         .unwrap();
     }));
     app.rename("New.md".into(), "Final".into());
+    assert_eq!(
+        app.core.vault.note(l).unwrap().text,
+        "Updated elsewhere: [[Final]] and [[Final#section]]"
+    );
+    app.relinks_written();
     assert_eq!(
         fs::read_to_string(links).unwrap(),
         "Updated elsewhere: [[Final]] and [[Final#section]]"

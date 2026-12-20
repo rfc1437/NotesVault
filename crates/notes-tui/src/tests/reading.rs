@@ -945,6 +945,8 @@ fn a_rename_keeps_the_escaped_pipe_of_a_link_in_a_table() {
         rel: "Book.md".into(),
         name: "Novel".into(),
     });
+    // (the frame after it writes the links it rewrote)
+    app.tick(std::time::Instant::now());
     assert_eq!(
         fs::read_to_string(d.vault().join("Welcome.md")).unwrap(),
         text.replace("[[Book", "[[Novel")
@@ -1062,6 +1064,8 @@ fn a_link_between_backticks_of_other_cells_is_counted_opened_and_renamed() {
         rel: "Book.md".into(),
         name: "Novel".into(),
     });
+    // (the frame after it writes the links it rewrote)
+    app.tick(std::time::Instant::now());
     let renamed = concat!(
         "| Title | Value | More |\n",
         "| --- | --- | --- |\n",
@@ -1169,6 +1173,8 @@ fn what_a_pipe_cuts_in_two_is_no_link_and_no_rename_writes_into_it() {
         rel: "Book.md".into(),
         name: "Novel".into(),
     });
+    // (the frame after it writes the links it rewrote)
+    app.tick(std::time::Instant::now());
     assert_eq!(
         fs::read_to_string(d.vault().join("Welcome.md")).unwrap(),
         text

@@ -117,6 +117,13 @@ fn a_session_of_commands_is_back_at_the_next_start() {
         }),
         "{fx:?}"
     );
+    // the link in the vault at once, on disk in the frames after
+    assert_eq!(read(&v, "Untitled.md"), "See [[Target]]\n");
+    assert_eq!(
+        core.vault.note(Path::new("Untitled.md")).unwrap().text,
+        "See [[Goal]]\n"
+    );
+    core.tick(Instant::now(), docs);
     assert_eq!(read(&v, "Untitled.md"), "See [[Goal]]\n");
     assert_eq!(core.ws.current(), Some("Goal.md".into()));
     assert_eq!(
@@ -2693,3 +2700,5 @@ fn where_ladybird_is_takes_effect_at_once() {
     assert_eq!(core.stored.web_browser, crate::web::WebBrowser::Obscura);
     assert_eq!(core.web_why, crate::web::NO_OBSCURA_AT);
 }
+
+mod relinks;

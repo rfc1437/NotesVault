@@ -319,6 +319,180 @@ print(vault.files())
     assert!(app.root.join("V/Plan.md").is_file());
 }
 
+/// A script that renames goes on with the links rewritten on disk: what its own `open()`
+/// reads of a note that links to the file is the new link, and what it writes back keeps it.
+#[test]
+fn a_script_reads_the_links_its_rename_rewrote() {
+    let mut app = App::new("rename-reads", NOTES);
+    let rel = "Scripts/rename.py";
+    let (_, state) = app.script(
+        rel,
+        r#"import vault
+vault.rename("Ideas.md", "Thoughts")
+text = open("/vault/Plan.md").read()
+print("[[Thoughts]]" in text)
+vault.write("Plan.md", text + "more\n")
+"#,
+    );
+    assert!(matches!(state, State::Asking(_)));
+    app.run(Command::AllowScript {
+        rel: rel.into(),
+        allow: true,
+    });
+    app.settle(rel);
+    let (out, state) = app.shown(rel);
+    assert_eq!((out.as_str(), state), ("True\n", State::Done));
+    assert!(
+        app.disk("Plan.md")
+            .ends_with("See [[Thoughts]] and [[Missing]].\n- [ ] ship #todo\nmore\n"),
+        "{}",
+        app.disk("Plan.md")
+    );
+}
+
+/// A script that waits for the user's answer while links of a rename wait goes on with them
+/// on disk: what its own `open()` reads after the answer is the new
+/// link, and what it writes back does not take it away again. (The links are not due in any
+/// frame here: only handing the answer over writes them.)
+#[test]
+fn a_script_answered_after_a_rename_reads_its_links() {
+    let mut app = App::new("answer-relinks", NOTES);
+    let rel = "Scripts/later.py";
+    let (_, state) = app.script(
+        rel,
+        r#"import vault
+vault.ask("Go on?", "yes")
+text = open("/vault/Plan.md").read()
+vault.write("Plan.md", text)
+print("[[Thoughts]]" in text)
+"#,
+    );
+    assert!(matches!(state, State::Input(_)), "{state:?}");
+    // (renamed with the core told of no run: its links left waiting, as those of a rename
+    // from before the run are — a rename while it runs writes them at once)
+    let host = app.core.scripts.take();
+    app.run(Command::Rename {
+        rel: "Ideas.md".into(),
+        name: "Thoughts".into(),
+    });
+    app.core.scripts = host;
+    let later = Instant::now() + Duration::from_secs(3600);
+    app.core
+        .vault
+        .dirty_mut()
+        .values_mut()
+        .for_each(|t| *t = later);
+    assert_eq!(app.core.vault.relinks_waiting(), 1);
+    app.run(Command::AnswerScript {
+        rel: rel.into(),
+        answer: "yes".into(),
+    });
+    app.settle(rel);
+    assert_eq!(app.shown(rel), ("True\n".to_string(), State::Done));
+    assert!(
+        app.disk("Plan.md").contains("See [[Thoughts]]"),
+        "{}",
+        app.disk("Plan.md")
+    );
+}
+
+/// `NOTES` with 20 notes `R00.md`… that link to Ideas.
+fn linked() -> Vec<(&'static str, &'static str)> {
+    let mut files = NOTES.to_vec();
+    for i in 0..20 {
+        let name: &'static str = Box::leak(format!("R{i:02}.md").into_boxed_str());
+        files.push((name, "see [[Ideas]]\n"));
+    }
+    files
+}
+
+/// How many of the 20 notes of `linked` a script finds the new link in, by its own `open()`.
+const COUNT: &str =
+    "print(sum('[[Thoughts]]' in open('/vault/R%02d.md' % i).read() for i in range(20)))\n";
+
+/// While a script runs or waits, a rename writes the links it rewrote at once, as its own
+/// call (the script reads the files itself, whenever it likes): none is left for the frames.
+/// Here the script waits for the user's answer.
+#[test]
+fn a_rename_while_a_script_waits_writes_its_links_at_once() {
+    let mut app = App::new("waiting-relinks", &linked());
+    let rel = "Scripts/wait.py";
+    let (_, state) = app.script(
+        rel,
+        &format!("import vault\nvault.ask('Go on?', 'yes')\n{COUNT}"),
+    );
+    assert!(matches!(state, State::Input(_)), "{state:?}");
+    app.run(Command::Rename {
+        rel: "Ideas.md".into(),
+        name: "Thoughts".into(),
+    });
+    assert_eq!(app.core.vault.relinks_waiting(), 0);
+    app.run(Command::AnswerScript {
+        rel: rel.into(),
+        answer: "yes".into(),
+    });
+    app.settle(rel);
+    assert_eq!(app.shown(rel), ("20\n".to_string(), State::Done));
+}
+
+/// The script runs on by itself while the user renames: what its own `open()` reads of a
+/// note that links to the file after that is the new link, and what it writes back keeps it.
+#[test]
+fn a_rename_while_a_script_computes_keeps_its_links() {
+    let mut app = App::new("computing-relinks", &linked());
+    let rel = "Scripts/busy.py";
+    let p = app.root.join("V").join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(
+        p,
+        "import vault, time\nprint('started', flush=True)\ntime.sleep(0.5)\ntext = open('/vault/R00.md').read()\nvault.write('R00.md', text + 'more\\n')\n",
+    )
+    .unwrap();
+    app.core.rescan(&mut app.docs);
+    app.run(Command::RunScript(Some(rel.into())));
+    let until = Instant::now() + Duration::from_secs(60);
+    while !app.shown(rel).0.contains("started") {
+        app.core.tick(Instant::now(), &mut app.docs);
+        assert!(Instant::now() < until, "the script did not start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    app.run(Command::Rename {
+        rel: "Ideas.md".into(),
+        name: "Thoughts".into(),
+    });
+    // (what is left of them is not due in the frames meanwhile)
+    let later = Instant::now() + Duration::from_secs(3600);
+    app.core
+        .vault
+        .dirty_mut()
+        .values_mut()
+        .for_each(|t| *t = later);
+    app.settle(rel);
+    assert_eq!(app.shown(rel).1, State::Done, "{:?}", app.shown(rel));
+    app.core
+        .tick(Instant::now() + Duration::from_secs(10), &mut app.docs);
+    assert_eq!(app.disk("R00.md"), "see [[Thoughts]]\nmore\n");
+}
+
+/// A rename between running a script and its runner being started: the script starts with
+/// the links that rename rewrote on disk.
+#[test]
+fn a_rename_as_a_script_starts_writes_its_links_first() {
+    let mut app = App::new("starting-relinks", &linked());
+    let rel = "Scripts/first.py";
+    let p = app.root.join("V").join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, COUNT).unwrap();
+    app.core.rescan(&mut app.docs);
+    app.run(Command::RunScript(Some(rel.into())));
+    app.run(Command::Rename {
+        rel: "Ideas.md".into(),
+        name: "Thoughts".into(),
+    });
+    app.settle(rel);
+    assert_eq!(app.shown(rel), ("20\n".to_string(), State::Done));
+}
+
 /// What goes wrong in a script is shown under what it printed, as Python tells it; what the
 /// app refuses is an exception the script can handle.
 #[test]

@@ -225,6 +225,19 @@ struct Over<'a> {
     must_exist: bool,
 }
 
+/// Another of the links a rename rewrote may be written in this frame (`save_relinks`):
+/// `done` are, since `start`, and a frame spends about 4 ms on them. In a test the budget is
+/// a count (`test_hooks::RELINKS_PER_TICK`), so that no outcome depends on how fast the
+/// machine is.
+fn within_budget(done: usize, start: Instant) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(count) = crate::test_hooks::RELINKS_PER_TICK.get() {
+        return done < count;
+    }
+    let _ = done;
+    start.elapsed() < Duration::from_millis(4)
+}
+
 /// `msg` with “{}” for the file, and the system's reason.
 fn failed(msg: &str, rel: &Path, why: impl std::fmt::Display) -> Effect {
     Effect::Error {
@@ -357,10 +370,12 @@ impl Vault {
         }
         self.edited(rel);
         let first = !self.dirty.contains_key(rel);
+        // (links a rename rewrote, and now more: no longer a relink alone)
+        let relink = self.relinks.remove(rel);
         // whose edit it is: a command's alone only while nothing the user typed waits with it
         if !self.by_command {
             self.replacing.remove(rel);
-        } else if first {
+        } else if first || relink {
             self.replacing.insert(rel.to_path_buf());
         }
         if let Some(n) = self.note_mut(rel) {
@@ -388,19 +403,71 @@ impl Vault {
         self.dirty.insert(rel.to_path_buf(), Instant::now());
     }
 
-    /// An edit not held back by a conflict is old enough at `now` to be saved (`flush`).
+    /// An edit not held back by a conflict is old enough at `now` to be saved (`flush`). The
+    /// links a rename rewrote have their own time (`relink_due`).
     pub fn save_due(&self, now: Instant) -> bool {
         self.dirty
             .iter()
-            .filter(|(r, _)| !self.conflicts.contains(r))
+            .filter(|(r, _)| !self.conflicts.contains(r) && !self.relinks.contains(*r))
             .map(|(_, t)| now.saturating_duration_since(*t))
             .max()
             .is_some_and(|t| t > AUTOSAVE)
     }
 
     /// An edit not held back by a conflict waits to be saved: look again after `AUTOSAVE`.
+    /// Not the links a rename rewrote (`relink_due`).
     pub fn saves_waiting(&self) -> bool {
-        self.dirty.keys().any(|r| !self.conflicts.contains(r))
+        self.dirty
+            .keys()
+            .any(|r| !self.conflicts.contains(r) && !self.relinks.contains(r))
+    }
+
+    /// The links a rename or move rewrote that are not on disk yet (`save_relinks`): how many
+    /// notes, not those that wait for the answer to a conflict.
+    pub fn relinks_waiting(&self) -> usize {
+        self.relinks
+            .iter()
+            .filter(|r| self.dirty.contains_key(*r) && !self.conflicts.contains(r))
+            .count()
+    }
+
+    /// When the next of those is to be written: at once, or after a save of it failed, a
+    /// few seconds later. None where none waits.
+    pub fn relink_due(&self) -> Option<Instant> {
+        self.relinks
+            .iter()
+            .filter(|r| !self.conflicts.contains(r))
+            .filter_map(|r| self.dirty.get(r).copied())
+            .min()
+    }
+
+    /// Write the links a rename or move rewrote that are due at `now`, in the order of their
+    /// paths: one at least, then while this has taken less than 4 ms (`within_budget`).
+    /// Called after the typed edits are saved; each is saved as they are (`save_into`), and
+    /// only over its file: one that another program deleted or moved away meanwhile is given
+    /// up (the note goes back to what its file held, and the vault is read again).
+    pub fn save_relinks(&mut self, now: Instant, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        let (start, mut done, mut from) = (Instant::now(), 0, PathBuf::new());
+        // (one written is due no more in this frame: saved, given up, failed or in conflict)
+        while done == 0 || within_budget(done, start) {
+            let Some(rel) = self
+                .relinks
+                .range(from..)
+                .find(|r| {
+                    !self.conflicts.contains(r) && self.dirty.get(*r).is_some_and(|t| *t <= now)
+                })
+                .cloned()
+            else {
+                break;
+            };
+            self.save_into(&rel, true, docs, &mut fx);
+            (done, from) = (done + 1, rel);
+        }
+        if done > 0 {
+            self.after_flush(docs, &mut fx);
+        }
+        fx
     }
 
     /// The files a flush saves, in the order it saves them: the pending edits but those
@@ -451,8 +518,9 @@ impl Vault {
             self.dirty.remove(rel); // nothing is held of it any more
             return true;
         };
-        // (an edit a command made takes the place of its file only: `by_command`)
-        let only_over = guard && self.replacing.contains(rel);
+        // (an edit a command made, and the links a rename rewrote, take the place of their
+        // file only: `by_command`, `relinks`)
+        let only_over = guard && (self.replacing.contains(rel) || self.relinks.contains(rel));
         if self.write(
             rel,
             &t,
@@ -465,6 +533,7 @@ impl Vault {
         ) {
             self.dirty.remove(rel);
             self.replacing.remove(rel);
+            self.relinks.remove(rel);
             if self.note(rel).is_some() {
                 fx.push(Effect::NoteSaved(rel.to_path_buf()));
                 self.snapshot(rel, &t); // right after the write, before the next one
@@ -475,6 +544,7 @@ impl Vault {
             // what its file held, and goes with the next reading of the vault), not kept
             // to make the file anew under its old name, now or at a later try
             self.replacing.remove(rel);
+            self.relinks.remove(rel);
             match self.seen.remove(rel) {
                 Some(before) => self.reload_note_into(rel, before, fx),
                 None => drop(self.dirty.remove(rel)),
@@ -503,6 +573,7 @@ impl Vault {
         // the text a file held before an edit is kept only while that edit is pending
         self.seen.retain(|rel, _| self.dirty.contains_key(rel));
         self.replacing.retain(|rel| self.dirty.contains_key(rel));
+        self.relinks.retain(|rel| self.dirty.contains_key(rel));
         self.release_held_into(docs, fx);
     }
 
@@ -546,14 +617,35 @@ impl Vault {
     }
 
     pub(super) fn flush_into(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        self.flush_some(true, docs, fx);
+    }
+
+    /// `flush`, but the links a rename or move rewrote stay pending, for the frames after
+    /// (`save_relinks`): what a command does that only wants what was typed on disk (another
+    /// tab shown, a task ticked). What reads or changes the files on disk otherwise (a
+    /// script, git, another rename, quitting) calls `flush`.
+    pub fn save_typed(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.save_typed_into(docs, &mut fx);
+        fx
+    }
+
+    pub(super) fn save_typed_into(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        self.flush_some(false, docs, fx);
+    }
+
+    /// The pending edits saved; the links a rename rewrote too where `relinks`.
+    fn flush_some(&mut self, relinks: bool, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
         // a canvas marks its own changes; from here on they are pending edits like any other
         for rel in docs.hand_over() {
             self.keep_pending(&rel);
         }
         // each note's snapshot is taken right after its write, before the next one
         for rel in self.pending_saves() {
-            // ponytail: one read of the file per save; compare mtime and size first if that ever shows
-            self.save_into(&rel, true, docs, fx);
+            if relinks || !self.relinks.contains(&rel) {
+                // ponytail: one read of the file per save; compare mtime and size first if that ever shows
+                self.save_into(&rel, true, docs, fx);
+            }
         }
         self.after_flush(docs, fx);
     }

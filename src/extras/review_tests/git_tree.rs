@@ -858,6 +858,165 @@ fn the_changes_of_a_canvas_with_a_pending_edit_are_shown() {
     drop(app);
 }
 
+/// The changes of a note typed into a moment ago are shown also while links a rename rewrote
+/// wait to be written: what is typed is known as a change before anything is saved.
+#[test]
+fn the_changes_of_a_typed_note_are_shown_while_links_wait() {
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-relinks");
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Hub.md"), "hub\n").unwrap();
+    fs::write(vault.0.join("Ref.md"), "[[Hub]]\n").unwrap();
+    fs::write(vault.0.join("Same.md"), "same\n").unwrap();
+    init(&vault.0);
+    commit(&vault.0);
+    let (mut app, woken) = read(&vault.0);
+    let ctx = egui::Context::default();
+    app.rename("Hub.md".into(), "Center".into());
+    // (not due in any frame here: only what reads the disk writes them)
+    let later = Instant::now() + Duration::from_secs(3600);
+    app.core
+        .vault
+        .dirty_mut()
+        .values_mut()
+        .for_each(|t| *t = later);
+    settle(&mut app, &woken);
+    assert_eq!(app.core.vault.relinks_waiting(), 1);
+    app.apply(Act::Open("Same.md".into(), false), &ctx);
+    app.core
+        .vault
+        .set_text(Path::new("Same.md"), "typed\n".into());
+    app.apply(Act::Cmd(Command::GitChanges(None)), &ctx);
+    assert_eq!(
+        app.tab(),
+        Tab::Diff {
+            rel: "Same.md".into(),
+            rev: None
+        },
+        "{:?}",
+        app.error
+    );
+    assert_eq!(
+        fs::read_to_string(vault.0.join("Same.md")).unwrap(),
+        "typed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.0.join("Ref.md")).unwrap(),
+        "[[Center]]\n"
+    );
+    drop(app);
+}
+
+/// A diff tab in sight is read again once the repository changed, but not while links a
+/// rename rewrote are being written: that would write all of them in one frame. Once they
+/// are written, it is read again.
+#[test]
+fn a_diff_tab_waits_for_the_links_being_written() {
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-diff-relinks");
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Hub.md"), "hub\n").unwrap();
+    fs::write(vault.0.join("Same.md"), "same\n").unwrap();
+    for i in 0..10 {
+        fs::write(vault.0.join(format!("R{i}.md")), "[[Hub]]\n").unwrap();
+    }
+    init(&vault.0);
+    commit(&vault.0);
+    fs::write(vault.0.join("Same.md"), "changed\n").unwrap();
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    app.apply(Act::Cmd(Command::GitChanges(Some("Same.md".into()))), &ctx);
+    // the tab drawn, and what it asks for done
+    let draw = |app: &mut App| {
+        let mut acts = vec![];
+        painted(|ui| app.diff_view(ui, Path::new("Same.md"), None, &p, &mut acts));
+        let before = app.core.vault.relinks_waiting();
+        let asked = !acts.is_empty();
+        for act in acts {
+            app.apply(act, &ctx);
+        }
+        assert_eq!(
+            app.core.vault.relinks_waiting(),
+            before,
+            "reading the diff again wrote the links"
+        );
+        asked
+    };
+    assert!(draw(&mut app));
+    settle(&mut app, &woken);
+    assert!(!draw(&mut app), "read");
+    notes_core::test_hooks::RELINKS_PER_TICK.set(Some(1));
+    app.rename("Hub.md".into(), "Center".into());
+    frame(&mut app);
+    // the repository changed (a link was written): read again, the tab's diff is stale
+    reread(&mut app, &woken);
+    assert!(app.core.vault.relinks_waiting() > 0);
+    assert!(!draw(&mut app), "not read again while links wait");
+    while app.core.vault.relinks_waiting() > 0 {
+        let before = app.core.vault.relinks_waiting();
+        frame(&mut app);
+        assert_eq!(app.core.vault.relinks_waiting(), before - 1);
+        if app.core.vault.relinks_waiting() > 0 {
+            assert!(!draw(&mut app), "not read again while links wait");
+        }
+    }
+    notes_core::test_hooks::RELINKS_PER_TICK.set(Some(4));
+    assert!(draw(&mut app), "read again once they are written");
+    settle(&mut app, &woken);
+    drop(app);
+}
+
+/// A diff tab follows its file when the file is renamed: the frontend tells git which diff
+/// tabs are open (`GitDiffKeep`) and draws the tab, which writes none of the links the rename
+/// rewrote; the frames write them, one each here (the budget).
+#[test]
+fn a_diff_tab_that_follows_a_rename_leaves_the_links_to_the_frames() {
+    let root = notes_core::test_hooks::TestDir::named("nv-review-git-diff-follows");
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Same.md"), "same\n").unwrap();
+    for i in 0..10 {
+        fs::write(vault.0.join(format!("R{i}.md")), "[[Same]]\n").unwrap();
+    }
+    init(&vault.0);
+    commit(&vault.0);
+    fs::write(vault.0.join("Same.md"), "changed\n").unwrap();
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    app.apply(Act::Cmd(Command::GitChanges(Some("Same.md".into()))), &ctx);
+    app.release_diffs(&ctx);
+    settle(&mut app, &woken);
+    notes_core::test_hooks::RELINKS_PER_TICK.set(Some(1));
+    app.rename("Same.md".into(), "Other".into());
+    assert_eq!(
+        app.tab(),
+        Tab::Diff {
+            rel: "Other.md".into(),
+            rev: None
+        }
+    );
+    assert_eq!(app.core.vault.relinks_waiting(), 10);
+    app.release_diffs(&ctx);
+    let mut acts = vec![];
+    painted(|ui| app.diff_view(ui, Path::new("Other.md"), None, &p, &mut acts));
+    for act in acts {
+        app.apply(act, &ctx);
+    }
+    assert_eq!(
+        app.core.vault.relinks_waiting(),
+        10,
+        "the diff tab wrote the links"
+    );
+    while app.core.vault.relinks_waiting() > 0 {
+        let before = app.core.vault.relinks_waiting();
+        frame(&mut app);
+        assert_eq!(app.core.vault.relinks_waiting(), before - 1);
+    }
+    notes_core::test_hooks::RELINKS_PER_TICK.set(Some(4));
+    settle(&mut app, &woken);
+    drop(app);
+}
+
 /// A commit is made from the git panel: its message is typed into the field, which keeps it
 /// whatever is read of the repository and whatever the sidebar shows; the button is for
 /// when there is a message and something to commit, and not twice while a commit is made.

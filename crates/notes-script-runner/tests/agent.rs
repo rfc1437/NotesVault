@@ -8,7 +8,7 @@ use notes_agent::{
     Agent, Answer, Change, Effort, Endpoint, Item, Kind, State, agent, agent_mut, with_agent,
 };
 use notes_core::app::Core;
-use notes_core::test_hooks::DATA_DIR;
+use notes_core::test_hooks::{BEFORE_VAULT_WRITE, DATA_DIR};
 use notes_core::vault::Effect;
 use notes_script::scripts_mut;
 use serde_json::json;
@@ -185,6 +185,84 @@ impl Drop for App {
 
 /// Code that only reads runs without a question, and nothing but the turn itself is asked
 /// of the model; code that fails gives its traceback, as an error the model goes on from.
+/// The links a rename rewrote that are not on disk yet are written before the model's code
+/// starts: what it reads of the files is what the app holds. (Here they are not due in any
+/// frame: only the start of the code writes them.)
+#[test]
+fn python_reads_the_links_a_rename_rewrote() {
+    let mut app = App::new(
+        "relinks",
+        &["print(open('/vault/Ref.md').read(), end='')\n"],
+    );
+    fs::write(app.root.join("V/Ref.md"), "see [[Ideas]]\n").unwrap();
+    app.core.rescan(&mut ());
+    app.core.run(
+        notes_core::command::Command::Rename {
+            rel: "Ideas.md".into(),
+            name: "Thoughts".into(),
+        },
+        &mut (),
+    );
+    let later = Instant::now() + Duration::from_secs(3600);
+    app.core
+        .vault
+        .dirty_mut()
+        .values_mut()
+        .for_each(|t| *t = later);
+    assert_eq!(app.core.vault.relinks_waiting(), 1);
+    assert_eq!(app.disk("Ref.md").as_deref(), Some("see [[Ideas]]\n"));
+    app.go();
+    assert_eq!(app.last(), Ok("see [[Thoughts]]\n".to_string()));
+    assert_eq!(app.disk("Ref.md").as_deref(), Some("see [[Thoughts]]\n"));
+}
+
+/// The code waits for the user's word while the user renames a note many others link to:
+/// refused or allowed, it goes on with every link that rename rewrote on disk (code can catch
+/// the refusal and read on). The links are not due in any frame here: only the word handed
+/// over writes them, before the code goes on: before Python is answered, refused or not.
+#[test]
+fn python_answered_after_a_rename_reads_its_links() {
+    let code = "import vault\ntry:\n    vault.append('Ideas.md', 'x\\n')\nexcept PermissionError:\n    pass\nprint(sum('[[Later]]' in open('/vault/' + f).read() for f in ['R0.md', 'R1.md', 'R2.md']))\n";
+    let mut app = App::new("answer-relinks", &[code, code]);
+    for (k, answer) in [Answer::Reject, Answer::Allow].into_iter().enumerate() {
+        let name = if k == 0 { "Plan.md" } else { "Later.md" };
+        for i in 0..3 {
+            fs::write(
+                app.root.join(format!("V/R{i}.md")),
+                format!("see [[{}]]\n", name.trim_end_matches(".md")),
+            )
+            .unwrap();
+        }
+        app.core.rescan(&mut ());
+        app.go();
+        assert_eq!(app.asked_for(), [Change::PythonNotes], "{answer:?}");
+        // (renamed with the core told of no run: its links left waiting, as those of a rename
+        // from before the run are — a rename while it runs writes them at once)
+        let host = app.core.scripts.take();
+        app.core.run(
+            notes_core::command::Command::Rename {
+                rel: name.into(),
+                name: if k == 0 { "Later" } else { "Plan" }.into(),
+            },
+            &mut (),
+        );
+        app.core.scripts = host;
+        let later = Instant::now() + Duration::from_secs(3600);
+        app.core
+            .vault
+            .dirty_mut()
+            .values_mut()
+            .for_each(|t| *t = later);
+        assert_eq!(app.core.vault.relinks_waiting(), 3, "{answer:?}");
+        // (each link written slowly: what goes on before they are all written reads old ones)
+        BEFORE_VAULT_WRITE.set(Some(|_| std::thread::sleep(Duration::from_millis(100))));
+        app.decide(answer);
+        BEFORE_VAULT_WRITE.set(None);
+        let want = if k == 0 { "3\n" } else { "0\n" };
+        assert_eq!(app.last(), Ok(want.to_string()), "{answer:?}");
+    }
+}
+
 #[test]
 fn python_runs_without_asking_where_it_only_reads() {
     let reads = "import vault\nprint(vault.notes())\nprint(len(vault.read('Plan.md')))\n";

@@ -135,7 +135,7 @@ impl App {
                     // as a pending edit: held back by a conflict, and kept and tried again when the write fails
                     if let Some(rel) = base_rel.filter(|r| self.bases.contains_key(*r)) {
                         self.core.vault.edit_doc(rel);
-                        self.flush();
+                        self.save_typed();
                     }
                 }
                 Out::ExportCsv(csv) => {

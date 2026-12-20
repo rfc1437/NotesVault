@@ -63,6 +63,16 @@ When a file is renamed or moved, all `[[links]]` and `![[embeds]]` to it are rew
 note; on canvases the file cards follow too, and the links in the text of text cards. Headings, block names and the shown text of a link are
 kept. This cannot be switched off.
 
+The rename itself is done at once, and every note shows its new links right away. The notes
+whose links changed are saved over the next moments, a few at a time, after what you type:
+while they are, the status bar of a note (in the terminal app, the status line) says
+**Updating links… (n left)**. Quitting, opening another vault, another rename or move,
+a script or the agent's code going on, and every git command that reads your files (a
+commit, pull, push, merge, showing the changes of a note) save all of them first; the
+history and an open diff tab do not wait for them. While a script or the agent's Python code runs, a rename or move saves
+them all at once, as the code may read them at any moment. A note that another program
+deleted or moved away meanwhile is left as it is, not made again under its old name.
+
 ## Markdown links to notes
 
 `[text](Projects/Plan.md)` and `![alt](pic.png)` link to a file of the vault as a wiki link

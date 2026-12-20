@@ -2930,6 +2930,10 @@ static DE: &[(&str, &str)] = &[
     ),
     ("Updated to {}.", "Auf {} aktualisiert."),
     (
+        "Updating links… ({} left)",
+        "Links werden aktualisiert … (noch {})",
+    ),
+    (
         "Use the app's own list of engines again",
         "Wieder die eigene Liste der App verwenden",
     ),

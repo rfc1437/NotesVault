@@ -367,9 +367,12 @@ impl Core {
     }
 
     /// `save`, as a frontend does it by itself every so often: a failure to write the
-    /// settings is told when it is new, and not again at each try while it lasts.
+    /// settings is told when it is new, and not again at each try while it lasts. The links
+    /// a rename rewrote stay for the frames that write them (`Vault::save_typed`).
     pub fn save_in_background(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
-        self.save_telling(docs, false, None)
+        let mut out = self.save_typed(docs);
+        self.settings_into(false, None, &mut out);
+        out
     }
 
     /// `save`, by a frontend that cannot look again: it is about to be stopped, and may
@@ -549,7 +552,12 @@ impl Core {
             c.settle_into(fx, docs, out);
             c.blind_into(docs, out);
             if c.vault.save_due(now) {
-                c.flush_into(docs, out);
+                c.save_typed_into(docs, out);
+            }
+            // then the links a rename rewrote, a few per frame (`Vault::save_relinks`)
+            if c.vault.relink_due().is_some_and(|due| due <= now) {
+                let fx = c.vault.save_relinks(now, docs);
+                c.settle_into(fx, docs, out);
             }
             // what the scripts that run printed and asked for since the last frame
             c.with_scripts(|host, c| host.pump(c, now, docs, out));
@@ -572,6 +580,9 @@ impl Core {
             }
             if c.vault.saves_waiting() {
                 out.push(Effect::WakeAfter(AUTOSAVE));
+            }
+            if let Some(due) = c.vault.relink_due() {
+                out.push(Effect::WakeAfter(due.saturating_duration_since(now)));
             }
         })
         .1
@@ -687,6 +698,33 @@ impl Core {
     }
 
     pub(crate) fn run_into(&mut self, cmd: Command, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        // git reads and changes the files as they are on disk: where links a rename rewrote
+        // wait (`Vault::save_relinks`), all that waits is written first, for what the user
+        // asks of git that reads the files. Not for what a frontend asks by itself as it
+        // draws (`GitLog`, `GitDiff`, `GitDiffKeep`: a diff read before the links are written
+        // is read again once they are, `git_diff_due`), what reads the commits alone
+        // (`GitLogMore`), what reads no file of the vault (`GitCancel`, `GitClone`,
+        // `GitSignOut`, `GitSetRemote`), nor `GitChanges`, which writes it itself once it
+        // has noted what was typed (`show_changes`).
+        if matches!(
+            cmd,
+            Command::GitCommit { .. }
+                | Command::GitIdentity { .. }
+                | Command::GitInit
+                | Command::GitMerge
+                | Command::GitResolve { .. }
+                | Command::GitAbortMerge { .. }
+                | Command::GitFetch
+                | Command::GitPush
+                | Command::GitPull
+                | Command::GitCheck
+                | Command::GitSuggest
+                | Command::GitSignIn { .. }
+                | Command::GitChat { .. }
+                | Command::GitConflictChat
+        ) {
+            self.relinks_first_into(docs, out);
+        }
         match cmd {
             Command::Open { rel, new_tab } => self.open_into(rel, new_tab, docs, out),
             Command::OpenAt { rel, line, new_tab } => {
@@ -751,7 +789,7 @@ impl Core {
                 self.settle_into(fx, docs, out);
             }
             Command::NewTab => {
-                self.flush_into(docs, out);
+                self.save_typed_into(docs, out);
                 self.ws
                     .tabs
                     .push(TabS::new(Tab::Empty, self.ws.default_mode));
@@ -773,10 +811,12 @@ impl Core {
             Command::Rename { rel, name } => {
                 let fx = self.vault.rename(&rel, &name, docs);
                 self.settle_into(fx, docs, out);
+                self.relinks_now_into(docs, out);
             }
             Command::Move { from, to_folder } => {
                 let fx = self.vault.move_path(&from, &to_folder, docs);
                 self.settle_into(fx, docs, out);
+                self.relinks_now_into(docs, out);
             }
             Command::Trash(rel) => {
                 let fx = self.vault.trash(&rel, docs);
@@ -824,12 +864,12 @@ impl Core {
                 crate::bookmarks::toggle(&mut self.ws.bookmarks, &self.vault.key(), &p);
             }
             Command::SelectTab(i) => {
-                self.flush_into(docs, out);
+                self.save_typed_into(docs, out);
                 out.push(Effect::StopEditing);
                 self.ws.active = i.min(self.ws.tabs.len().saturating_sub(1));
             }
             Command::CloseTab(i) => {
-                self.flush_into(docs, out);
+                self.save_typed_into(docs, out);
                 out.push(Effect::StopEditing);
                 let i = i.unwrap_or(self.ws.active);
                 self.ws.take(i);
@@ -1381,7 +1421,7 @@ impl Core {
         docs: &mut dyn Docs,
         out: &mut Vec<Effect>,
     ) {
-        self.flush_into(docs, out);
+        self.save_typed_into(docs, out);
         if let (Some(p), Some(_)) = (tab.file(), &self.vault.root) {
             // (under the path the vault is kept by)
             let abs = self.vault.key().join(p);
@@ -1485,6 +1525,40 @@ impl Core {
 
     pub(crate) fn flush_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let fx = self.vault.flush(docs);
+        self.settle_into(fx, docs, out);
+    }
+
+    /// Where links a rename or move rewrote still wait to be written (`Vault::save_relinks`),
+    /// all that waits is written now (`flush`): before what reads or changes the files on
+    /// disk itself (git, the agent's Python, a script that goes on after its rename).
+    pub fn relinks_first(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.relinks_first_into(docs, out)).1
+    }
+
+    pub(crate) fn relinks_first_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        if self.vault.relinks_waiting() > 0 {
+            self.flush_into(docs, out);
+        }
+    }
+
+    /// While a script or the agent's Python runs (`script::Host::running`), the links a
+    /// rename or move rewrote are written at once, as before they were left to the frames:
+    /// the run reads the files itself, at any moment.
+    fn relinks_now_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        if self.scripts.as_ref().is_some_and(|h| h.running()) {
+            self.relinks_first_into(docs, out);
+        }
+    }
+
+    /// Write what was typed (`Vault::save_typed`): the links a rename rewrote stay for the
+    /// frames that write them. For a frontend that only wants an edit of its own on disk now
+    /// (a canvas let go after a drag).
+    pub fn save_typed(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.save_typed_into(docs, out)).1
+    }
+
+    fn save_typed_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let fx = self.vault.save_typed(docs);
         self.settle_into(fx, docs, out);
     }
 

@@ -16,6 +16,19 @@ fn opened(dir: &Dir) -> Vault {
     v
 }
 
+/// The links a rename or move rewrote written, as the frames after it write them
+/// (`Vault::save_relinks`, a few each): what the next frames leave on disk.
+fn relinks_written(v: &mut Vault) {
+    for _ in 0..1000 {
+        if v.relinks_waiting() == 0 {
+            return;
+        }
+        let fx = v.save_relinks(Instant::now(), &mut ());
+        assert!(errors(&fx).is_empty(), "{fx:?}");
+    }
+    panic!("the links are never written");
+}
+
 /// Its snapshots go with the test.
 fn forget_snapshots(v: &Vault) {
     let _ = fs::remove_dir_all(v.recovery_dir().unwrap());
@@ -121,11 +134,15 @@ fn a_rename_takes_links_embeds_aliases_and_folder_paths_along() {
         to: "Strategy.md".into()
     }));
     assert!(dir.0.join("Strategy.md").is_file() && !dir.0.join("Plan.md").exists());
-    // a link by an alias stays as written: the alias went along
-    assert_eq!(
-        disk(&dir, "A.md"),
-        "[[Strategy]] [[Strategy#Goals|the plan]] [[Roadmap]] ![[pic.png]] [[Projects/Deep]] ![[Projects/Deep#x]]"
-    );
+    // a link by an alias stays as written: the alias went along. In the vault at once, on
+    // disk once the frames after have written it
+    let a = Path::new("A.md");
+    let relinked = "[[Strategy]] [[Strategy#Goals|the plan]] [[Roadmap]] ![[pic.png]] [[Projects/Deep]] ![[Projects/Deep#x]]";
+    assert_eq!(v.note(a).unwrap().text, relinked);
+    assert_eq!(v.relinks_waiting(), 1);
+    assert!(disk(&dir, "A.md").starts_with("[[Plan]]"));
+    relinks_written(&mut v);
+    assert_eq!(disk(&dir, "A.md"), relinked);
     v.rename(Path::new("pic.png"), "photo", &mut ());
     assert!(dir.0.join("photo.png").is_file());
     // a folder: the links that name its path follow
@@ -134,6 +151,7 @@ fn a_rename_takes_links_embeds_aliases_and_folder_paths_along() {
         from: "Projects".into(),
         to: "Archive".into()
     }));
+    relinks_written(&mut v);
     assert_eq!(
         disk(&dir, "A.md"),
         "[[Strategy]] [[Strategy#Goals|the plan]] [[Roadmap]] ![[photo.png]] [[Archive/Deep]] ![[Archive/Deep#x]]"
@@ -845,6 +863,7 @@ fn markdown_links_follow_renames_and_moves() {
         errors(&v.rename(Path::new("Projects/Plan.md"), "Road map", &mut ())),
         [""; 0]
     );
+    relinks_written(&mut v);
     assert_eq!(
         disk(&dir, "Projects/Index.md"),
         index.replacen("Plan.md#Goals", "Road%20map.md#Goals", 1)
@@ -856,18 +875,21 @@ fn markdown_links_follow_renames_and_moves() {
     v.rename(Path::new("Projects/My Notes.md"), "Mine", &mut ());
     v.rename(Path::new("Pics/my pic.png"), "a (1)", &mut ());
     v.rename(Path::new("Deep/Lone.md"), "Solo", &mut ());
+    relinks_written(&mut v);
     let renamed = format!(
         "[project plan](Road%20map.md#Goals) ![pic](../Pics/a%20%281%29.png \"title\") [angled](<Mine.md>) [far](../Other/Far.md) [name](Solo)\n{keep}"
     );
     assert_eq!(disk(&dir, "Projects/Index.md"), renamed);
     // the referrer moves to another folder: its paths are written from there, a bare name stays
     v.move_path(Path::new("Projects/Index.md"), Path::new("Other"), &mut ());
+    relinks_written(&mut v);
     let moved = format!(
         "[project plan](../Projects/Road%20map.md#Goals) ![pic](../Pics/a%20%281%29.png \"title\") [angled](<../Projects/Mine.md>) [far](Far.md) [name](Solo)\n{keep}"
     );
     assert_eq!(disk(&dir, "Other/Index.md"), moved);
     // a folder moves with the referrer and a target in it: the path between them stays
     v.rename(Path::new("Other"), "Else", &mut ());
+    relinks_written(&mut v);
     assert_eq!(disk(&dir, "Else/Index.md"), moved);
     assert_eq!(
         disk(&dir, "Else/Far.md"),
@@ -879,6 +901,7 @@ fn markdown_links_follow_renames_and_moves() {
         Path::new("Else"),
         &mut (),
     );
+    relinks_written(&mut v);
     assert_eq!(disk(&dir, "Else/Far.md"), "[back](Road%20map.md)");
     assert!(disk(&dir, "Else/Index.md").starts_with("[project plan](Road%20map.md#Goals) "));
     forget_snapshots(&v);

@@ -9,7 +9,7 @@ use crate::note::{FileFacts, Note, reconcile_saved_notes, scan};
 use crate::paths::rel_str;
 use crate::watch::Watch;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -277,6 +277,11 @@ pub struct Vault {
     replacing: HashSet<PathBuf>,
     /// the edits made now are a command's (`by_command`)
     by_command: bool,
+    /// notes whose pending edit is only the links a rename or move rewrote in them, which no
+    /// one typed into since: written a few per frame after the typed edits (`save_relinks`),
+    /// in the order of their paths, and only over their file. A path no longer in `dirty`
+    /// counts for nothing.
+    relinks: BTreeSet<PathBuf>,
     /// files changed on disk and here at the same time, in the order they were noticed: the
     /// user is asked about one after the other, and none is written before its answer
     conflicts: Vec<PathBuf>,
@@ -359,6 +364,7 @@ impl Default for Vault {
             seen: HashMap::new(),
             replacing: HashSet::new(),
             by_command: false,
+            relinks: BTreeSet::new(),
             conflicts: vec![],
             unreadable: vec![],
             blind: vec![],

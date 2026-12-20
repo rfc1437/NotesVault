@@ -787,6 +787,19 @@ impl App {
         self.run(|v, d| v.relocate(from, dest, d));
     }
 
+    /// The frames after a rename or move (`Core::tick`), until the links it rewrote are on
+    /// disk (`Vault::save_relinks`, a few a frame).
+    #[cfg(test)]
+    pub(crate) fn relinks_written(&mut self) {
+        for _ in 0..1000 {
+            if self.core.vault.relinks_waiting() == 0 {
+                return;
+            }
+            self.core_call(|c, d| ((), c.tick(std::time::Instant::now(), d)), None);
+        }
+        panic!("the links a rename rewrote are never written");
+    }
+
     /// Save, and keep a copy of what cannot be saved (`Core::keep_pending`: the edits stay
     /// pending here, their conflicts open). False when an edit could
     /// be saved nowhere: the user is told, and the caller must not drop the notes.
@@ -963,6 +976,7 @@ mod tests {
                 .ends_with("&file=Sub/B&exact=Sub/B.md")
         );
         app.move_path(PathBuf::from("Sub/B.md"), PathBuf::new());
+        app.relinks_written();
         assert!(dir.join("B.md").is_file());
         assert_eq!(fs::read_to_string(dir.join("A.md")).unwrap(), "see [[B]]");
         assert_eq!(app.current(), Some(PathBuf::from("B.md")));
@@ -1072,16 +1086,19 @@ mod tests {
         let a = |dir: &Path| fs::read_to_string(dir.join("A.md")).unwrap();
         // "[[Plan]]" meant Other/Plan, the first of that name; Archive/Plan would come before it
         app.relocate(Path::new("Projects"), Path::new("Archive"));
+        app.relinks_written();
         assert_eq!(
             a(&dir),
             "[[Archive/Plan]] [[Archive/Plan#Goals|the plan]] ![[Other/Plan]] [[Other/Plan]]"
         );
         app.rename(PathBuf::from("Archive/Plan.md"), "Roadmap".into());
+        app.relinks_written();
         assert_eq!(
             a(&dir),
             "[[Archive/Roadmap]] [[Archive/Roadmap#Goals|the plan]] ![[Other/Plan]] [[Other/Plan]]"
         );
         app.rename(PathBuf::from("Other/Plan.md"), "Roadmap".into());
+        app.relinks_written();
         assert_eq!(
             a(&dir),
             "[[Archive/Roadmap]] [[Archive/Roadmap#Goals|the plan]] ![[Other/Roadmap]] [[Other/Roadmap]]"
@@ -1140,6 +1157,7 @@ mod tests {
             Some(PathBuf::from("B/photo.png"))
         );
         app.move_path(PathBuf::from("Z/photo.png"), PathBuf::from("A"));
+        app.relinks_written();
         assert_eq!(n(&dir), "![[B/photo.png]]");
     }
 
@@ -1250,12 +1268,14 @@ mod tests {
         app.rename(PathBuf::from("Third.md"), "Fourth".into());
         app.rename(PathBuf::from("Projects/Plan.md"), "Plan 2".into());
         app.rename(PathBuf::from("Projects/Plan 2.md"), "Plan".into());
+        app.relinks_written();
         assert_eq!(
             a(&dir),
             "[[Roadmap]] [[Roadmap#Goals|the plan]] [[Big Plan]] [[Other]]"
         );
         // another note takes the name
         app.rename(PathBuf::from("Other.md"), "Roadmap".into());
+        app.relinks_written();
         assert_eq!(
             a(&dir),
             "[[Projects/Plan]] [[Projects/Plan#Goals|the plan]] [[Big Plan]] [[Roadmap]]"
@@ -1281,6 +1301,7 @@ mod tests {
             Some(PathBuf::from("A/One.md"))
         );
         app.relocate(Path::new("A"), Path::new("Z"));
+        app.relinks_written();
         assert_eq!(a(&dir), "[[Z/One]] [[Roadmap]]");
         assert_eq!(
             app.core.vault.resolve("Shared"),

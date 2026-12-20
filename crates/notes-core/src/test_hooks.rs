@@ -84,6 +84,9 @@ thread_local! {
     // Called with the trash entry a file is about to be moved to, and once it is there.
     pub static BEFORE_TRASH_MOVE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub static AFTER_TRASH_MOVE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    // How many of the links a rename rewrote a frame writes (`Vault::save_relinks`), in place
+    // of its time budget; none: the time budget, as in the app (the benchmark).
+    pub static RELINKS_PER_TICK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(4)) };
     // Called with the vault's folder just before a file or folder is renamed, and right after.
     pub static BEFORE_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub static AFTER_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };

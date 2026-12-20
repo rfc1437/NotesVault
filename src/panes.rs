@@ -147,7 +147,7 @@ impl App {
         if i == self.focus || i >= self.panes.len() {
             return;
         }
-        self.flush();
+        self.save_typed();
         self.live_edit = None;
         self.swap_pane(self.focus);
         self.swap_pane(i);
@@ -238,7 +238,7 @@ impl App {
         if !self.last_of_panes(i) {
             return self.run_cmd(Command::CloseTab(Some(i)));
         }
-        self.flush();
+        self.save_typed();
         self.live_edit = None;
         self.apply_close(i);
         self.release_closed();
@@ -1004,7 +1004,7 @@ impl App {
                 }
                 if save {
                     // as a pending edit: held back by a conflict, and kept and tried again when the write fails
-                    self.flush();
+                    self.save_typed();
                 }
                 for o in outs {
                     match o {

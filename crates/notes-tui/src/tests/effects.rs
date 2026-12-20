@@ -38,6 +38,38 @@ fn deadlines_wake_the_loop_and_saves_follow() {
     assert!(app.msg.is_none());
 }
 
+/// The links a rename rewrote are written in the turns of the loop after it: the status line
+/// says how many are left meanwhile, and the loop is woken at once for them.
+#[test]
+fn the_links_a_rename_rewrote_are_told_while_they_are_written() {
+    let files = [("Hub.md", "hub"), ("A.md", "[[Hub]]"), ("B.md", "[[Hub]]")];
+    let (d, mut app) = app("relinks", &files, 100, 20);
+    app.run(Command::Rename {
+        rel: "Hub.md".into(),
+        name: "Center".into(),
+    });
+    app.msg = None;
+    assert!(
+        screen(&app).contains("Updating links… (2 left)"),
+        "{}",
+        screen(&app)
+    );
+    assert_eq!(
+        fs::read_to_string(d.vault().join("A.md")).unwrap(),
+        "[[Hub]]"
+    );
+    notes_core::test_hooks::RELINKS_PER_TICK.set(Some(1));
+    app.tick(Instant::now());
+    assert!(app.deadline().is_some_and(|t| t <= Instant::now()));
+    assert!(screen(&app).contains("Updating links… (1 left)"));
+    app.tick(Instant::now());
+    notes_core::test_hooks::RELINKS_PER_TICK.set(Some(4));
+    assert!(!screen(&app).contains("Updating links"), "{}", screen(&app));
+    for f in ["A.md", "B.md"] {
+        assert_eq!(fs::read_to_string(d.vault().join(f)).unwrap(), "[[Center]]");
+    }
+}
+
 /// A folder renamed: the folders closed and the row selected in the tree follow it.
 #[test]
 fn a_move_is_followed_by_the_tree() {

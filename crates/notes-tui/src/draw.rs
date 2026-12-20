@@ -1313,6 +1313,12 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
             };
             (hint.to_string(), th.bold())
         }
+        // the links a rename rewrote that are still being written
+        (None, None) if app.core.vault.relinks_waiting() > 0 => (
+            tr("Updating links… ({} left)")
+                .replace("{}", &app.core.vault.relinks_waiting().to_string()),
+            th.bold(),
+        ),
         (None, None) if ed.is_some() => (tr("F1 keys, Esc reading view").to_string(), th.dim()),
         (None, None) => (tr("? keys").to_string(), th.dim()),
     };

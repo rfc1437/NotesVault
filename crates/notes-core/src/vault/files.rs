@@ -136,8 +136,9 @@ impl Vault {
     pub(super) fn refresh_into(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
         let Some(v) = self.dir() else { return };
         // an edit that is not on disk yet (typed just now, or held back by a failed save or an
-        // unanswered conflict) must survive reading the vault again
-        self.flush_into(docs, fx);
+        // unanswered conflict) must survive reading the vault again (the links a rename
+        // rewrote survive it pending: `relinks`)
+        self.save_typed_into(docs, fx);
         // the user is told once about a folder that could not be read (`retry_due`)
         if let Some(new) = self.rescan() {
             let shown = if new.as_os_str().is_empty() {
@@ -379,7 +380,7 @@ impl Vault {
         let text = insert_lines(&n.text, at, ins);
         fx.push(Effect::StopEditing);
         self.set_text(rel, text);
-        self.flush_into(docs, &mut fx);
+        self.save_typed_into(docs, &mut fx);
         fx
     }
 
@@ -409,7 +410,7 @@ impl Vault {
         let text = with_template(&note, at, &fill_template(&tpl, &title, &d, &time));
         fx.push(Effect::StopEditing);
         self.set_text(rel, text);
-        self.flush_into(docs, &mut fx);
+        self.save_typed_into(docs, &mut fx);
         fx
     }
 
@@ -420,7 +421,7 @@ impl Vault {
             return fx;
         };
         self.set_text(rel, text);
-        self.flush_into(docs, &mut fx);
+        self.save_typed_into(docs, &mut fx);
         fx
     }
 
@@ -614,7 +615,8 @@ impl Vault {
         // The links are rewritten in what the files hold now, also what another program wrote
         // meanwhile. They are edits like any other: a note waiting in a conflict is not
         // written over (its links follow with the answer), and a write that fails is kept and
-        // tried again.
+        // tried again. Not in this call: a note whose links alone changed is written in the
+        // frames after, a few in each (`save_relinks`), and only over its file.
         let edits: Vec<(PathBuf, String)> = self
             .notes
             .iter()
@@ -622,9 +624,14 @@ impl Vault {
             .collect();
         drop(target);
         for (note, text) in edits {
+            let relink = !self.dirty.contains_key(&note);
             self.set_text(&note, text);
+            if relink && self.dirty.contains_key(&note) {
+                self.relinks.insert(note);
+            }
         }
-        self.flush_into(docs, &mut fx);
+        // (the canvases whose cards followed are written, and let go, now)
+        self.save_typed_into(docs, &mut fx);
         fx
     }
 

@@ -1375,7 +1375,7 @@ fn carry_out(host: &mut Host, rel: &Path, outs: Vec<Out>) {
                 // as a pending edit: held back by a conflict, and kept and tried again when the write fails
                 if host.docs.bases.contains_key(rel) {
                     host.core.vault.edit_doc(rel);
-                    let fx = host.core.flush(&mut host.docs);
+                    let fx = host.core.save_typed(&mut host.docs);
                     host.take_in(fx);
                 }
             }

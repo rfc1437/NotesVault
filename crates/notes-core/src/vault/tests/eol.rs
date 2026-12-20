@@ -199,6 +199,16 @@ fn commands_that_change_a_note_keep_its_style() {
     let mut v = opened(&dir, &idle);
     let n = Path::new("N.md");
     let _ = v.rename(Path::new("Old.md"), "New", &mut ());
+    // the link in the vault at once, and on disk, in the note's style, once the frames after
+    // the rename have written it
+    assert_eq!(disk(&dir, "N.md"), note);
+    assert_eq!(
+        v.note(n).unwrap().text,
+        note.replace("\r\n", "\n").replace("[[Old]]", "[[New]]")
+    );
+    while v.relinks_waiting() > 0 {
+        let _ = v.save_relinks(Instant::now(), &mut ());
+    }
     assert_eq!(disk(&dir, "N.md"), note.replace("[[Old]]", "[[New]]"));
     assert_eq!(disk(&dir, "New.md"), "old\r\n");
     saved(&mut v, &dir, &[]);

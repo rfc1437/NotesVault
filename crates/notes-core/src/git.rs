@@ -2106,6 +2106,8 @@ impl Core {
         docs: &mut dyn Docs,
     ) -> Vec<Effect> {
         let mut out = vec![];
+        // (the links a rename rewrote are written first, as for every git command: `run_into`)
+        self.relinks_first_into(docs, &mut out);
         self.git_remote(doing, Some(plan), docs, &mut out);
         out
     }
@@ -2431,13 +2433,16 @@ impl Core {
     /// Whether a panel that shows the history of the file at `rel` is to ask for it
     /// (`Command::GitLog`): the vault is in a repository, and the history held is of
     /// another file, or of this one before the repository changed. Asked with every frame
-    /// the panel is shown in; nothing is made for the answer.
+    /// the panel is shown in; nothing is made for the answer. A history read before is not
+    /// read again while links a rename rewrote wait to be written (`Vault::save_relinks`):
+    /// git's command would write them all at once.
     pub fn git_log_due(&self, rel: &Path) -> bool {
         let Some(git) = &self.git else { return false };
+        let settled = self.vault.relinks_waiting() == 0;
         git.state().repo().is_some()
             && git
                 .log()
-                .is_none_or(|log| log.rel != rel || (log.stale && !log.reading))
+                .is_none_or(|log| log.rel != rel || (log.stale && !log.reading && settled))
     }
 
     /// The file the active tab is about, for a panel that shows something of it: the file
@@ -2456,13 +2461,16 @@ impl Core {
 
     /// Whether a tab that shows those changes is to ask for them (`Command::GitDiff`): the
     /// vault is in a repository, and they were not read, or before something changed. Asked
-    /// with every frame the tab is shown in; nothing is made for the answer.
+    /// with every frame the tab is shown in; nothing is made for the answer. Changes read
+    /// before are not read again while links a rename rewrote wait to be written
+    /// (`Vault::save_relinks`): git's command would write them all at once.
     pub fn git_diff_due(&self, rel: &Path, rev: Option<&str>) -> bool {
         let Some(git) = &self.git else { return false };
+        let settled = self.vault.relinks_waiting() == 0;
         git.state().repo().is_some()
             && git
                 .diff(rel, rev)
-                .is_none_or(|held| held.stale && !held.reading)
+                .is_none_or(|held| held.stale && !held.reading && settled)
     }
 
     /// Whether git holds more comparisons than `open` diff tabs are open: a frontend then

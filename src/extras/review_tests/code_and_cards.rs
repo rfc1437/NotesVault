@@ -63,6 +63,7 @@ fn code_examples_are_neither_counted_nor_renamed() {
     );
 
     app.rename("Old.md".into(), "New".into());
+    app.relinks_written();
     assert_eq!(read(&vault, "Guide.md"), guide("New"));
     assert_eq!(read(&vault, "Examples.md"), EXAMPLES);
     assert_eq!(
@@ -98,6 +99,7 @@ fn nested_and_tilde_fences_and_wrapped_code_spans_keep_their_literals() {
             "Other"
         } else {
             app.rename("Old.md".into(), "New".into());
+            app.relinks_written();
             "New"
         };
         assert_eq!(read(&vault, "Syntax.md"), nested(to));
@@ -113,6 +115,7 @@ fn code_examples_stay_when_a_note_moves_to_another_folder() {
     fs::write(vault.0.join("Dir/Old.md"), "note").unwrap();
     app.rescan();
     app.move_path("Dir/Old.md".into(), "Archive".into());
+    app.relinks_written();
     assert!(vault.0.join("Archive/Old.md").is_file());
     assert_eq!(
         read(&vault, "Refs.md"),

@@ -72,6 +72,9 @@ pub trait Host: std::any::Any {
     fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>);
     /// Another vault is opened: nothing is kept of any run.
     fn clear(&mut self);
+    /// A run is there: asked for, starting, running or waiting for the user. Its Python reads
+    /// the files itself whenever it likes, so a rename writes its links at once meanwhile.
+    fn running(&self) -> bool;
 }
 
 impl Core {

@@ -1464,7 +1464,11 @@ impl Agent {
                 .filter(|c| !c.trim().is_empty())
             {
                 None => self.answer_tool(Err("The argument “code” is missing.".into())),
-                Some(code) => self.run_python(code.to_string(), core),
+                Some(code) => {
+                    // (it reads the files on disk: the links a rename rewrote are written first)
+                    out.extend(core.relinks_first(docs));
+                    self.run_python(code.to_string(), core)
+                }
             },
             name if tools::is_git(name) => self.git(name, &args, core, docs, out),
             name if tools::is_web(name) => self.web(name, &args, core),
@@ -1487,6 +1491,9 @@ impl Agent {
         docs: &mut dyn Docs,
         out: &mut Vec<Effect>,
     ) {
+        // (git reads the files on disk, also where it only reads: the links a rename rewrote
+        // are written first)
+        out.extend(core.relinks_first(docs));
         use notes_core::git::State as Git;
         match core.git.as_ref().map(|git| git.state()) {
             Some(Git::Repo(_)) => {}

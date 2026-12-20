@@ -500,6 +500,60 @@ fn a_tool_that_reads_waits_for_the_worker_across_frames() {
     }
 }
 
+/// The links a rename rewrote that are not on disk yet are written before git reads the
+/// files: the agent's `git_status`, which only reads, finds the note that links changed, and
+/// a commit holds the new link. (Here the links are not due in any frame: only what reads
+/// the disk writes them.)
+#[test]
+fn the_links_a_rename_rewrote_are_on_disk_before_git_reads() {
+    let mut app = App::new("agent-relinks");
+    let dir = app.vault("V");
+    write(&dir, "Hub.md", "# Hub\n");
+    write(&dir, "Ref.md", "see [[Hub]]\n");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    app.read(&dir);
+    let rename = |app: &mut App, from: &str, to: &str| {
+        assert_eq!(
+            app.run(Command::Rename {
+                rel: from.into(),
+                name: to.into(),
+            }),
+            [""; 0]
+        );
+        let later = Instant::now() + Duration::from_secs(3600);
+        app.core
+            .vault
+            .dirty_mut()
+            .values_mut()
+            .for_each(|t| *t = later);
+        assert_eq!(app.core.vault.relinks_waiting(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Ref.md")).unwrap(),
+            format!("see [[{}]]\n", from.trim_end_matches(".md"))
+        );
+    };
+    rename(&mut app, "Hub.md", "Center");
+    let (gave, _) = app.turn(&[("git_status", json!({}))], &[]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Ref.md")).unwrap(),
+        "see [[Center]]\n"
+    );
+    assert!(
+        gave[0]
+            .as_ref()
+            .is_ok_and(|status| status.contains("Ref.md")),
+        "{gave:?}"
+    );
+    rename(&mut app, "Center.md", "Middle");
+    let id = app.committed("Renamed");
+    assert!(
+        committed_files(&repo, &id, "")
+            .contains(&("Ref.md".to_string(), b"see [[Middle]]\n".to_vec()))
+    );
+}
+
 /// In a vault that is in no repository the tools of git are not offered, the model is told
 /// nothing of them, and one that is called all the same says so plainly.
 #[test]

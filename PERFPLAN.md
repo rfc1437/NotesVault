@@ -28,8 +28,8 @@ this machine or another.
 | 3.1 One layout per paragraph | done (on macOS) | see `git log` |
 | 3.2 Heights without drawing | done (on macOS) | see `git log` |
 | 3.3 Only what is visible | done (on macOS) | see `git log` |
-| 4. Disk out of the tick | 4.1a, 4.4 done (on macOS); 4.3 **next**; 4.1b not built (rescan measured 15.5 ms) | see `git log` |
-| 5. Agent sidebar, tick's other work | open | |
+| 4. Disk out of the tick | 4.1a, 4.4, 4.3 done (on macOS); 4.1b not built (rescan measured 15.5 ms) | see `git log` |
+| 5. Agent sidebar, tick's other work | **next** | |
 | 6. Small ones | open | |
 
 Each done step has its "Built" note under the step, with what is left of it.
@@ -1831,6 +1831,82 @@ and opens nothing; an existing one opens as before.
 Left: on a volume that ignores case, a file imported into an attachment folder whose
 setting is spelled in another case than the folder is not listed (`holds` compares the
 spelling).
+
+#### Built (4.3)
+
+Profile (macOS, `sample`, 1,000 referrers, 9.4 s): the final flush is 98.8 %. Note writes
+are 50.9 % (their `F_FULLFSYNC` 37.2 %, metadata copy 7.7 %), snapshots 47.8 % (their
+`F_FULLFSYNC` 42.0 %), rescan plus relinking in memory about 1.2 %. As assumed; the
+snapshots are half, not most.
+
+A rename or move sets the relinked Markdown texts in the vault and marks notes with no edit
+pending as `relinks` (a `BTreeSet`, written in path order), then ends with `save_typed`:
+canvases are still written and let go in the command. The tick saves typed edits first,
+then due relinks: one at least, then up to about 4 ms (a count in tests,
+`test_hooks::RELINKS_PER_TICK`). It wakes at once while one is due. `save_due` and
+`saves_waiting` count typed edits only. A relink is saved with `must_exist`: one deleted or
+moved away outside is given up, never re-created. A keystroke makes it the user's edit
+again. A failed relink is retried after 5 s; one in conflict waits for its answer. Status:
+"Updating links… (n left)" in the window's note status bar and in the terminal's status
+line.
+
+`save_typed` is used at: autosave, `save_in_background`, `place`, new/select/close tab,
+task, insert and template, the end of `relocate`, the first flush of `refresh_into`, and in
+the window and iPhone app for a canvas let go, a base saved, another pane focused, the last
+tab of a pane closed. Full flushes as before everywhere else (move and a second rename,
+merge, trash, quit, another vault, `Core::flush`, `run_script_into`, commit, share, export,
+reveal, slides).
+
+What reads the files finds every link written:
+- **Git:** the git commands the user asks for that read the files write the links first,
+  where any wait (`Core::relinks_first`): commit, merge, resolve, abort merge, fetch, push,
+  pull, check, init, suggest, the chats, identity, sign in; the agent's git tools too.
+  "Show changes of the current file" saves the note itself. Those a frontend issues while
+  drawing (`GitLog`, `GitDiff`, `GitDiffKeep`) and those that read no file of the vault do
+  not; an open diff or log is read again by itself only once no links wait.
+- **Scripts and the agent's Python:** while a run exists (requested, starting, running or
+  waiting: `script::Host::running`), a rename or move writes the links it rewrote at once,
+  as before 4.3, because the run reads the files itself at any moment
+  (`Core::relinks_now_into`). Links still waiting from before the run are written at the
+  start of the runner (`Event::Spawned`), with every reply to it (`go_on`: answers to
+  calls, a refused permission, errors sent back) and with the `ask` answer.
+
+Guards: `app/tests/relinks.rs` (100 referrers, no write per referrer in the rename's call;
+budget min 1 and max the count; typing during an overdue backlog with a failed and a
+conflicting relink; deleted or moved outside before and after a rescan; save-only commands;
+barriers: rename, trash, merge, commit, abort merge, quit, another vault, reopen; a
+conflict answered both ways; a failed link alone wakes at its time), the agent's
+`git_status` and a commit (`notes-git`), `git_tree.rs` (the changes of a typed note while
+links wait; a diff tab waits for the links; a diff tab that follows a rename), the script
+runner (a script's rename then `open()` and `vault.write`; answered after a rename; a
+rename while a script waits, computes, starts; the agent's Python start and a permission
+answered after a rename), the status in the window and the terminal. The earlier
+assertions on a rename's files now read "in memory at once, exact bytes on disk after the
+links are written".
+
+Measured (macOS, release, one run): rename of Hub 9,036 ms in one frame (15,065 file calls)
+→ 133.8 ms (5,065), then 1,000 frames with one link each (median 11.4, p95 12.7, max
+28.0 ms), all on disk after 11.5 s.
+
+Differences to before: links reach the disk over about 11 s instead of during a 9 s
+freeze; a crash in that window leaves more links unrewritten (accepted). Typed edits keep
+their 400 ms window.
+
+Left:
+- The frames that write a link are over the 8 ms budget (one save is about 10 ms); a relink
+  without its snapshot would halve them — the user's decision, snapshots kept.
+- The rename's own 134 ms (its rescan).
+- The window shows the status only on a note tab; the iPhone app shows nothing.
+- The iPhone app's Share and Quick Look (`Workspace.share`/`quickLook`) hand over the
+  note's file path without saving first, so the file can lack waiting link rewrites; to be
+  fixed in Swift (a save before the handover).
+- A referrer whose save keeps failing through a second rename loses its `must_exist`.
+- A waiting referrer copied back into the vault as an attachment keeps its old links.
+- While a link keeps failing, an open diff is not read again by itself, and every reply to
+  a running script tries the link again. Where the watcher could not be installed, a diff
+  shown while links wait is not read again.
+- A commit suggestion asked for while links wait can be made from a partial status.
+- Windows and Linux not measured.
 
 ### 5. The agent sidebar and the tick's other work (A5, D5)
 

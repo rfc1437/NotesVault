@@ -1890,6 +1890,13 @@ impl App {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
+                                // the links a rename rewrote that are still being written
+                                let relinks = self.core.vault.relinks_waiting();
+                                if relinks > 0 {
+                                    ui.label(s(crate::i18n::tr("Updating links… ({} left)")
+                                        .replace("{}", &relinks.to_string())));
+                                    ui.add_space(8.0);
+                                }
                                 // what waits to be pulled, first: a click shows the Git panel
                                 if let Some(git::Chip::Behind(n, clash)) = self.chip() {
                                     if link_label(
@@ -2047,6 +2054,57 @@ mod vault_action_tests {
             frame(vec![event], &mut clicked);
         }
         assert!(clicked, "the click beside the notes area went to the bar");
+    }
+
+    /// The links a rename rewrote are told in the status bar of a note while they are
+    /// written (`Vault::save_relinks`), and no longer once they are on disk.
+    #[test]
+    fn the_status_bar_tells_of_the_links_being_written() {
+        let (vault, mut app) = extras::review_tests::Vault::open(
+            "relinks-status",
+            &[
+                ("Hub.md", b"hub"),
+                ("A.md", b"[[Hub]]"),
+                ("B.md", b"[[Hub]]"),
+            ],
+        );
+        app.open(PathBuf::from("A.md"), false);
+        app.rename("Hub.md".into(), "Center".into());
+        let (ctx, p) = (egui::Context::default(), pal(true));
+        let main = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 600.0));
+        let shown = |app: &mut App| {
+            let tab = app.tab();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.floating_bars(ui.ctx(), main, &tab, Mode::Live, &p, &mut vec![]);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        shown(&mut app); // (an area shows nothing in its first frame)
+        assert!(
+            shown(&mut app).contains(&"Updating links… (2 left)".to_string()),
+            "{:?}",
+            shown(&mut app)
+        );
+        assert_eq!(fs::read_to_string(vault.0.join("B.md")).unwrap(), "[[Hub]]");
+        app.relinks_written();
+        assert!(
+            !shown(&mut app)
+                .iter()
+                .any(|t| t.starts_with("Updating links")),
+            "{:?}",
+            shown(&mut app)
+        );
+        assert_eq!(
+            fs::read_to_string(vault.0.join("B.md")).unwrap(),
+            "[[Center]]"
+        );
     }
 
     #[test]

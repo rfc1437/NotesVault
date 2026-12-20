@@ -71,6 +71,7 @@ fn rename_waits_for_a_linking_note_that_cannot_be_read() {
         // (a file that is no text holds no links: Bytes.md alone holds nothing back)
         mode(&linking, 0o600);
         app.rename("Old.md".into(), "New".into());
+        app.relinks_written();
         assert!(
             v.0.join("New.md").is_file() && app.error.is_none(),
             "{:?}",
@@ -233,6 +234,7 @@ fn rename_waits_for_referrers_in_an_unlisted_folder() {
     assert!(v.0.join("Old.md").is_file());
     assert!(told(&mut app, "Sub"));
     app.rename("Old.md".into(), "New".into());
+    app.relinks_written();
     assert!(v.0.join("New.md").is_file());
     assert_eq!(fs::read_to_string(sub.join("Ref.md")).unwrap(), "[[New]]");
     assert!(

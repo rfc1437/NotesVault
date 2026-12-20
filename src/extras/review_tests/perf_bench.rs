@@ -538,10 +538,33 @@ fn perf_bench() {
     let changed = format!("{text}\nOne more line.");
     b.app.set_text(&reference, changed);
     b.once("autosave of the reference note (Core::flush)", App::flush);
-    b.once("rename of the much-linked note Hub", |app| {
+    // (PERFPLAN step 4.3: the command moves the file and rewrites the links in the vault; the
+    // frames after write them, after what was typed, for about 4 ms each, as in the app)
+    let start = Instant::now();
+    b.once("rename of the much-linked note Hub: the command", |app| {
         app.rename(PathBuf::from("Hub.md"), "Hub renamed".into());
     });
     AUTOSAVE_NOW.set(None);
+    notes_core::test_hooks::RELINKS_PER_TICK.set(None);
+    let waiting = b.app.core.vault.relinks_waiting();
+    let before = Work::now();
+    let mut times = vec![];
+    while b.app.core.vault.relinks_waiting() > 0 {
+        times.push(b.frame(vec![]));
+        assert!(times.len() < 1_000_000, "the links are never written");
+    }
+    let total = start.elapsed().as_secs_f64() * 1000.0;
+    notes_core::test_hooks::RELINKS_PER_TICK.set(Some(4));
+    b.row(
+        &format!("rename of Hub: the frames that write its {waiting} links"),
+        &times,
+        Some(before.since()),
+    );
+    b.row(
+        "rename of Hub: from the command until all links are on disk",
+        &[total],
+        None,
+    );
     assert!(b.rows.len() > 30);
 }
 
