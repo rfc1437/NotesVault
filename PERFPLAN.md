@@ -28,7 +28,7 @@ this machine or another.
 | 3.1 One layout per paragraph | done (on macOS) | see `git log` |
 | 3.2 Heights without drawing | done (on macOS) | see `git log` |
 | 3.3 Only what is visible | done (on macOS) | see `git log` |
-| 4. Disk out of the tick | **next**; its design is to be written first | |
+| 4. Disk out of the tick | **next**; designed (step 4, Design), to build from 4.1a | |
 | 5. Agent sidebar, tick's other work | open | |
 | 6. Small ones | open | |
 
@@ -87,8 +87,9 @@ of the Search list failed there by a pixel and were set right in `c78ba68`.
 **Open beside the steps:**
 
 - A rescan counts 8,069 file calls on Linux, 4,048 on Windows before step 1 (two calls a
-  note for one): not yet found whether it is the system, the file facts of 1.3 or the
-  counters. To settle before step 4.
+  note for one): settled in step 4's design — the bench opens the vault within 2 s of
+  making it, so its first rescan reads every note again (the Windows count by inference);
+  fixed in 4.1a.
 - `notes-git`, `tests::agent::the_agent_reads_the_repository_with_its_tools`, fails about
   once in 25 runs (its stub answers 500 after the tool calls); once twelve tests of that
   binary failed together under load. Not from this plan, not looked into.
@@ -1535,6 +1536,251 @@ What must not change (R7): the order in which edits reach the disk, that a file 
 elsewhere is never written over, that nothing is lost on quit or crash beyond what is lost
 today, and that the TUI and iOS frontends of the same core keep working. The existing
 tests on recovery, conflicts, quitting and git sync pin this.
+
+#### Design
+
+Written at commit `a018e28`, from the code; line numbers are of that commit. Revised after
+two reviews. **Decided by the user:** opening a vault stays synchronous; pasting, attaching
+and playing stay as they are; variant A below is built (no writer thread); the longer crash
+window of the link rewrites is accepted; 4.1b is built only if 4.1a measures a real rescan
+over 16 ms on macOS.
+
+**Facts first.**
+
+- *What runs on the UI thread.* `Core::tick` (`app.rs:546-578`) takes the watcher's reports
+  (`write.rs:822-861`: one stat and one read per reported file), settles `Effect::Rescan` and
+  `Effect::Reread` by a whole `Vault::refresh` (`app.rs:628-629`, `files.rs:136-163`: a flush,
+  the walk `note.rs:262-373`, then a stat per tab, `lost`, and a stat and a read per open
+  canvas or base, `check_open_docs` / `check_doc`, `write.rs:940-954`, `:1023-1030`),
+  retries a folder that could not be listed every 5 s the same way (`app.rs:586-596`), and
+  autosaves (`app.rs:551-553`). A save (`write.rs:581-662`) reads the file for the guard,
+  writes it whole with `sync_all` (`fs.rs:248`; `F_FULLFSYNC` on macOS), stats it, and keeps
+  a snapshot when one is due (`recover.rs:175`, its folder found by `vaults::kept_of`, which
+  stats and may migrate, `vaults.rs:122-137`). Many commands flush everything synchronously:
+  new, select and close tab (`app.rs:753-755`, `:826-836`), showing a tab (`place`, `:1384`),
+  ticking a task (`files.rs:417-424`), a canvas let go after a drag (`src/panes.rs:1005-1007`).
+  A rename (`files.rs:532-629`) flushes, moves, rescans, reads every closed canvas, and writes
+  every relinked note in the same call (`:627`). Git's pull, merge and abort rescan from the
+  tick (`notes-git/src/lib.rs:1733-1735`). Measured: open / rescan / reread 143 / 140–162 /
+  139 ms on macOS (112 / 99 / 99 Linux; open 2.9–3.4 s on the Windows laptop); autosave 6 ms
+  macOS, 1.8–2.6 Linux, 6–10 Windows; rename of Hub 10 s macOS, 1.2–1.6 s Linux, 11–22 s
+  Windows; typing frame on macOS 2.6 ms after 3.3.
+- *The 8,069 file calls of a rescan: the benchmark, not the scan.* The scan stats a note once
+  (`note.rs:320-327`) and takes it unread when time and length are as before (`:330-334`),
+  but remembers them only for a file older than 2 s when it was read (`:347-352`). The bench
+  makes the vault and opens it within those 2 s (`perf_bench.rs:198`, `:227`), so its first
+  rescan (`:481`) reads all 4,000 notes again: rescan and reread cost the same because they
+  are the same there. That the Windows laptop counted 4,048 because it took longer than 2 s
+  to make the vault is an inference, not checked. A true rescan is one stat a note, one a
+  folder and one a file that is no note; it does not halve without a listing that carries the
+  times (`getattrlistbulk`), not worth its platform code.
+- *`changed_all` on a rescan that changed nothing* (`mod.rs:556`, `:671-675`) drops every
+  cache made from the notes and reads the index of Bases from scratch: the 28–81 ms of the
+  first frame after a rescan.
+- *The rename's 10 s on macOS* is 1,000 saves of about 10 ms; that it is the `F_FULLFSYNC`
+  of the note and of its snapshot is plausible and not profiled. Profiling it is the first
+  act of 4.3.
+
+**Two ways to take the saves out; A decided.**
+
+- *A. No writer (built).* Saves stay synchronous, as now. The one change is that a rename's
+  or move's rewrites of Markdown links are not written in the command's frame but become
+  pending edits, written a few per tick under a time budget after the user's own edits, and
+  shown as running (4.3). Risk low: nothing runs off the UI thread. Gain: the rename's freeze
+  (10 s macOS / 1.2–1.6 s Linux / 11–22 s Windows) becomes the frame of the move plus, while
+  the links are written, frames that carry one save each (about 10 ms on macOS, so 12–13 ms
+  frames for some 10–20 s; 1–2 ms on Linux). Cost against R1: autosave stays in a frame (6 ms
+  on macOS; 9 ms with the frame, which comes 400 ms after the last key, under 16 ms), and so
+  do the settings write and every save a command makes; on a slow or synced disk a save
+  freezes for as long as the disk takes, as today.
+- *B. A writer thread (not built).* Would keep every save out of the frame, at the price of
+  an edit generation per path, a disk baseline advanced on publication, conflict answers and
+  overflows ordered against outstanding writes, a two-class queue, and every data-safety
+  suite run again with a real writer on each frontend's core thread. Revisit only if a vault
+  on a slow or synced disk shows saves freezing.
+
+**Exceptions to R1 after step 4** (each stays in the frame, by decision or by its price):
+
+1. Opening a vault (user's decision): 143 ms macOS, 112 ms Linux; **2.9–3.4 s on the
+   Windows laptop is outstanding**, to be measured again there after 4.1a.
+2. Pasting a picture, attaching a file (with its rescan), the first Play of audio (user's
+   decision): not measured (open question 4).
+3. Every save (autosave, a command's, eframe's periodic save of edits and settings,
+   the settings lock waited for up to 100 ms while the terminal app writes them).
+4. Git's rescan after pull, merge and abort: the TUI, the iPhone app (no watcher) and the
+   agent act on the operation's end at once (`notes-ios/src/git.rs:867-875`,
+   `notes-agent/src/lib.rs:1991`); a pending state until a scan is taken over would have to
+   be carried through all three. A pull is asked for and expected to take a moment.
+5. The commands that read the lists right after changing them (new note, folder, canvas or
+   base, extract, move, merge, trash, attach) keep their synchronous rescan.
+6. The watcher's single reports: one stat and one read per reported file.
+
+The agent's session (D2) goes to step 5, as the agent's own tick work.
+
+**4.1a Scanning, no worker.**
+
+- The bench: `reference::make` sets every file's time an hour back (`File::set_modified`);
+  rows for a rescan that finds nothing and one that finds one note changed.
+- A rescan that finds nothing changed bumps nothing: no note read anew, the same notes,
+  files, folders, facts, unreadable and blind lists leave `data_gen`, `shape_gen`,
+  `lists_gen` and `index_touched` as they were.
+- A rescan whose lists are the same but which read notes anew goes per note. The comparison
+  is of the file's bytes, not of the normalized text (`Note::take_file`, `note.rs:95-105`,
+  `:117-145`): a note whose text, line ends and raw bytes are the same keeps its `Note`, its
+  `rev` and its parse; one whose bytes differ only in line ends (LF → CRLF outside) keeps
+  `rev` and parse and takes `raw`, `eol`, `stamp`, `facts` and readability from the new read;
+  a metadata-only change takes `stamp` and `facts`; in both the row of Bases is `edited`
+  (size and times are in it, `bases.rs:207-234`). Another text is `edited` and `reshaped` by
+  what changed (the comparison of `Note::reparse`, factored out). A changed file that is no
+  note is `file_changed`. Another list calls `changed_all` as now.
+- A note kept by these rules still takes the stamp of the new read where that stamp may now
+  be remembered (the file has passed its two seconds, `note.rs:347-352`), so a note read
+  again because it was young is not read again at every later scan.
+- Tests (core): nothing changed leaves `made_from` and every `made_of`; one body edited
+  outside moves `made_from` and no `made_of`; LF → CRLF outside keeps `rev`, saves CRLF next;
+  a touch moves the facts Bases show and nothing else; `tags_and_link_lines.rs` and
+  `search_panel.rs` gain a rescan that finds nothing (0 scans, 0 link lines after); a young
+  note read again with the same bytes after its two seconds is not read at the next scan; a
+  folder that cannot be listed, scanned again several times, keeps its notes and bumps
+  nothing, and its recovery reads it in once. Must stay
+  green: `vault/tests.rs`, `vault/tests/eol.rs`, `src/watch.rs`, `bases_once.rs`.
+
+Risk low. Gain: the first frame after a no-change rescan, or after a pull of a few notes, is
+a frame at rest; the blind retry costs its stats alone; the real rescan is measured, which
+decides 4.1b.
+
+**4.3 Rename and move.** First, profile the rename of Hub on macOS (`samply` or Instruments
+over the bench row): the share of `sync_all`, of the snapshots, of the rescan and of
+relinking in memory. If the snapshots are most of it, say so before building: whether a
+relink keeps a snapshot is the user's question, not this step's.
+
+- `relocate` sets the relinked Markdown texts as now, puts their paths into `relinks` (a set;
+  a path no longer in `dirty` counts for nothing), and ends with `save_typed_into` in place of
+  its flush (`files.rs:627`): the canvases `recard` changed (`files.rs:606`) are handed over
+  and written, and held canvases released, in the command as now; only the Markdown relinks
+  wait.
+- *A pure relink only replaces its file.* Saving a path in `relinks` uses `must_exist`, as an
+  edit made by a command does (`write.rs:455-483`): where a sync client deleted or moved the
+  note meanwhile, the relink is given up (the note goes back to what its file held, a rescan
+  is asked) instead of making the file anew. A keystroke into the note (any `set_text` but
+  `relocate`'s) takes it out of `relinks`: from then on it is the user's edit, with the
+  recovery of a user's edit.
+- *Two flushes.* `flush_into` (on disk now, relinks included, unchanged) stays everywhere it is
+  and is the rule; `save_typed_into` (the same, leaving `relinks` to the budget) is used only
+  at: the tick's autosave, `save_in_background`, `place`, new, select and close tab, the task,
+  insert and template commands, the end of `relocate`, `refresh_into`'s first flush. Added
+  full barriers (each a `flush_into` first), for everything that reads or changes the working
+  tree on disk: `run_script_into` (`script.rs:111`) and the start of the agent's Python
+  (`notes-agent/src/lib.rs:1902`); a script's rename or move, which writes its relinks before
+  it returns (`notes-script/src/api.rs:1147-1177`); every git command and the agent's git
+  tools, also those that only read (`git_status`, `git_diff`, `notes-agent/src/lib.rs:1511-1524`,
+  `Command::GitDiff`'s refresh of open diff tabs, `app.rs:998`) and Abort Merge
+  (`git.rs:2155-2168`). The GUI's canvas let go after a drag and the terminal's equivalent
+  keep `Core::flush` (correct, only slower while links wait).
+- *Eligibility.* `save_due` and `saves_waiting` (`write.rs:392-416`) count typed edits alone,
+  so an overdue relink never makes every keystroke a save. Relinks are due by their own time
+  in `dirty` (a failed one again in 5 s, one in a conflict never, as now). The tick, after the
+  typed autosave: due relinks in path order, at least one, then while under 4 ms went on them
+  in this tick; `WakeAfter(0)` while one is due, else `WakeAfter` its time.
+- R5: `Core::relinks_waiting() -> usize`; the GUI's status bar and the terminal's status
+  line say "Updating links… (n left)"; the iPhone app may show it.
+
+Safety. Every relink is written by today's `save_into`, guard and all: another program
+changing a relinked note meanwhile is a conflict, one removing or moving it gives the relink
+up. Typed edits keep their window (400 ms, saved first). Relinks reach the disk within the
+time they take (estimate 10–20 s macOS, about 2 s Linux) after the move: a crash then leaves
+some notes relinked and some not, as a crash during today's freeze does, in a window 1.5–2×
+as long (accepted). Quit, another vault, a commit, a script, any git command write all that
+waits first.
+
+Tests. In the same commit the synchronous assertions on relinked bytes
+(`vault/tests/commands.rs:117-139`, `vault/tests/eol.rs:201-204`, `src/extras/review_tests.rs:71-89`)
+become "in memory at once, the exact bytes on disk after the relinks are written"; the canvas
+assertions (`review_tests/merge_and_move.rs:457`, `notes-tui/src/tests/cards.rs:91`) stay as
+they are. New, with time controlled: a rename of a note linked from 100 notes returns with the
+move done and the links right in the vault, on disk over the next ticks, a typed edit of
+another note saved before them; continuous typing during an overdue backlog saves only at the
+autosave's pace, also with a failed relink and one in a conflict; typing into a relinked note
+keeps typing and link; another program changing one is a conflict; one deleted, or moved
+away, by another program — before and after the watcher's rescan — is not made anew, while a
+user's edit of such a note keeps today's recovery; a second rename, a trash, a merge, a commit,
+`git_status` and a diff refresh, a script that `open()`s a referrer and `vault.write`s it in one
+run, quit, another vault and reopening each find every relink on disk first; a failed relink
+recovers on its retry. Must stay green: `merge_and_trash.rs`, `quitting.rs`, `git_sync.rs`,
+the script and agent tests. Bench: rename of Hub, its frame and the frames while links are
+written.
+
+Not built unless measured: remapping the lists in memory in place of `relocate`'s rescan.
+
+**4.1b The walk on a worker** — built only if 4.1a measures a true rescan over 16 ms on
+macOS (decided); otherwise the tick's rescans and an overflow's reread stay in the frame, a
+seventh exception. For the tick's `Rescan` and `Reread`
+(the watcher, an overflow, the blind retry, a save that found its file moved away); git and
+the commands keep theirs synchronous (exceptions 4, 5).
+
+- The request (`Vault::scan_soon`): saves typed edits, clears the stamps for a reread, and
+  starts a thread with a `ScanJob`: the folder, per note its stamp and `eol`, the open
+  canvases and bases (`known` keys) and the tabs' files. The worker walks, reads the notes
+  whose stamps differ, reads the open documents and asks `is_file` of them and of the tabs
+  (so the take-over asks the disk for nothing; list membership is not `is_file`: a dangling
+  link is listed, `note.rs:314-319`). Result over a channel, then `Core::wake`.
+- One walk at a time; a request while one is out is remembered (`scan_again`, a reread
+  winning) and begun after the take-over. A result is dropped where another scan began since
+  (`scans`, counting the scans begun as `index_jobs` counts the readings of the index; a
+  synchronous rescan or another vault increments it).
+- The take-over (`Vault::take_scan`, first in the tick) begins as `refresh_into` begins:
+  the frontend's open documents are handed over, so that an edit it still holds is pending
+  before anything is judged gone; a document `busy` or `dirty` is never forgotten. Then the
+  second half of today's `rescan` (`mod.rs:515-588`) and of `refresh_into`, with: a note the
+  vault saved, reloaded or restatted while the walk ran (`touched`) keeps the vault's note and
+  facts, and so does an open canvas, base or script saved or reloaded meanwhile (its
+  `known` text, readability, facts and whether it is gone, `write.rs:1023-1057`,
+  `:1069-1080`); a document or tab opened meanwhile is not judged by this walk; 4.1a's
+  per-note rules. Both `lost` checks of `Effect::Rescanned` (`app.rs:630-637`,
+  `src/watch.rs:379-392`) take the worker's answer of whether the file is there in place of a
+  stat, and look at `dirty` and `Docs::busy` again before a tab goes.
+- R5: `Core::scanning()`; GUI and terminal show "Reading the vault…" in the status line while
+  it is true. Until the take-over the lists are those of the last scan.
+- Worker failure: the walk does not catch a panic; the take-over finds the channel closed and
+  panics on the UI thread, so the app ends as a panic of today's scan in the frame ends it
+  (the terminal's process-wide hook gives the terminal back, `term.rs:103-113`). Quit,
+  suspend, hangup: nothing waits for a walk, which writes nothing; its result is dropped.
+- Tests: the switch is a field of `Core` (`scan_inline`), not thread-local, so it reaches
+  the iPhone app's core thread; true in test builds by default. Run with it false as well:
+  `src/watch.rs`, the rescan and blind-folder tests of `vault/tests.rs`, the terminal's
+  `files` and `effects` tests, the `notes-ios` lifecycle tests, each waiting with
+  `Core::wait_scan`. New: the frame that asks makes no stat or read of the walk; a note typed
+  into, saved, or reloaded from outside during the walk keeps its state; a canvas being
+  dragged whose file vanished during the walk is kept; a command's rescan during the walk
+  drops it; another vault during it takes nothing of the old one; rescan then reread asked
+  during one walk is one more walk, a reread.
+
+Risk medium. Gain: rescans from outside and an overflow's reread leave the frame (100–150 ms
+on the reference machines, more on a slow disk).
+
+**4.4 The recent menu** (`main.rs:1298-1310`): no stat. A recent file of the open vault is
+shown where the vault lists it (`Vault::holds`), one of another vault as the start found it
+(`restore_into`). One removed during the run stays in the menu; picking it is a command,
+which looks then (`src/main.rs:902-910`, `app.rs:1320-1339`) and shows the missing-file
+message, for a file of the open vault, of another and of a nested one. Test: rebuilding the
+menu counts no file stat, and picking a recent file deleted meanwhile shows the message. The incremental listing of an
+attachment proposed before is dropped: a Markdown attachment, a new nested folder and an
+older walk removing the entry each needed a rule; the rescan stays (exception 2).
+
+**Order of building, and risk.** One commit each, the app working after each.
+
+1. **4.1a** — low risk. Measures the real rescan; decides 4.1b.
+2. **4.4** — low risk, small.
+3. **4.3**, profiled first — low to medium risk (the barriers and eligibility above);
+   the largest gain (the 10 s freeze).
+4. **4.1b**, only if 4.1a measures a true rescan over 16 ms on macOS — medium risk.
+
+**Not verifiable on a headless macOS machine:** that a status line and a result arriving while
+idle repaint the real window (tests count `wake` calls, as `git_sync.rs` does); the feel of
+frames while links are written; paste, attach and audio; slow or synced disks; the iPhone app
+itself (the `notes-ios` crate's tests run on the host); the Windows open.
+
+**Decisions for the user:** none left open; those taken are at the head of this section.
 
 ### 5. The agent sidebar and the tick's other work (A5, D5)
 
