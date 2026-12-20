@@ -153,6 +153,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
+# The app must start on a Mac that has nothing installed: only libraries of the system may be
+# linked (a libgit2 or OpenSSL of Homebrew once was).
+for code in "$BIN" "$TUI_BIN" "$SCRIPT_BIN"; do
+    if foreign=$(otool -L "$APP/Contents/MacOS/$code" | tail -n +2 | grep -v -e '^[[:space:]]*/usr/lib/' -e '^[[:space:]]*/System/'); then
+        echo "$code links libraries that are not part of macOS; nothing was published:" >&2
+        echo "$foreign" >&2
+        exit 1
+    fi
+done
+
 echo "==> Signing ($SIGN_IDENTITY)"
 # codesign refuses extended attributes (Finder info, provenance) on bundle files
 xattr -cr "$APP"

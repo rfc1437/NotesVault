@@ -33,6 +33,13 @@ git2 = { version = "=0.21.0", default-features = false, features = ["https"] }
 [target.'cfg(target_os = "ios")'.dependencies]
 git2 = { version = "=0.21.0", default-features = false, features = ["https", "vendored-openssl"] }
 
+# macOS: always the libgit2 of `vendor/libgit2-sys`, built into the program. Without this the
+# build takes a libgit2 that pkg-config finds (Homebrew's), and the app then starts only on
+# a Mac that has that one installed. (No OpenSSL here: `vendor/libgit2-sys` asks for none on
+# Apple systems, see its VENDORED.md.)
+[target.'cfg(target_os = "macos")'.dependencies]
+git2 = { version = "=0.21.0", default-features = false, features = ["https", "vendored-libgit2"] }
+
 [dev-dependencies]
 # vault folders of a test's own
 notes-core = { workspace = true, features = ["test-hooks"] }

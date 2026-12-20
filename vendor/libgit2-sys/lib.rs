@@ -4738,13 +4738,14 @@ pub fn init() {
     });
 }
 
-#[cfg(all(unix, feature = "https"))]
+// NotesVault: no OpenSSL on Apple systems, where libgit2 uses none (see VENDORED.md)
+#[cfg(all(unix, not(target_vendor = "apple"), feature = "https"))]
 #[doc(hidden)]
 pub fn openssl_init() {
     openssl_sys::init();
 }
 
-#[cfg(any(windows, not(feature = "https")))]
+#[cfg(any(windows, target_vendor = "apple", not(feature = "https")))]
 #[doc(hidden)]
 pub fn openssl_init() {}
 
