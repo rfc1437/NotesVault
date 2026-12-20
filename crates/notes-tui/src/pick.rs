@@ -174,6 +174,9 @@ pub enum PKind {
     WebEngine,
     /// the agent's search engines: one to edit or remove, one to add, the app's own again
     WebEngines,
+    /// what is in the vault's trash (`Core::trash`): an item to look at (in the trash tab,
+    /// where it is restored or deleted), or all of it to empty
+    Trash,
 }
 
 impl PKind {
@@ -201,6 +204,7 @@ impl PKind {
             PKind::AgentImport => "Import from opencode",
             PKind::WebEngine => "Search engine",
             PKind::WebEngines => "Search engines",
+            PKind::Trash => "Trash",
         }
     }
 
@@ -228,6 +232,7 @@ impl PKind {
                 "What the agent and the web viewer search with, where no other engine is named."
             }
             PKind::WebEngines => notes_core::web::ENGINES_HINT,
+            PKind::Trash => "Look at an item of the trash…",
         }
     }
 }
@@ -722,6 +727,42 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
         .into_iter()
         .map(|(n, k, a)| it(n, k, a))
         .collect(),
+        PKind::Trash => {
+            let items = &app.core.trash;
+            let mut out: Vec<Item> = items
+                .iter()
+                .filter(|i| fuzzy(q, &i.name).is_some())
+                .map(|i| {
+                    let size = if i.dir {
+                        tr("{} files").replace("{}", &i.files.len().to_string())
+                    } else {
+                        notes_core::content::size_text(i.size)
+                    };
+                    it(
+                        i.name.clone(),
+                        format!(
+                            "{} · {size}",
+                            tr("Restores to “{}”").replace("{}", &rel_str(&i.back_to()))
+                        ),
+                        Act::ShowTrashed(i.name.clone()),
+                    )
+                })
+                .collect();
+            if items.is_empty() {
+                out.push(it(
+                    tr("The trash is empty.").to_string(),
+                    String::new(),
+                    Act::Escape,
+                ));
+            } else if fuzzy(q, tr("Empty trash")).is_some() {
+                out.push(it(
+                    tr("Empty trash").to_string(),
+                    String::new(),
+                    Act::Cmd(Command::EmptyTrash),
+                ));
+            }
+            out
+        }
         PKind::ScriptPick(rel) => {
             let options = match notes_script::run_of(&app.core, rel).map(|r| &r.state) {
                 Some(notes_script::State::Input(question)) => question.options.clone(),

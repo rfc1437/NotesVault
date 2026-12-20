@@ -27,6 +27,7 @@ mod seen;
 mod sight;
 mod svg;
 mod sys;
+mod trash;
 mod vaults;
 mod watch;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -290,6 +291,8 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Slides: Start presentation", String::new(), Act::Slides),
         c("Open random note"),
         c("Create new unique note"),
+        c("Open trash"),
+        c("Empty trash"),
         (
             "Note composer: Merge current file with another file…",
             String::new(),
@@ -445,6 +448,10 @@ struct App {
     ranked: Option<Ranked>,
     canvas_pos: Vec2,
     confirm_delete: Option<PathBuf>,
+    /// the trash view (`trash`): the item selected, what was shown of the trash last, and
+    /// what removes from it for good, while the user is asked (`Command::DeleteTrashed`,
+    /// `Command::EmptyTrash`)
+    trash: trash::TrashView,
     renaming: Option<(PathBuf, String)>,
     settings: bool,
     settings_page: usize,
@@ -626,6 +633,7 @@ impl App {
             ranked: None,
             canvas_pos: Vec2::ZERO,
             confirm_delete: None,
+            trash: trash::TrashView::default(),
             renaming: None,
             settings: false,
             settings_page: 0,
@@ -1867,6 +1875,11 @@ impl App {
                 }
             }
             Command::LoadLayout(n) => self.load_workspace(&n),
+            // (asked first: `trash::TrashView::confirm`; the count told is of the trash as it is)
+            Command::DeleteTrashed(_) | Command::EmptyTrash => {
+                self.run_cmd(Command::ListTrash);
+                self.trash.confirm = Some(c);
+            }
             _ => self.run_cmd(c),
         }
     }

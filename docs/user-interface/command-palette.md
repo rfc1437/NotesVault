@@ -28,6 +28,7 @@ Commands that have a key show it at the right. You can give any command a key of
 | Toggle left sidebar, Toggle right sidebar | [The window](window.md) |
 | Navigate back, Navigate forward | [Tabs](tabs.md) |
 | Rename file, Delete current file | [Manage notes](../files/manage-notes.md) |
+| Open trash, Empty trash | [The trash](../files/manage-notes.md#the-trash) |
 | Bookmark/unbookmark current file | [Bookmarks](../features/bookmarks.md) |
 | Git: Commit…, Git: Initialise repository, Git: Set remote…, Git: Clone repository…, Git: Fetch, Git: Pull, Git: Push, Git: Cancel, Git: Suggest commit message, Git: Ask the agent about the last problem, Git: Let the agent help with the conflicts, Git: Sign in…, Git: Sign out, Git: Merge upstream, Git: Mark file resolved, Git: Mark file resolved (keep conflict markers), Git: Abort merge, Git: Show changes, Git: Show changes of current file, Git: Toggle changes side by side and Git: Open the file of these changes (in a diff tab), Git: Show file history, Git: Show more of the file history (while a history has more) | [Git](../features/git.md) |
 | Add file property | [Properties](../editing/properties.md) |

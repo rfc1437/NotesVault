@@ -33,7 +33,7 @@ whether that is a limit of a terminal or something not built yet.
 | Area | Supported | Partial / different | Not supported |
 | --- | --- | --- | --- |
 | Writing | Markdown in the reading view (headings, emphasis, lists, tasks, quotes, callouts, code, tables, links, tags, footnotes, math as text); autosave; reloading changes made outside, with the conflict question; templates; note composer (merge, extract) | Editing is a vim-style editor on the Markdown source (no Live Preview); link and slash completion; find but no replace; folding in the reading view only; properties edited as one line of text each | Mermaid diagrams (a line names them); hover previews; Format/Insert menus; dropping or pasting files; slides; speech |
-| Organizing and finding | File tree with new, rename, delete to `.trash`, bookmarks; tabs with back/forward and the session restored; full-text search; quick switcher; command palette; backlinks, unlinked mentions, outgoing links, tags, outline; daily, unique and random notes; aliases | Moving a file is a picker (`m`), not a drag | Reordering tabs |
+| Organizing and finding | File tree with new, rename, delete to `.trash`, bookmarks; the trash (restore, delete for good, empty); tabs with back/forward and the session restored; full-text search; quick switcher; command palette; backlinks, unlinked mentions, outgoing links, tags, outline; daily, unique and random notes; aliases | Moving a file is a picker (`m`), not a drag; the trash is a picker and a read-only tab, not a list beside a preview; files in it other than notes show name, size and date | Reordering tabs |
 | Bases | Every view computed by the core: filters, formulas, sorting, grouping, limits, summaries; new base, insert base | Read-only text tables: cards, list and kanban views are shown as tables, a map view as the table of its rows; embedded bases show one view, narrowed to the width | Editing cells, filters, views or properties of a base; selecting and copying cells; the map itself |
 | Canvas | New canvas; file and link cards followed | A canvas is shown as a read-only outline of its cards and arrows | Its layout, and any editing of cards or arrows |
 | Graph | | | The graph view: a placeholder box |
@@ -135,6 +135,16 @@ whether that is a limit of a terminal or something not built yet.
   stands; the window says it in a note's status bar); `d` moves to
   the vault's `.trash` after asking; `b` bookmarks; `f` reveals the file shown in the tree.
   Files that are not notes carry their extension as a badge (`CANVAS`, `BASE`, `PDF`…).
+- **Partial — the trash.** **Open trash** in the palette is a picker of what is in `.trash`
+  (the window shows a tab with the list beside a preview, and the bin at the bottom of its
+  ribbon): each item with where **Restore** puts it and its size or number of files, the last
+  entry **Empty trash** (also a palette command). `Enter` shows the item read-only in a Trash
+  tab: a note as in the reading view, a folder as its list of files, any other file as its
+  size and date. It cannot be edited, and search, links and the quick
+  switcher do not see it. There `u` restores it and `d` deletes it for good. Deleting for good
+  and emptying ask first, as in the window; a restore says where the note went. Not there: the
+  list beside the preview, and the viewers of other files (text, pictures, PDFs, audio): they
+  show name, size and date.
 - **Partial — moving files.** `m` opens a picker of the folders to move the file or folder
   into (links with folder paths follow, as in the window). Dragging is not there.
 - **Supported — tabs and history.** `Ctrl-t` new tab, `gt`/`gT`, `]`/`[` or

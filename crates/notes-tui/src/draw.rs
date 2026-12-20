@@ -139,7 +139,7 @@ pub fn column(app: &App, main: Rect) -> Rect {
     let r = content(main);
     let note = matches!(
         app.core.ws.tab(),
-        Tab::Note(_) | Tab::Canvas(_) | Tab::Output(_) | Tab::Agent
+        Tab::Note(_) | Tab::Canvas(_) | Tab::Output(_) | Tab::Agent | Tab::Trash
     ) && app.recovery.is_none();
     let w = crate::views::READABLE as u16;
     if note && app.core.stored.readable && r.width > w {
@@ -766,6 +766,7 @@ pub fn kind_of(tab: &Tab) -> &'static str {
         Tab::Canvas(_) => "Canvas",
         Tab::Base(_) => "Base",
         Tab::Graph => "Graph view",
+        Tab::Trash => "Trash",
         Tab::Web(_) => "Web page",
         Tab::File(p) => {
             let n = rel_str(p);
@@ -806,6 +807,7 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
                 | Tab::Script(_)
                 | Tab::Output(_)
                 | Tab::Agent
+                | Tab::Trash
                 | Tab::Diff { .. }
         ) || matches!(t, Tab::File(p) if notes_core::content::text_lang(p).is_some() || notes_core::content::is_converted(p)) =>
         {
@@ -2528,6 +2530,16 @@ fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
         }
         Question::RemoveProp(rel, key) => ("Remove property", tr("Remove the property “{}” of “{}”?").replacen("{}", key, 1).replacen("{}", &rel_str(rel), 1), "Remove", "Cancel"),
         Question::Restore { rel, ts, .. } => ("File recovery", tr("Put the snapshot of {} in place of “{}”? What the note holds now is replaced.").replacen("{}", &notes_core::snapshots::fmt_ts(*ts), 1).replacen("{}", &rel_str(rel), 1), "Restore", "Cancel"),
+        Question::Purge(Some(name)) => ("Delete for good", tr("“{}” is deleted for good. This cannot be undone.").replace("{}", name), "Delete", "Cancel"),
+        Question::Purge(None) => {
+            let n = app.core.trash.len();
+            let text = match n {
+                0 => tr("The trash is empty.").to_string(),
+                1 => tr("1 item in the trash is deleted for good. This cannot be undone.").to_string(),
+                n => tr("{} items in the trash are deleted for good. This cannot be undone.").replace("{}", &n.to_string()),
+            };
+            ("Empty trash", text, if n == 0 { "" } else { "Delete" }, "Cancel")
+        }
         Question::AbortMerge { .. } => ("Abort the merge?", tr("The files the merge changed go back to the last commit. What you edited in them since, to settle conflicts, is lost.").to_string(), "Abort merge", "Cancel"),
         // (what git said may be long: its start is shown, all of it goes to the agent)
         Question::GitProblem { title, detail } => {

@@ -155,7 +155,7 @@ pub(crate) fn tabs(host: &Host) -> Tabs {
             Tab::File(_) | Tab::Script(_) => TabKind::File,
             Tab::Graph => TabKind::Graph,
             Tab::Diff { .. } => TabKind::Diff,
-            Tab::Output(_) | Tab::Agent | Tab::Web(_) => TabKind::Other,
+            Tab::Output(_) | Tab::Agent | Tab::Web(_) | Tab::Trash => TabKind::Other,
         };
         let (rel, rev) = match &t.tab {
             Tab::Diff { rel, rev } => (Some(rel_str(rel)), rev.clone()),

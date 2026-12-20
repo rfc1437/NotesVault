@@ -32,7 +32,8 @@ unless *Detect all file extensions* is on; see
 [Scripts and Obsidian](../features/scripts.md#scripts-and-obsidian).
 
 Files deleted in Notes Vault go to `.trash` in the vault, as with Obsidian's setting *Move to
-Obsidian trash*. Snapshots of [File recovery](../features/file-recovery.md) are each app's own.
+Obsidian trash*. The [trash view](../files/manage-notes.md#the-trash) lists what Obsidian put
+there as well; where an item came from is kept in the app's data folder, never in `.trash`. Snapshots of [File recovery](../features/file-recovery.md) are each app's own.
 
 ## Where Notes Vault does less
 

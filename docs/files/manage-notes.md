@@ -46,11 +46,39 @@ Links follow, also for everything inside a moved folder.
 ## Delete
 
 Right-click a file and choose **Delete**, or run **Delete current file**. After you confirm,
-the file moves to the `.trash` folder inside the vault.
+the file moves to the `.trash` folder inside the vault. Notes Vault remembers which folder it
+came from (in its own data folder, not in the vault).
 
-- Nothing is deleted for good. To get a file back, move it out of `.trash` with the file
-  manager of your system; Notes Vault does not show that folder.
 - Folders are not deleted from the app.
+- What is in `.trash` is not part of the vault: the file list, search, links, the quick
+  switcher, the agent and scripts never see it.
+
+## The trash
+
+Open it with the **trash icon at the bottom of the ribbon**, or run **Open trash**. The trash
+tab lists everything in `.trash`, also what Obsidian or another program put there; a folder is
+one item with the number of its files. Select an item to see it: a note as in the Reading
+view, a picture, PDF or text file in its viewer, a folder as the list of its files, a file of
+another kind as its name, size and date. Nothing there can be edited or opened in another
+program. A link in a note there opens what it leads to only where that is in the vault: it
+never makes a note. A Markdown link (`[label](Note.md)`) is read from the folder the note came
+from; a web address opens in the browser as elsewhere.
+
+| Button | What it does |
+| --- | --- |
+| **Restore** | Moves the item back to the folder it was deleted from, under its own name. If that folder is gone it is made again; an item without a record (deleted by Obsidian or by an earlier version) goes to the top folder of the vault. If the name is taken, it gets the next free one (`Note 1.md`); nothing is replaced. The line above the list says where it went. |
+| **Delete for good** | Removes the item, a folder with everything inside it. |
+| **Empty trash** | Removes everything in the trash. Also in the command palette. |
+
+**Delete for good** and **Empty trash** ask first, naming the item or the number of items:
+they cannot be undone. A link inside `.trash` is removed itself, never what it points to.
+
+In the [terminal](../advanced/terminal.md), **Open trash** is a picker of the items, with
+**Empty trash** last; `Enter` shows an item read-only in a Trash tab, where `u` restores it and
+`d` deletes it for good.
+
+Links are not changed by a delete or a restore: a link to a deleted note stays as it is, and
+works again once the note is restored to the same place.
 
 ## When a change is refused
 

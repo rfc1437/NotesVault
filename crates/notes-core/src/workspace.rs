@@ -43,6 +43,9 @@ pub enum Tab {
     /// no file, and not kept from one session of the app to the next
     Agent,
     Graph,
+    /// what is in the vault's trash (`crate::app::Core::trash`), shown and never edited: no
+    /// file, and not kept from one session to the next
+    Trash,
     /// web viewer with its address
     Web(String),
 }
@@ -119,6 +122,7 @@ pub fn tab_title(t: &Tab) -> String {
             )
         }
         Tab::Graph => crate::i18n::tr("Graph view").into(),
+        Tab::Trash => crate::i18n::tr("Trash").into(),
         Tab::Agent => crate::i18n::tr("Agent").into(),
         Tab::Empty => crate::i18n::tr("New tab").into(),
         Tab::Web(u) => u
@@ -230,7 +234,7 @@ impl Workspace {
                     rel_text(p)
                 }
                 // (named so that the active tab is still counted right; never brought back)
-                Tab::Output(_) | Tab::Agent | Tab::Diff { .. } => "\u{1}output".into(),
+                Tab::Output(_) | Tab::Agent | Tab::Diff { .. } | Tab::Trash => "\u{1}output".into(),
                 Tab::Graph => "\u{1}graph".into(),
                 Tab::Web(u) => format!("\u{1}web:{u}"),
                 Tab::Empty => "\u{1}empty".into(),

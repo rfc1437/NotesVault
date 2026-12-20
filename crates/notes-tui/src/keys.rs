@@ -48,6 +48,10 @@ pub enum Act {
     ToggleOutline,
     /// the file whose changes a diff tab shows is opened
     OpenChanged,
+    /// the item of the trash shown in its tab (`App::trash_shown`) is shown, or restored
+    /// (`DeleteHere` deletes it for good, after the question)
+    ShowTrashed(String),
+    TrashRestore,
     /// the message of a commit of all changes is asked for
     GitCommit,
     /// the address of the repository's remote is asked for
@@ -692,6 +696,12 @@ pub static KEYS: &[Bind] = &[
         "Text file: formatted/raw; changes: side by side",
     ),
     ch(M, 'o', Act::OpenChanged, "Changes of a file: open the file"),
+    ch(
+        M,
+        'u',
+        Act::TrashRestore,
+        "Trash: restore the item shown (d deletes it for good)",
+    ),
     ch(M, 'P', Act::AddProperty, "Add file property"),
     ch(
         M,

@@ -27,6 +27,8 @@ The strip of icons at the far left, top to bottom:
 6. Open [command palette](command-palette.md)
 7. Create new [base](../bases/introduction.md)
 
+At its bottom, always the last item: Open [trash](../files/manage-notes.md#the-trash).
+
 **View → Ribbon** hides or shows it.
 
 ## Left sidebar

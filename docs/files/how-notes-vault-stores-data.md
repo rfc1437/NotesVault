@@ -10,7 +10,7 @@ Notes Vault adds only this:
 
 | In the vault | What it is |
 | --- | --- |
-| `.trash/` | Deleted files. See [Manage notes](manage-notes.md#delete). |
+| `.trash/` | Deleted files. See [The trash](manage-notes.md#the-trash). |
 | `Name (unsaved draft).md` | Text that could not be saved to its note, kept next to it. See [Saving](saving.md). |
 | `.nv-….tmp` | A hidden file that exists only while a file is being saved. |
 
@@ -29,7 +29,7 @@ Settings and everything else the app remembers are in one folder per user:
 | File | Holds |
 | --- | --- |
 | `settings.json` | The [settings](../user-interface/settings.md), the list of vaults, the open tabs, the collapsed folders of the file tree and the [preferences](manage-vaults.md#vault-preferences) of each vault, recent files, [bookmarks](../features/bookmarks.md), [workspaces](../user-interface/workspaces.md) and your [hotkeys](../user-interface/hotkeys.md) |
-| `recovery/` | The snapshots of [File recovery](../features/file-recovery.md) |
+| `recovery/` | The snapshots of [File recovery](../features/file-recovery.md), and per vault `trash.json`: the folder each item in the [trash](manage-notes.md#the-trash) was deleted from |
 | `app.ron` | Size and position of the window |
 
 The window and the [terminal app](../advanced/terminal.md) share `settings.json`. Two running

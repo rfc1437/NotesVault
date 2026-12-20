@@ -1299,7 +1299,7 @@ fn spare_name(rel: &Path, label: &str) -> (String, String) {
 }
 
 /// "base.ext", "base 1.ext", "base 2.ext" and so on in `folder` (`Vault::unique`).
-fn numbered<'a>(
+pub(super) fn numbered<'a>(
     folder: &'a Path,
     base: &'a str,
     ext: &'a str,

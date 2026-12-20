@@ -427,6 +427,7 @@ impl App {
         self.focus_title = None;
         // asked of the vault that is left: the same relative path is another file in the next one
         self.confirm_delete = None;
+        self.trash.confirm = None;
         self.git_ui.abort = false;
         self.git_ui.another_vault();
         self.renaming = None;

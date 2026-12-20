@@ -55,6 +55,7 @@ reading.
 | `i` / `e` | Edit the note |
 | `gt` / `gT`, `x` | Next / previous tab, close the tab |
 | `B` / `O` | Backlinks / outline in the right sidebar |
+| `u` / `d` | In the trash tab (**Open trash**, `Enter` on an item): restore it / delete it for good |
 
 `notes-vault-tui --keys` prints the complete table.
 
@@ -65,6 +66,8 @@ The terminal shows text. Compared with the window:
 - **Editing** is the vim-style editor on the Markdown text; there is no Live Preview.
 - **Bases** are shown as tables and are not edited. **Canvases** are shown as an outline.
 - **The graph view, pictures, PDFs and audio** are not shown.
+- **The trash** is a picker (**Open trash**); `Enter` shows an item read-only in a tab of its
+  own, a note as in the reading view, a folder as its files, another file as its size and date.
 - **Text and data files** (`txt`, `json`, `xml`, `yaml`, `csv` and the like) are shown: their
   lines in colours, a CSV file as a table, an HTML file as its source, a workbook (`xlsx`,
   `ods`) as the tables of its sheets, a document (`docx`) as its text, a

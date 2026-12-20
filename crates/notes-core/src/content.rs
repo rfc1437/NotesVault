@@ -195,7 +195,8 @@ pub fn read_book(path: &Path) -> Result<sheets::Book, String> {
 }
 
 /// The document of a word processor or the presentation at `path`, ready to be shown: as
-/// Markdown, with its pictures. An error says, in the language of the app, why there is nothing to show.
+/// Markdown, with its pictures. A note (`.md`, one in the trash) is its own Markdown. An
+/// error says, in the language of the app, why there is nothing to show.
 pub fn read_document(path: &Path) -> Result<docx::Converted, String> {
     let tr = crate::i18n::tr;
     let most = limits().view_file_mb;
@@ -206,6 +207,12 @@ pub fn read_document(path: &Path) -> Result<docx::Converted, String> {
             tr("This file is too large to be shown here ({} MB at most).")
                 .replace("{}", &most.to_string()),
         );
+    }
+    if extension(&path.to_string_lossy()) == "md" {
+        return Ok(docx::Converted {
+            markdown: String::from_utf8_lossy(&bytes).into_owned(),
+            pictures: vec![],
+        });
     }
     document(&path.to_string_lossy(), bytes)
         .ok_or_else(|| tr("This document could not be read.").to_string())

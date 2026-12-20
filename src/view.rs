@@ -370,10 +370,19 @@ impl eframe::App for App {
                             Act::NewBase(PathBuf::from("\u{1}here")),
                         ),
                     ] {
-                        if icon_btn(ui, icon, crate::i18n::tr(tip), false, &p) {
+                        if ribbon_btn(ui, icon, tip, false, &p) {
                             acts.push(a);
                         }
                     }
+                    // the trash, always the last item, at the bottom
+                    ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
+                        if ribbon_btn(ui, "trash", "Open trash", self.tab() == Tab::Trash, &p) {
+                            acts.push(Act::Cmd(Command::Show {
+                                tab: Tab::Trash,
+                                new_tab: true,
+                            }));
+                        }
+                    });
                 })
                 .response
                 .rect;
@@ -667,6 +676,7 @@ impl eframe::App for App {
             }
         }
 
+        self.purge_ui(&ctx);
         self.abort_merge_ui(&ctx, &mut acts);
         self.git_outcomes();
         self.clone_ui(&ctx, &mut acts);
@@ -1841,6 +1851,15 @@ impl App {
             self.peek = None;
         }
     }
+}
+
+/// A button of the ribbon (`icon_resp`), named `tip` (in English: `i18n::tr` gives the one
+/// shown) for the tooltip and for accessibility.
+fn ribbon_btn(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> bool {
+    let tip = crate::i18n::tr(tip);
+    let r = icon_resp(ui, icon, tip, on, p);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    r.clicked()
 }
 
 /// How long the pointer rests on the ribbon before the closed left sidebar is shown, in seconds.

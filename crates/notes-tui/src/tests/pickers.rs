@@ -4,7 +4,7 @@ use super::screens::{FILES, same};
 use super::*;
 use crate::app::Overlay;
 use crate::pick::{self, PKind};
-use notes_core::command::Command;
+use notes_core::command::{self, Command, Pool};
 use notes_core::workspace::Tab;
 use std::path::Path;
 
@@ -401,4 +401,165 @@ fn the_palette_on_the_screen() {
     typ(&mut app, "zzzz");
     assert!(screen(&app).contains("No matches."));
     assert_eq!(app.ctx(), crate::keys::Ctx::Picker);
+}
+
+/// The trash: **Open trash** lists what is in it; Enter shows an item in the trash tab, a
+/// note as the reading view shows it, which cannot be edited and is no file of the vault
+/// (no tab of it, the switcher does not find it). `u` restores it from there, `d` deletes it
+/// for good after the question (no changes nothing); the list empties it, asked first.
+#[test]
+fn the_trash_shows_an_item_read_only_and_restores_or_deletes_it() {
+    let (d, mut app) = app(
+        "trash",
+        &[
+            ("Sub/A.md", "# Alpha heading\n\nSome **bold** text."),
+            ("B.md", "b"),
+            ("C.png", "c"),
+            ("Keep.md", "k"),
+        ],
+        100,
+        24,
+    );
+    for rel in ["Sub/A.md", "B.md", "C.png"] {
+        app.run(Command::Trash(rel.into()));
+    }
+    typ(&mut app, ":Open trash<Enter>");
+    assert_eq!(kind(&app), Some(PKind::Trash));
+    assert_eq!(names(&app), ["A.md", "B.md", "C.png", "Empty trash"]);
+    assert!(
+        screen(&app).contains("Restores to “Sub/A.md”"),
+        "{}",
+        screen(&app)
+    );
+    // the note, as it reads: rendered, and nothing to edit
+    typ(&mut app, "<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Trash);
+    let s = screen(&app);
+    assert!(
+        s.contains("Alpha heading") && !s.contains("# Alpha") && s.contains("Some bold text."),
+        "{s}"
+    );
+    assert!(s.contains("u restore · d delete for good"), "{s}");
+    typ(&mut app, "i");
+    assert!(app.editor().is_none(), "{}", screen(&app));
+    assert!(screen(&app).contains("Only a note or a script can be edited."));
+    assert_eq!(app.core.ws.current(), None);
+    assert!(command::candidates(&app.core.vault, Pool::Switcher, "alpha").is_empty());
+    // restored from there: back where it was, and said so
+    typ(&mut app, "u");
+    assert_eq!(
+        fs::read_to_string(d.vault().join("Sub/A.md")).unwrap(),
+        "# Alpha heading\n\nSome **bold** text."
+    );
+    assert!(app.core.vault.note(Path::new("Sub/A.md")).is_some());
+    assert!(
+        screen(&app).contains("“A.md” is back as “Sub/A.md”."),
+        "{}",
+        screen(&app)
+    );
+    // a file that is no note: its size; delete for good, asked first (no keeps it)
+    typ(&mut app, ":Open trash<Enter><Down><Enter>");
+    assert!(screen(&app).contains("Size: 1 B"), "{}", screen(&app));
+    typ(&mut app, "d");
+    assert!(
+        screen(&app).contains("“C.png” is deleted for good. This cannot be undone."),
+        "{}",
+        screen(&app)
+    );
+    typ(&mut app, "n");
+    assert!(app.overlay.is_none() && d.vault().join(".trash/C.png").exists());
+    typ(&mut app, "dy");
+    assert!(!d.vault().join(".trash/C.png").exists() && d.vault().join(".trash/B.md").exists());
+    assert!(
+        screen(&app).contains("No item of the trash is shown"),
+        "{}",
+        screen(&app)
+    );
+    // empty, from the palette: asked with the count
+    typ(&mut app, ":Empty trash<Enter>");
+    assert!(
+        screen(&app).contains("1 item in the trash is deleted for good."),
+        "{}",
+        screen(&app)
+    );
+    typ(&mut app, "y");
+    assert!(app.core.trash.is_empty() && !d.vault().join(".trash/B.md").exists());
+    assert_eq!(fs::read_to_string(d.vault().join("Keep.md")).unwrap(), "k");
+    typ(&mut app, ":Open trash<Enter>");
+    assert_eq!(names(&app), ["The trash is empty."]);
+}
+
+/// A link in a note of the trash opens only a file of the vault that is there: it makes no
+/// note, none in the trash, and none for a section of its own note.
+#[test]
+fn links_in_the_trash_make_nothing() {
+    let (d, mut app) = app(
+        "trash-links",
+        &[
+            (
+                "L.md",
+                "[[Missing]]\n\n[[#Top]]\n\n[[.trash/New]]\n\n[[Keep]]\n",
+            ),
+            ("Keep.md", "k"),
+        ],
+        100,
+        24,
+    );
+    app.run(Command::Trash("L.md".into()));
+    typ(&mut app, ":Open trash<Enter><Enter>");
+    for link in ["Missing", "#Top", ".trash/New"] {
+        typ(&mut app, "n<Enter>");
+        assert_eq!(app.core.ws.tab(), Tab::Trash, "{link}: {}", screen(&app));
+    }
+    let made: Vec<_> = ["Missing.md", ".md", ".trash/New.md", ".trash/.md", "L.md"]
+        .into_iter()
+        .filter(|f| d.vault().join(f).exists())
+        .collect();
+    assert!(made.is_empty(), "{made:?}");
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Note("Keep.md".into()));
+}
+
+/// A Markdown link of a note in the trash is read from the folder the note came from and
+/// followed as a wiki link there: to a file of the vault, else nowhere; a web address is
+/// shown as elsewhere.
+#[test]
+fn markdown_links_in_the_trash_are_read_from_where_the_note_was() {
+    let (d, mut app) = app(
+        "trash-mdlinks",
+        &[
+            (
+                "Sub/L.md",
+                "[Missing](Missing.md)\n\n[Near](Near.md)\n\n[Here](./Keep.md)\n\n[Web](https://example.org/x)\n",
+            ),
+            ("Sub/Near.md", "near"),
+            ("Near.md", "top"),
+            ("T.md", "[Keep](Keep.md)\n"),
+            ("Keep.md", "k"),
+        ],
+        100,
+        24,
+    );
+    app.run(Command::Trash("Sub/L.md".into()));
+    app.run(Command::Trash("T.md".into()));
+    let refused = "A link in the trash opens only a file that is in the vault.";
+    typ(&mut app, ":Open trash<Enter><Enter>");
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Trash);
+    assert!(screen(&app).contains(refused), "{}", screen(&app));
+    assert!(!d.vault().join("Missing.md").exists() && !d.vault().join("Sub/Missing.md").exists());
+    typ(&mut app, "nn<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Trash, "./Keep.md from Sub");
+    typ(&mut app, "n<Enter>");
+    assert!(
+        screen(&app).contains("Web link: https://example.org/x"),
+        "{}",
+        screen(&app)
+    );
+    typ(&mut app, "N<Enter>");
+    // (Near.md: from Sub, not the one at the top)
+    typ(&mut app, "N<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Note("Sub/Near.md".into()));
+    typ(&mut app, ":Open trash<Enter><Down><Enter>n<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Note("Keep.md".into()));
 }

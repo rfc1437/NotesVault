@@ -918,6 +918,7 @@ impl App {
                 });
             }
             Tab::Graph => self.graph(ui, acts, p),
+            Tab::Trash => self.trash_ui(ui, acts, p),
             Tab::Web(url) => self.web_view(ui, &url, p),
             Tab::File(rel) => {
                 use notes_core::content::Kind;
@@ -930,10 +931,12 @@ impl App {
                         crate::files::text_view(ui, &vault.join(&rel), lang, size, p)
                     }
                     Kind::Sheets => crate::files::book_view(ui, &vault.join(&rel), size, p),
-                    Kind::Document | Kind::Slides => self.document_view(ui, &rel, &vault, p, acts),
+                    Kind::Document | Kind::Slides => {
+                        self.document_view(ui, &rel, &vault, p, acts, None)
+                    }
                     Kind::Image => crate::files::image_view(ui, &vault.join(&rel), p),
                     Kind::Other => {
-                        if crate::files::other_view(ui, &vault.join(&rel), p) {
+                        if crate::files::other_view(ui, &vault.join(&rel), p, true) {
                             acts.push(Act::OpenDefault(rel.clone()));
                         }
                     }
@@ -1098,14 +1101,16 @@ impl App {
 
     /// A document of a word processor or a presentation: the Markdown made from it, at the
     /// width of a note.
-    /// Its links are followed as a note's are.
-    fn document_view(
+    /// Its links are followed as a note's are. One of the trash (`trash_from`: the item's
+    /// place before) reads a Markdown link from there (`trash::local_link`).
+    pub(crate) fn document_view(
         &mut self,
         ui: &mut egui::Ui,
         rel: &Path,
         vault: &Path,
         p: &Pal,
         acts: &mut Vec<Act>,
+        trash_from: Option<&Path>,
     ) {
         let avail = ui.available_width();
         let width = if self.readable {
@@ -1117,7 +1122,12 @@ impl App {
         let mut clicks = vec![];
         {
             let resolve = |t: &str| self.core.vault.resolve(t);
-            let rx = Rx::new(p, self.font_size, vault, &resolve, &self.core.vault);
+            let local =
+                |from: &Path, place: &str| crate::trash::local_link(&self.core.vault, from, place);
+            let rx = Rx {
+                local: trash_from.map(|f| (f, &local as crate::md::LocalLink)),
+                ..Rx::new(p, self.font_size, vault, &resolve, &self.core.vault)
+            };
             crate::files::document_view(ui, &vault.join(rel), &rx, width, side, &mut clicks);
         }
         for c in clicks {
@@ -1287,6 +1297,7 @@ impl App {
             || self.quit_ask)
             || (self.palette.is_some() || self.slides.is_some() || self.renaming.is_some())
             || (self.confirm_delete.is_some()
+                || self.trash.confirm.is_some()
                 || self.git_ui.abort
                 || self.git_ui.sign_in.is_some()
                 || self.vault_prefs.is_some()

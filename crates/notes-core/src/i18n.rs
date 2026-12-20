@@ -80,6 +80,10 @@ static DE: &[(&str, &str)] = &[
     ("+ Note", "+ Notiz"),
     ("0 = no limit", "0 = keine Grenze"),
     ("1 file", "1 Datei"),
+    (
+        "1 item in the trash is deleted for good. This cannot be undone.",
+        "1 Eintrag im Papierkorb wird endgültig gelöscht. Das lässt sich nicht rückgängig machen.",
+    ),
     ("1 new commit on {}", "1 neuer Commit auf {}"),
     ("? keys", "? Tasten"),
     ("? shows the keys.", "? zeigt die Tasten."),
@@ -102,6 +106,10 @@ static DE: &[(&str, &str)] = &[
     (
         "A key is kept in the system's password store.",
         "Ein Schlüssel liegt im Passwortspeicher des Systems.",
+    ),
+    (
+        "A link in the trash opens only a file that is in the vault.",
+        "Ein Link im Papierkorb öffnet nur eine Datei, die im Vault ist.",
     ),
     (
         "A longer file is cut here. 0 = no limit.",
@@ -676,6 +684,7 @@ static DE: &[(&str, &str)] = &[
     ("Delete", "Löschen"),
     ("Delete current file", "Aktuelle Datei löschen"),
     ("Delete file", "Datei löschen"),
+    ("Delete for good", "Endgültig löschen"),
     (
         "Delete property selected, else the file",
         "Gewählte Eigenschaft löschen, sonst die Datei",
@@ -723,6 +732,7 @@ static DE: &[(&str, &str)] = &[
     ("Embed file", "Datei einbetten"),
     ("Embedded height", "Höhe eingebettet"),
     ("Empty", "Leer"),
+    ("Empty trash", "Papierkorb leeren"),
     ("Empty: there is no agent.", "Leer: Es gibt keinen Agenten."),
     ("End presentation (Esc)", "Präsentation beenden (Esc)"),
     ("Endpoint", "Endpunkt"),
@@ -1133,6 +1143,10 @@ static DE: &[(&str, &str)] = &[
         "Ort von „{}“ (~ ist der Benutzerordner).",
     ),
     (
+        "Look at an item of the trash…",
+        "Einen Eintrag des Papierkorbs ansehen …",
+    ),
+    (
         "Lost on quitting: the settings and the open tabs.",
         "Beim Beenden verloren: Einstellungen und offene Tabs.",
     ),
@@ -1309,6 +1323,14 @@ static DE: &[(&str, &str)] = &[
     (
         "No headings in this note.",
         "Keine Überschriften in dieser Notiz.",
+    ),
+    (
+        "No item of the trash is shown.",
+        "Kein Eintrag des Papierkorbs wird gezeigt.",
+    ),
+    (
+        "No item of the trash is shown: choose one with Open trash.",
+        "Kein Eintrag des Papierkorbs wird gezeigt: Mit „Papierkorb öffnen“ einen wählen.",
     ),
     ("No links in this note.", "Keine Links in dieser Notiz."),
     (
@@ -1596,6 +1618,7 @@ static DE: &[(&str, &str)] = &[
     ),
     ("Open the web page {}", "Die Webseite {} öffnen"),
     ("Open today's daily note", "Heutige tägliche Notiz öffnen"),
+    ("Open trash", "Papierkorb öffnen"),
     ("Open vault…", "Tresor öffnen…"),
     ("Open version history", "Versionsverlauf öffnen"),
     ("Open web links in the app", "Weblinks in der App öffnen"),
@@ -1809,6 +1832,7 @@ static DE: &[(&str, &str)] = &[
         "Stand wiederherstellen (fragt vorher)",
     ),
     ("Restore to", "Wiederherstellen nach"),
+    ("Restores to “{}”", "Wird wiederhergestellt als „{}“"),
     ("Results", "Ergebnisse"),
     ("Retry", "Erneut versuchen"),
     ("Reveal file in navigation", "Zeige Datei im Dateiexplorer"),
@@ -2619,6 +2643,7 @@ static DE: &[(&str, &str)] = &[
         "The terminal cannot show this yet.",
         "Das Terminal kann das noch nicht zeigen.",
     ),
+    ("The trash is empty.", "Der Papierkorb ist leer."),
     (
         "The turn ended unexpectedly.",
         "Die Runde endete unerwartet.",
@@ -2864,6 +2889,11 @@ static DE: &[(&str, &str)] = &[
     (
         "Trackpad scroll speed",
         "Scrollgeschwindigkeit des Trackpads",
+    ),
+    ("Trash", "Papierkorb"),
+    (
+        "Trash: restore the item shown (d deletes it for good)",
+        "Papierkorb: den gezeigten Eintrag wiederherstellen (d löscht ihn endgültig)",
     ),
     ("Try again", "Erneut versuchen"),
     (
@@ -3124,6 +3154,10 @@ static DE: &[(&str, &str)] = &[
         "it is a link that leads out of the vault",
         "sie ist eine Verknüpfung, die aus dem Vault hinausführt",
     ),
+    (
+        "it is no longer in the trash",
+        "es ist nicht mehr im Papierkorb",
+    ),
     ("it is not a regular file", "es ist keine gewöhnliche Datei"),
     (
         "it was changed while it was being moved",
@@ -3202,6 +3236,10 @@ static DE: &[(&str, &str)] = &[
         "trash or merge files",
         "Dateien in den Papierkorb legen oder zusammenführen",
     ),
+    (
+        "u restore · d delete for good",
+        "u wiederherstellen · d endgültig löschen",
+    ),
     ("v shows it as a table", "v zeigt sie als Tabelle"),
     ("v shows it as in the file", "v zeigt sie wie in der Datei"),
     ("v shows it formatted", "v zeigt sie formatiert"),
@@ -3245,6 +3283,11 @@ static DE: &[(&str, &str)] = &[
     (
         "{} files are still in conflict. Mark each as resolved first (outside the vault: with your git tool).",
         "{} Dateien sind noch im Konflikt. Markiere zuerst jede als gelöst (außerhalb des Tresors: mit deinem Git-Werkzeug).",
+    ),
+    ("{} items", "{} Einträge"),
+    (
+        "{} items in the trash are deleted for good. This cannot be undone.",
+        "{} Einträge im Papierkorb werden endgültig gelöscht. Das lässt sich nicht rückgängig machen.",
     ),
     ("{} lines", "{} Zeilen"),
     (
@@ -3321,6 +3364,10 @@ static DE: &[(&str, &str)] = &[
         "“{}” could not be created.",
         "„{}“ konnte nicht angelegt werden.",
     ),
+    (
+        "“{}” could not be deleted.",
+        "„{}“ konnte nicht gelöscht werden.",
+    ),
     ("“{}” could not be found.", "„{}“ wurde nicht gefunden."),
     (
         "“{}” could not be moved to the trash.",
@@ -3345,6 +3392,10 @@ static DE: &[(&str, &str)] = &[
     (
         "“{}” could not be read. It was not run.",
         "„{}“ konnte nicht gelesen werden. Es wurde nicht ausgeführt.",
+    ),
+    (
+        "“{}” could not be restored.",
+        "„{}“ konnte nicht wiederhergestellt werden.",
     ),
     (
         "“{}” could not be saved. The changes are kept here and saving is tried again.",
@@ -3377,6 +3428,11 @@ static DE: &[(&str, &str)] = &[
     (
         "“{}” is back as it was at {}.",
         "„{}“ ist wieder so, wie sie am {} war.",
+    ),
+    ("“{}” is back as “{}”.", "„{}“ ist wieder da, als „{}“."),
+    (
+        "“{}” is deleted for good. This cannot be undone.",
+        "„{}“ wird endgültig gelöscht. Das lässt sich nicht rückgängig machen.",
     ),
     (
         "“{}” is in conflict and is yours to settle: a side of it is no text, or too large to compare, or it is in a folder whose name starts with a dot.",

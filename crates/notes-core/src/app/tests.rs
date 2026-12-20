@@ -2702,3 +2702,5 @@ fn where_ladybird_is_takes_effect_at_once() {
 }
 
 mod relinks;
+
+mod trash;

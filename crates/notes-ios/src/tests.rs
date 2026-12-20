@@ -605,7 +605,8 @@ fn the_palette_has_no_agent_and_no_script_commands() {
             || *name == "Git: Suggest commit message"
     });
     assert_eq!(never.len(), 13, "{never:?}");
-    assert_eq!(later, [""; 0]);
+    // (the trash has no view here yet: IPHONEGAP.md, Trash)
+    assert_eq!(later, ["Open trash", "Empty trash"]);
     let run = Run::start("palette", &[("Note.md", "n\n")]);
     let names: Vec<String> = run
         .app

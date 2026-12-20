@@ -22,12 +22,14 @@ mod recover;
 mod search;
 #[cfg(test)]
 mod tests;
+mod trash;
 mod write;
 
 pub use bases::{IndexJob, IndexTicket};
 pub use read::{LinkTo, SearchLines};
 pub use recover::{Keeping, Spare};
 pub use search::{Found, Needle, SearchJob, Seen, Texts, Update, Wanted, note_lines};
+pub use trash::{TRASH, Trashed};
 pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
 
 /// For `Vault::made_of`.

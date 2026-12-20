@@ -962,6 +962,10 @@ impl Vault {
             }
         };
         self.wrote();
+        // (where it came from, for a restore from the trash: `Vault::restore_trashed`)
+        if let Some(name) = dest.file_name() {
+            self.record_trashed(&name.to_string_lossy(), &rel);
+        }
         // Undo in a base must not reach a file that stands at this path from now on, and be
         // it there before the vault is read again: that is another note.
         fx.push(Effect::Trashed(rel.clone()));

@@ -70,6 +70,15 @@ pub struct Core {
     /// what the start made of the settings by itself (`restore_into`), which is no change
     /// to save while nothing else is changed (`keep`); none once something was
     shown: Option<Shown>,
+    /// what is in the vault's trash, as last read: when the trash tab is shown, after each
+    /// change of it here, and when the frontend asks (`Command::ListTrash`)
+    pub trash: Vec<crate::vault::Trashed>,
+    /// something went to the trash since it was read (`Effect::Trashed`, whoever moved it: a
+    /// delete, a merge, a script): read again where a trash view is shown (`fresh_trash`)
+    pub trash_stale: bool,
+    /// where the last item restored from the trash went, said in the language of the
+    /// interface (`Command::RestoreTrashed`); none after another change of the trash
+    pub trash_said: Option<String>,
 }
 
 /// What a start shows of the settings where that is not what they hold: the recent files and
@@ -152,6 +161,9 @@ impl Default for Core {
             web_why: crate::web::NO_BROWSER,
             web_setup: None,
             shown: None,
+            trash: vec![],
+            trash_stale: false,
+            trash_said: None,
         }
     }
 }
@@ -624,6 +636,9 @@ impl Core {
         let mut out = vec![];
         let r = f(self, &mut out);
         self.fresh = false;
+        if self.ws.tab() == Tab::Trash {
+            self.fresh_trash();
+        }
         (r, out)
     }
 
@@ -660,8 +675,12 @@ impl Core {
                     self.open_into(rel, new_tab, docs, out);
                 }
                 Effect::Open { rel, new_tab } => self.open_into(rel, new_tab, docs, out),
+                Effect::Trashed(_) => self.trash_stale = true,
                 Effect::Opened { first } => {
                     self.fresh = true;
+                    // (nothing of the last vault's trash is this one's: a trash view left
+                    // in another pane reads this one's)
+                    (self.trash, self.trash_said, self.trash_stale) = (vec![], None, true);
                     // no script of the last vault runs on in this one
                     if let Some(host) = &mut self.scripts {
                         host.clear();
@@ -822,6 +841,27 @@ impl Core {
                 let fx = self.vault.trash(&rel, docs);
                 self.settle_into(fx, docs, out);
             }
+            Command::ListTrash => self.list_trash(self.trash_said.clone()),
+            Command::RestoreTrashed(name) => {
+                let (to, fx) = self.vault.restore_trashed(&name, docs);
+                self.settle_into(fx, docs, out);
+                let said = to.map(|to| {
+                    tr("“{}” is back as “{}”.")
+                        .replacen("{}", &name, 1)
+                        .replacen("{}", &crate::paths::rel_str(&to), 1)
+                });
+                self.list_trash(said);
+            }
+            Command::DeleteTrashed(name) => {
+                let fx = self.vault.delete_trashed(&name);
+                self.settle_into(fx, docs, out);
+                self.list_trash(None);
+            }
+            Command::EmptyTrash => {
+                let fx = self.vault.empty_trash();
+                self.settle_into(fx, docs, out);
+                self.list_trash(None);
+            }
             Command::ToggleTask { rel, line } => {
                 let fx = self.vault.toggle_task(&rel, line, docs);
                 self.settle_into(fx, docs, out);
@@ -867,6 +907,9 @@ impl Core {
                 self.save_typed_into(docs, out);
                 out.push(Effect::StopEditing);
                 self.ws.active = i.min(self.ws.tabs.len().saturating_sub(1));
+                if self.ws.tab() == Tab::Trash {
+                    self.list_trash(self.trash_said.clone());
+                }
             }
             Command::CloseTab(i) => {
                 self.save_typed_into(docs, out);
@@ -1434,6 +1477,9 @@ impl Core {
         }
         out.push(Effect::StopEditing);
         self.load_doc(&tab, docs);
+        if tab == Tab::Trash {
+            self.list_trash(self.trash_said.clone());
+        }
         let ws = &mut self.ws;
         let existing = ws
             .tabs
@@ -1456,6 +1502,22 @@ impl Core {
                 ws.hist.push(tab);
             }
             ws.hist_pos = ws.hist.len() - 1;
+        }
+    }
+
+    /// Read what is in the trash again (`trash`), and say `said` with it.
+    fn list_trash(&mut self, said: Option<String>) {
+        self.trash = self.vault.trash_items();
+        self.trash_said = said;
+        self.trash_stale = false;
+    }
+
+    /// Read the trash again where something went to it since (`trash_stale`): for a trash
+    /// view as it is shown, in whichever pane or window. A call of the core does it itself
+    /// where the trash tab is the one shown.
+    pub fn fresh_trash(&mut self) {
+        if self.trash_stale {
+            self.list_trash(None);
         }
     }
 

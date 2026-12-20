@@ -59,6 +59,15 @@ pub enum Command {
     },
     /// Move a file or folder to the vault's trash.
     Trash(PathBuf),
+    /// Read what is in the vault's trash again (`Core::trash`); showing the trash tab
+    /// (`Tab::Trash`) reads it too.
+    ListTrash,
+    /// Put the item of this name in the trash back into the vault (`Vault::restore_trashed`).
+    RestoreTrashed(String),
+    /// Remove the item of this name from the trash for good (the frontend asked the user first).
+    DeleteTrashed(String),
+    /// Remove everything in the trash for good (the frontend asked the user first).
+    EmptyTrash,
     /// Check or uncheck the task in line `line` of the note.
     ToggleTask {
         rel: PathBuf,
@@ -394,6 +403,15 @@ pub fn catalogue() -> Vec<Entry> {
             String::new(),
             Command::InsertBase { at: None },
         ),
+        e(
+            "Open trash",
+            String::new(),
+            Command::Show {
+                tab: Tab::Trash,
+                new_tab: true,
+            },
+        ),
+        e("Empty trash", String::new(), Command::EmptyTrash),
         e("Open random note", String::new(), Command::RandomNote),
         e("Create new unique note", String::new(), Command::UniqueNote),
         e(

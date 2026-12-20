@@ -1310,8 +1310,9 @@ pub fn image_view(ui: &mut egui::Ui, path: &Path, p: &Pal) {
 }
 
 /// A file the app shows nothing of: its name, what is known of it, and a button that hands
-/// it to the program the system uses for it. True: the button was clicked.
-pub fn other_view(ui: &mut egui::Ui, path: &Path, p: &Pal) -> bool {
+/// it to the program the system uses for it (`offer`; not for a file of the trash, which
+/// another program could change). True: the button was clicked.
+pub fn other_view(ui: &mut egui::Ui, path: &Path, p: &Pal, offer: bool) -> bool {
     let tr = crate::i18n::tr;
     let name = path
         .file_name()
@@ -1373,13 +1374,14 @@ pub fn other_view(ui: &mut egui::Ui, path: &Path, p: &Pal) -> bool {
             );
         }
         ui.add_space(18.0);
-        open = ui
-            .add_enabled(
-                matches!(facts, Some(Some(_))),
-                egui::Button::new(tr("Open in default app")),
-            )
-            .on_hover_text(tr("Opens the file in the program your system uses for it."))
-            .clicked();
+        open = offer
+            && ui
+                .add_enabled(
+                    matches!(facts, Some(Some(_))),
+                    egui::Button::new(tr("Open in default app")),
+                )
+                .on_hover_text(tr("Opens the file in the program your system uses for it."))
+                .clicked();
     });
     open
 }
@@ -1785,7 +1787,7 @@ mod tests {
         std::fs::write(&path, vec![b'x'; 1536]).unwrap();
         let p = crate::md::pal(false);
         let seen = texts(|ui| {
-            other_view(ui, &path, &p);
+            other_view(ui, &path, &p, true);
         });
         for want in [
             "old.doc",

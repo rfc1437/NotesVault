@@ -106,6 +106,9 @@ pub enum Question {
     AbortMerge {
         expect: Option<notes_core::git::Standing>,
     },
+    /// remove from the trash for good: the item of this name (`Command::DeleteTrashed`), or
+    /// all of them (none: `Command::EmptyTrash`)
+    Purge(Option<String>),
     /// git could not do something (`Effect::GitProblem`: what was being done, why not):
     /// ask the agent about it (yes), or close this (no)
     GitProblem { title: String, detail: String },
@@ -375,6 +378,9 @@ pub struct App {
     pub find: Option<crate::views::Find>,
     /// the file recovery, shown in place of the note while it is open
     pub recovery: Option<crate::views::Rec>,
+    /// the item of the trash its tab shows (`Tab::Trash`), by its name there: chosen in the
+    /// trash picker (`PKind::Trash`), read only
+    pub trash_shown: Option<String>,
     /// a canvas or base was read again (`Effect::DocReloaded`): counted, for the pages made of it
     pub docs_seen: u64,
     /// the canvases held (`crate::docs`): what the core changes of them is saved from here
@@ -451,6 +457,7 @@ impl App {
             full_files: HashSet::new(),
             find: None,
             recovery: None,
+            trash_shown: None,
             docs_seen: 0,
             docs: Default::default(),
             page: RefCell::new(None),
@@ -651,6 +658,14 @@ impl App {
             }
             // (no file: its page is made anew whenever what the session shows changed)
             Tab::Agent => PathBuf::from(format!("\u{1}agent/{}", crate::agent::page_key(self))),
+            // (the item shown, as the trash was read last: another one of the name is read anew)
+            Tab::Trash => {
+                let item = self.trash_item();
+                PathBuf::from(format!(
+                    "\u{1}trash/{:?}",
+                    item.map(|t| (&t.name, t.size, t.files.len()))
+                ))
+            }
             // (nor has this one: made anew when what was read for it is another thing
             // (`DiffOf::stamp`: not when git read something else), when there is no
             // repository to say something of any more, or when it is laid out another way)
@@ -732,6 +747,7 @@ impl App {
                 self.theme,
                 &docs,
             ),
+            Tab::Trash => self.trash_page(width, &docs),
             Tab::Agent => read::agent_page(
                 &self.core.vault,
                 &crate::agent::page_text(self),
@@ -789,6 +805,68 @@ impl App {
         let p = Rc::new(p);
         *self.page.borrow_mut() = Some((key, seen, p.clone()));
         Some(p)
+    }
+
+    /// The item of the trash its tab shows, while it is in the trash as last read.
+    pub fn trash_item(&self) -> Option<&notes_core::vault::Trashed> {
+        let name = self.trash_shown.as_ref()?;
+        self.core.trash.iter().find(|t| t.name == *name)
+    }
+
+    /// The page of the trash tab: the item shown, read only, under where a restore puts it
+    /// and the keys. A note as the reading view shows it; a folder as its files; another
+    /// file as its size and when it was changed.
+    fn trash_page(&self, width: usize, docs: read::DocText) -> Page {
+        let Some(item) = self.trash_item() else {
+            let none =
+                Err(tr("No item of the trash is shown: choose one with Open trash.").to_string());
+            return read::document_page(
+                &self.core.vault,
+                Path::new(&tr("Trash")),
+                &none,
+                width,
+                self.theme,
+                docs,
+            );
+        };
+        let rel = Path::new(notes_core::vault::TRASH).join(&item.name);
+        let head = format!(
+            "*{} · {}*\n\n",
+            tr("Restores to “{}”").replace("{}", &rel_str(&item.back_to())),
+            tr("u restore · d delete for good")
+        );
+        let body = if item.dir {
+            Ok(item
+                .files
+                .iter()
+                .map(|f| format!("- {}\n", rel_str(f)))
+                .collect::<String>())
+        } else if notes_core::content::extension(&item.name) == "md" {
+            self.read_file(&rel, |at| {
+                notes_core::content::read_document(at).map(|d| d.markdown)
+            })
+        } else {
+            let facts = self
+                .core
+                .vault
+                .folder()
+                .and_then(|v| notes_core::content::facts(&v.join(&rel)));
+            Ok(match facts {
+                Some(f) => format!(
+                    "{}: {}\n\n{}: {}",
+                    tr("Size"),
+                    notes_core::content::size_text(f.size),
+                    tr("Modified"),
+                    f.modified.unwrap_or_default()
+                ),
+                None => tr("The file could not be read.").to_string(),
+            })
+        };
+        let text = body.map(|b| head.clone() + &b);
+        // (a Markdown link is read from where the item was: `Enter` follows it as a wiki link
+        // there, or not at all)
+        let from = item.back_to();
+        read::document_page(&self.core.vault, &from, &text, width, self.theme, docs)
     }
 
     /// The text of the canvas or base at `rel` as it is shown, in a tab of its own and
@@ -1601,6 +1679,8 @@ impl App {
                         }),
                         Question::GitConflicts { .. } => self.run(Command::GitConflictChat),
                         Question::GitIncoming => self.run(Command::GitPull),
+                        Question::Purge(Some(name)) => self.run(Command::DeleteTrashed(name)),
+                        Question::Purge(None) => self.run(Command::EmptyTrash),
                     }
                 }
                 return;
@@ -1829,6 +1909,15 @@ impl App {
                 Some(host) => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitUser(host), field: Field::default(), error: None })),
                 None => self.note(tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()),
             },
+            Act::ShowTrashed(name) => {
+                self.trash_shown = Some(name);
+                self.run(Command::Show { tab: Tab::Trash, new_tab: true });
+                self.focus = Focus::Main;
+            }
+            Act::TrashRestore => match self.trash_item().filter(|_| self.core.ws.tab() == Tab::Trash) {
+                Some(t) => self.command(Command::RestoreTrashed(t.name.clone())),
+                None => self.note(tr("No item of the trash is shown.").to_string()),
+            },
             Act::OpenChanged => match self.core.ws.tab() {
                 // (not a file that is not in the vault, of what a pull would bring)
                 Tab::Diff { rel, rev } if !notes_core::git::diff_file_opens(rev.as_deref(), self.core.vault.holds(&rel)) => self.note(tr("This file is not in the vault.").to_string()),
@@ -1854,6 +1943,11 @@ impl App {
                     self.full_files.insert(rel);
                 }
                 _ => self.note(tr("No file that could be cut is shown.").to_string()),
+            },
+            // (in the trash: the item shown, for good)
+            Act::DeleteHere if self.core.ws.tab() == Tab::Trash => match self.trash_item() {
+                Some(t) => self.command(Command::DeleteTrashed(t.name.clone())),
+                None => self.note(tr("No item of the trash is shown.").to_string()),
             },
             Act::DeleteHere => match (self.selected_prop(), self.core.ws.current()) {
                 (Some((rel, key)), _) => self.overlay = Some(Overlay::Ask(Question::RemoveProp(rel, key))),
@@ -2383,7 +2477,29 @@ impl App {
                     return self.note(tr("Move to a link or a task first (n, N).").to_string());
                 };
                 match l.target.clone() {
+                    // (from the trash only to a file that is there: nothing is made from it)
+                    Target::Wiki(t)
+                        if self.core.ws.tab() == Tab::Trash
+                            && self.core.vault.trash_link(&t).is_none() =>
+                    {
+                        return self.note(
+                            tr("A link in the trash opens only a file that is in the vault.")
+                                .to_string(),
+                        );
+                    }
                     Target::Wiki(t) => return self.run(Command::OpenLink(t)),
+                    // (a Markdown link to no file of the vault: from the trash, no address)
+                    Target::Url(u)
+                        if self.core.ws.tab() == Tab::Trash
+                            && !["http://", "https://"]
+                                .iter()
+                                .any(|w| u.trim_start().to_lowercase().starts_with(w)) =>
+                    {
+                        return self.note(
+                            tr("A link in the trash opens only a file that is in the vault.")
+                                .to_string(),
+                        );
+                    }
                     // (a browser here may be on another machine than the user)
                     Target::Url(u) => return self.note(format!("{} {u}", tr("Web link:"))),
                     Target::Task(line) => {
@@ -2976,6 +3092,28 @@ impl App {
             Command::InsertBase { .. } => {
                 let at = self.insert_at();
                 self.run(Command::InsertBase { at });
+            }
+            // the trash is a picker here (the window shows it in a tab)
+            Command::Show {
+                tab: Tab::Trash, ..
+            } => {
+                self.run(Command::ListTrash);
+                self.open_picker(PKind::Trash);
+            }
+            // (asked first, with the trash as it is now)
+            Command::DeleteTrashed(name) => {
+                self.run(Command::ListTrash);
+                self.overlay = Some(Overlay::Ask(Question::Purge(Some(name))));
+            }
+            Command::EmptyTrash => {
+                self.run(Command::ListTrash);
+                self.overlay = Some(Overlay::Ask(Question::Purge(None)));
+            }
+            Command::RestoreTrashed(_) => {
+                self.run(c);
+                if let Some(said) = self.core.trash_said.clone() {
+                    self.note(said);
+                }
             }
             c => self.run(c),
         }
@@ -3577,13 +3715,15 @@ impl App {
                         self.git_conflicts_for,
                         self.git_incoming_due,
                     ) = (None, false, None, false);
-                    // (what waits on its remote is asked about anew, once the new one is checked)
+                    // (what waits on its remote is asked about anew, once the new one is checked;
+                    // what of the trash was to go for good was the last vault's)
                     if matches!(
                         &self.overlay,
                         Some(Overlay::Ask(
                             Question::GitProblem { .. }
                                 | Question::GitConflicts { .. }
                                 | Question::GitIncoming
+                                | Question::Purge(_)
                         ))
                     ) {
                         self.overlay = None;
