@@ -145,6 +145,11 @@ impl Bench {
 
     /// Wheel 40 frames down by 60 points a frame, then back up.
     fn scroll(&mut self, name: &str) {
+        self.scroll_by(name, 60.0);
+    }
+
+    /// Wheel 40 frames down by `by` points a frame, then back up.
+    fn scroll_by(&mut self, name: &str, by: f32) {
         let wheel = |dy: f32| egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: Vec2::new(0.0, dy),
@@ -154,9 +159,9 @@ impl Bench {
         };
         let centre = Pos2::new(1000.0, 500.0);
         self.frame(vec![egui::Event::PointerMoved(centre)]);
-        self.frames(name, 40, |_, _| vec![wheel(-60.0)]);
+        self.frames(name, 40, |_, _| vec![wheel(-by)]);
         for _ in 0..40 {
-            self.frame(vec![wheel(60.0)]);
+            self.frame(vec![wheel(by)]);
         }
         for _ in 0..30 {
             self.frame(vec![]);
@@ -209,6 +214,7 @@ fn perf_bench() {
     AUTOSAVE_NOW.set(Some(Instant::now()));
     let ctx = egui::Context::default();
     install_fonts(&ctx);
+    ctx.options_mut(|o| o.max_passes = crate::sight::PASSES.try_into().unwrap());
     crate::svg::install(&ctx);
     apply_theme(&ctx, false);
     let mut b = Bench {
@@ -260,7 +266,17 @@ fn perf_bench() {
     b.scroll("Reading, scrolling");
     b.app.readable = false;
     b.drag_sidebar("Reading, sidebar drag, width follows");
+    // (PERFPLAN step 3.3: far down, and at a width the note was not measured at)
+    b.app.apply(Act::ScrollTo(made.far_heading), &ctx);
+    for _ in 0..30 {
+        b.frame(vec![]);
+    }
+    b.drag_sidebar("Reading, sidebar drag far down (7/8), width follows");
     b.app.readable = true;
+    b.scroll_by(
+        "Reading, scrolling fast (400 a frame) at a width not measured",
+        400.0,
+    );
     b.mode(Mode::Live);
 
     // ---- the same text without tables, pictures, drawings, charts, embeds; and with one
@@ -284,6 +300,24 @@ fn perf_bench() {
         b.drag_sidebar(&format!("With {kind}, Live, sidebar drag, width follows"));
         b.app.readable = true;
     }
+
+    // ---- the reference note opened in the reading view, its galleys not laid out since
+    // (PERFPLAN step 3.3) ----
+    b.app.open(reference.clone(), false);
+    b.mode(Mode::Reading);
+    let mut opened = b.frames("Reading, open the note: first frame", 1, |_, _| vec![]);
+    opened.extend(b.frames(
+        "Reading, open the note: the 30 frames after",
+        30,
+        |_, _| vec![],
+    ));
+    let each: Vec<String> = opened[..10].iter().map(|ms| format!("{ms:.2}")).collect();
+    println!(
+        "\nReading, open the note, ms of each of the first 10 frames: {}\n",
+        each.join(", ")
+    );
+    b.settle();
+    b.mode(Mode::Live);
 
     // ---- what the frame computes from the note's text (Deferred, open question 5) ----
     let text = b.app.core.vault.note(&reference).unwrap().text.clone();
@@ -369,7 +403,7 @@ fn perf_bench() {
     crate::loads::settle();
     b.frames("Search: the frame the result comes in", 1, |_, _| vec![]);
     b.frames("Search: the 10 frames after it", 10, |_, _| vec![]);
-    // (until all are measured: some 4000 results, `search::MEASURE` a frame)
+    // (until all are measured: some 4000 results, a few milliseconds a frame)
     for _ in 0..200 {
         b.frame(vec![]);
     }

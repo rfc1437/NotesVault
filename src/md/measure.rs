@@ -12,15 +12,16 @@
 //! measured too), `tests::every_kind_of_block_keeps_to_its_room` draws every kind.
 use super::{
     Boxed, EMBED_BASE_LOADING_H, HSCALE, PROP_KEY, Para, Rx, TABLE_GAP, callout_title, code_text,
-    column_width, embedded_part, file_uri, fold_end, foot_number, frame, gaps, item_indent,
-    lang_text, mark_room, math_text, missing, note_title, number, own_content, para, picture,
-    picture_room, prop_key, prop_value, props_title,
+    column_width, embedded_part, file_uri, foot_number, frame, gaps, item_indent, lang_text,
+    mark_room, math_text, missing, note_title, number, own_content, para, picture, picture_room,
+    prop_key, prop_value, props_title, unfolded,
 };
 use crate::seen::Seen;
 use eframe::egui::{self, Align, Layout, RichText, Vec2, emath::GuiRounding as _};
 use notes_core::md::doc::{Block, Kind, Marker};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{Hash as _, Hasher as _};
 use std::path::PathBuf;
 
 /// The room a block takes in the column it is drawn in, a property of the block, the width,
@@ -52,7 +53,7 @@ pub(crate) struct Room {
 impl Room {
     fn of(points: f32, places: u32, ppp: f32, sure: bool) -> Room {
         Room {
-            px: crate::search::pixels(points, ppp) as u32,
+            px: crate::sight::pixels(points, ppp) as u32,
             sure,
             points,
             places,
@@ -76,6 +77,27 @@ pub(crate) struct Gauge<'a> {
     style: &'a egui::Style,
     place: egui::Id,
     places: Cell<u32>,
+    /// the header of a picture is read where it is not known yet (`ahead`)
+    ahead: bool,
+    /// the files the blocks measured looked up (`Dep`), embedded notes' too
+    looked: RefCell<Vec<Dep>>,
+}
+
+/// A file a block's room depends on: what it embeds by that name, the file it found (none:
+/// none was there) and how many times that file changed then (`files::changes_of`).
+pub(crate) type Dep = (String, Option<PathBuf>, u64);
+
+/// Whether the files `deps` are as they were: each name finds the same file, not changed since.
+pub(crate) fn holds(deps: &[Dep], rx: &Rx) -> bool {
+    deps.iter().all(|d| look(&d.0, rx) == *d)
+}
+
+fn look(file: &str, rx: &Rx) -> Dep {
+    let rel = (rx.resolve)(file);
+    let n = rel
+        .as_ref()
+        .map_or(0, |r| crate::files::changes_of(&rx.vault.join(r)));
+    (file.to_string(), rel, n)
 }
 
 /// The room a block with content of its own took, kept: by the scroll area it was drawn in
@@ -92,6 +114,35 @@ thread_local! {
     static ROOMS: RefCell<HashMap<Where, Kept>> = RefCell::new(HashMap::new());
 }
 
+/// What each block of an embedded note took (`Step`), by all it is measured with (`Gauge::embed`),
+/// and the files they looked up: measured again (it holds a block whose room is not sure),
+/// only the blocks not sure are, while those files are as they were.
+type Steps = HashMap<u64, (Vec<Step>, Vec<Dep>)>;
+
+/// A block measured into a column: its line, how far down it moved the cursor, how far below
+/// where it began it reached, the places in it egui rounds, whether that is sure.
+type Step = (usize, f32, f32, u32, bool);
+
+thread_local! {
+    static NOTES: RefCell<Steps> = RefCell::new(HashMap::new());
+}
+
+/// How many files the embedded notes kept (`NOTES`) looked up, all counted.
+#[cfg(test)]
+pub(crate) fn kept_deps() -> usize {
+    NOTES.with(|n| n.borrow().values().map(|(_, deps)| deps.len()).sum())
+}
+
+/// Another vault is opened: the embedded notes' measures (`NOTES`), taken as sure, are of the
+/// vault that is left, by relative paths. (The rooms kept, `ROOMS`, stay: one is a guess,
+/// not sure, while its block waits to be drawn, which measures it again.)
+pub(crate) fn another_vault() {
+    NOTES.with(|n| n.borrow_mut().clear());
+}
+
+/// How many embedded notes `NOTES` keeps what their blocks took of (all are let go of past it).
+const KEPT_NOTES: usize = 256;
+
 /// How many rooms of blocks with content of their own are kept (`ROOMS`), besides those drawn
 /// in the last two passes of their window (`Seen::shown`): a YAML typed into a note leaves no
 /// more than these behind.
@@ -102,6 +153,13 @@ pub(crate) fn place_of(ui: &egui::Ui) -> egui::Id {
     let mut up = ui.stack().iter();
     up.find(|s| s.kind() == Some(egui::UiKind::ScrollArea))
         .map_or(egui::Id::NULL, |s| s.scope_id)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many blocks were laid out to be measured, those of embedded notes too (not those
+    /// whose room is kept, `Gauge::block`).
+    pub(crate) static MEASURED: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -222,7 +280,34 @@ impl<'a> Gauge<'a> {
             style,
             place,
             places: Cell::new(0),
+            ahead: false,
+            looked: RefCell::new(vec![]),
         }
+    }
+
+    /// Measuring blocks ahead of their drawing (`md::rows`): the headers of the pictures
+    /// measured are read on the pool where they are not known yet (`files::picture_size`), so
+    /// that a picture has its room before it scrolls into sight.
+    pub(crate) fn ahead(self) -> Self {
+        Gauge {
+            ahead: true,
+            ..self
+        }
+    }
+
+    /// The files the blocks measured since `from` (`looked`) looked up: what their rooms
+    /// depend on besides what they are.
+    pub(crate) fn looked(&self, from: usize) -> Vec<Dep> {
+        self.looked
+            .borrow()
+            .get(from..)
+            .unwrap_or_default()
+            .to_vec()
+    }
+
+    /// Where what is looked up from now on begins (`looked`).
+    pub(crate) fn mark(&self) -> usize {
+        self.looked.borrow().len()
     }
 
     /// The rooms of the blocks `md::render` draws of `lines` (the first is line `first` of the
@@ -288,37 +373,82 @@ impl<'a> Gauge<'a> {
         rx: &Rx,
         width: f32,
     ) -> Vec<(usize, f32, u32, bool)> {
-        let mut rooms = vec![];
-        let mut hidden_to = 0;
-        for b in notes_core::md::doc::parse(lines, first) {
-            if b.line < hidden_to {
-                continue;
-            }
+        (self.steps(col, (lines, first), rx, width, &[]).into_iter())
+            .map(|(line, dy, _, places, sure)| (line, dy, places, sure))
+            .collect()
+    }
+
+    /// `render`, the blocks `kept` took that were sure taken as they were (not measured).
+    fn steps(
+        &self,
+        col: &mut Col,
+        (lines, first): (&[&str], usize),
+        rx: &Rx,
+        width: f32,
+        kept: &[Step],
+    ) -> Vec<Step> {
+        let mut steps = vec![];
+        for (k, b) in unfolded(lines, first, rx).iter().enumerate() {
             let (y, sure, places) = (col.y, col.sure, self.places.get());
             col.sure = true;
-            self.block(col, &b, rx, width);
-            rooms.push((b.line, col.y - y, self.places.get() - places, col.sure));
-            col.sure &= sure;
-            // (as `md::render` folds: a heading or a list item)
-            let folds = matches!(b.kind, Kind::Heading { .. } | Kind::Item { .. });
-            if folds && rx.folded.contains(&b.line) && !rx.lines.is_empty() {
-                hidden_to = fold_end(rx.lines, b.line);
+            match kept.get(k) {
+                Some(&(line, dy, reach, n, true)) if line == b.line => {
+                    col.reach = col.reach.max(y + reach);
+                    col.y += dy;
+                    self.places.set(places + n);
+                }
+                _ => self.block(col, b, rx, width),
             }
+            let n = self.places.get() - places;
+            steps.push((b.line, col.y - y, col.reach - y, n, col.sure));
+            col.sure &= sure;
         }
-        rooms
+        steps
+    }
+
+    /// The room of the block `b` (of the note `rx.lines`, as `md::unfolded` gives it) drawn
+    /// by `md::draw_block` in a column `width` wide.
+    pub(crate) fn one(&self, b: &Block, rx: &Rx, width: f32) -> Room {
+        let mut col = self.col();
+        self.places.set(0);
+        self.block(&mut col, b, rx, width);
+        Room::of(
+            col.y,
+            self.places.get(),
+            self.ctx.pixels_per_point(),
+            col.sure,
+        )
     }
 
     /// The block `b` drawn by `md::render` into `col`, `width` wide.
     fn block(&self, col: &mut Col, b: &Block, rx: &Rx, width: f32) {
+        if let Kind::Embed { file, .. } = &b.kind {
+            self.looked.borrow_mut().push(look(file, rx));
+        }
         let (p, size) = (rx.p, rx.size);
         let (above, below) = gaps(&b.kind, size);
         col.space(above);
         if let Some(key) = own_content(b, rx) {
+            // (measured ahead, again in each frame until it is sure: the viewer of a file
+            // embedded is kept while the note is shown, drawn or not, an embedded note's too)
+            if self.ahead
+                && let Kind::Embed { file, .. } = &b.kind
+                && let Some(rel) = (rx.resolve)(file)
+            {
+                let abs = rx.vault.join(rel);
+                crate::media::keep_shown(&abs);
+                crate::files::keep_shown(&abs);
+            }
             let kept = ROOMS.with(|r| r.borrow().get(&self.at(key, rx)).map(|k| k.0));
             col.widget(kept.unwrap_or_else(|| self.waiting(&b.kind, rx, width)));
             col.sure = false;
             col.space(below);
             return;
+        }
+        // (a block laid out: not one whose room is kept, nor an embed, whose blocks are)
+        #[cfg(test)]
+        if !matches!(b.kind, Kind::Embed { .. }) {
+            MEASURED.set(MEASURED.get() + 1);
         }
         let column = Layout::top_down(Align::Min);
         match &b.kind {
@@ -527,7 +657,12 @@ impl<'a> Gauge<'a> {
             Some(rel) if super::is_image(&rel.to_string_lossy()) => {
                 let abs = rx.vault.join(&rel);
                 let image = picture(file_uri(&abs), w, width);
-                match crate::files::known_picture_size(self.ctx, &abs).flatten() {
+                let size = if self.ahead {
+                    crate::files::picture_size(self.ctx, &abs)
+                } else {
+                    crate::files::known_picture_size(self.ctx, &abs)
+                };
+                match size.flatten() {
                     Some(size) => col.widget(picture_room(&image, room, size).y),
                     None => {
                         // (egui's placeholder, while its header is read)
@@ -551,12 +686,41 @@ impl<'a> Gauge<'a> {
                 let sub = Rx {
                     depth: rx.depth + 1,
                     lines: &ls,
+                    same: &[],
                     folded: &[],
                     scroll_line: None,
                     local: rx.local.map(|(_, link)| (rel.as_path(), link)),
                     ..*rx
                 };
-                self.render(&mut c, &ls[s..e], s, &sub, inner);
+                // (what its blocks took, measured with all the same: those that were sure)
+                let mut of = std::hash::DefaultHasher::new();
+                (&rel, text, frag, inner.to_bits(), size.to_bits()).hash(&mut of);
+                (
+                    self.ctx.pixels_per_point().to_bits(),
+                    self.style.visuals.dark_mode,
+                )
+                    .hash(&mut of);
+                (super::find_q(), self.ahead).hash(&mut of);
+                let of = of.finish();
+                // (kept while the files its blocks looked up are as they were: those taken
+                // as they were look them up again here)
+                let (kept, deps) = (NOTES.with(|n| n.borrow_mut().remove(&of)))
+                    .filter(|(_, deps)| holds(deps, &sub))
+                    .unwrap_or_default();
+                let from = self.mark();
+                self.looked.borrow_mut().extend(deps);
+                let steps = self.steps(&mut c, (&ls[s..e], s), &sub, inner, &kept);
+                // (once each: those taken as they were, and the blocks measured again)
+                let mut deps = self.looked(from);
+                deps.sort();
+                deps.dedup();
+                NOTES.with(|n| {
+                    let mut n = n.borrow_mut();
+                    if n.len() >= KEPT_NOTES {
+                        n.clear();
+                    }
+                    n.insert(of, (steps, deps));
+                });
                 col.framed(&f, c);
             }
             _ => not_found(col, target),
@@ -672,8 +836,9 @@ fn column(ui: &egui::Ui) -> bool {
         && !l.horizontal_justify()
 }
 
-/// The block `b` was drawn from `top` of a column (`md::render`): how high it was drawn. The
-/// room a block with content of its own took is kept (`ROOMS`).
+/// The block `b` was drawn from `top` of a column (`md::draw_block`): how high it was drawn.
+/// The room a block with content of its own took is kept (`ROOMS`): measured by it while it
+/// is out of sight.
 pub(super) fn drawn(ui: &egui::Ui, top: f32, b: &Block, rx: &Rx) -> f32 {
     let h = ui.cursor().top() - top;
     if let Some(key) = own_content(b, rx)
@@ -712,7 +877,7 @@ fn keep(rooms: &mut HashMap<Where, Kept>, at: Where, room: f32, ctx: &egui::Cont
 
 /// Whether the block drawn `h` high keeps to its `room`: as high as it was measured, more or
 /// less by no more than its bound (`Room::bound`).
-fn keeps_to(room: Room, h: f32) -> bool {
+pub(super) fn keeps_to(room: Room, h: f32) -> bool {
     (h - room.points).abs() <= room.bound()
 }
 
@@ -775,7 +940,7 @@ pub(crate) fn drawn_live(
 }
 
 #[cfg(test)]
-fn kind_name(kind: &Kind) -> String {
+pub(super) fn kind_name(kind: &Kind) -> String {
     let name = format!("{kind:?}");
     name[..name.find([' ', '(']).unwrap_or(name.len())].to_string()
 }
@@ -917,8 +1082,10 @@ A_word_without_any_space_in_it_that_is_wider_than_any_column_it_is_drawn_in and 
                 if live {
                     app.live_preview(ui, rel, &rx, &mut acts, &mut vec![], None);
                 } else {
+                    let same = crate::md::same_lines(&lines);
                     let rx = Rx {
                         lines: &lines,
+                        same: &same,
                         folded: &folded,
                         texts: &app.core.vault,
                         ..rx

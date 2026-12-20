@@ -432,9 +432,10 @@ fn a_file_view_at_rest_touches_no_file() {
     }
 }
 
-/// A frame lays out the blocks that are visible, not the whole note (A1). Today every block
-/// of the note is drawn in every frame, in Live Preview and in the reading view (which
-/// counts the blank lines between the paragraphs as blocks of their own).
+/// A frame lays out the blocks that are visible, not the whole note (A1). The reading view
+/// draws those in sight (PERFPLAN step 3.3: what fits into the 900 points of the window, a
+/// margin, and those Tab reaches); Live Preview still draws every block of the note in every
+/// frame (its part of step 3.3 is to come).
 #[test]
 fn a_frame_lays_out_the_visible_blocks_only() {
     let _still = Still::new();
@@ -442,15 +443,79 @@ fn a_frame_lays_out_the_visible_blocks_only() {
     let text: String = (0..blocks)
         .map(|i| format!("Paragraph {i} with **bold**, `code` and a [[link]].\n\n"))
         .collect();
-    for (mode, drawn) in [(Mode::Live, blocks), (Mode::Reading, 2 * blocks + 1)] {
+    for (mode, most) in [(Mode::Live, blocks), (Mode::Reading, 60)] {
         let (_vault, mut app) = Vault::open("counts-blocks", &[("Long.md", text.as_bytes())]);
         app.open(PathBuf::from("Long.md"), false);
         app.core.ws.tabs[app.core.ws.active].mode = mode;
         let ctx = egui::Context::default();
         let work = at_rest(&mut app, &ctx, 2);
-        // PERFPLAN step 3.3: what fits into the 900 points of the window, and a margin
-        assert_eq!(work.blocks, 2 * drawn, "{mode:?}: {work:?}");
+        assert!(work.blocks <= 2 * most, "{mode:?}: {work:?}");
+        assert!(work.blocks >= 2 * 20, "{mode:?}: {work:?}");
     }
+}
+
+/// A block out of sight draws nothing, so it starts nothing (PERFPLAN step 3.3): a base far
+/// down the note in the reading view runs no view, embedded from its file or written in the
+/// note, a drawing there is not rasterised, from the first frame on; scrolled to, they are.
+#[test]
+fn blocks_out_of_sight_start_nothing() {
+    let _still = Still::new();
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400" viewBox="0 0 800 400"><rect x="10" y="10" width="780" height="380" fill="#38c"/></svg>"##;
+    let filler: String = (0..200).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    let main = format!(
+        "{filler}```base\nviews:\n  - type: table\n    name: Inline\n```\n\n![[a.svg]]\n\n![[Books.base]]\n"
+    );
+    let (_vault, mut app) = Vault::open(
+        "counts-out-of-sight",
+        &[
+            ("Main.md", main.as_bytes()),
+            ("a.svg", svg),
+            ("Books.base", BOOKS.as_bytes()),
+            ("Book.md", b"---\ntags: [book]\n---\nA book"),
+        ],
+    );
+    app.open(PathBuf::from("Main.md"), false);
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
+    let ctx = egui::Context::default();
+    crate::svg::install(&ctx);
+    let uri = crate::md::file_uri(&app.core.vault.folder().unwrap().join("a.svg"));
+    while !matches!(
+        ctx.try_load_bytes(&uri),
+        Ok(egui::load::BytesPoll::Ready { .. })
+    ) {
+        std::thread::yield_now();
+    }
+    let before = Work::now();
+    at_rest(&mut app, &ctx, 3);
+    let top = before.since();
+    assert_eq!(
+        (top.base_runs, top.svg_jobs, top.svg_rasters),
+        (0, 0, 0),
+        "{top:?}"
+    );
+    // (the wheel, over the note, to its end)
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -100_000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let before = Work::now();
+    window_frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(Pos2::new(800.0, 400.0))],
+    );
+    for _ in 0..30 {
+        window_frame(&mut app, &ctx, vec![wheel.clone()]);
+    }
+    at_rest(&mut app, &ctx, 3);
+    let end = before.since();
+    assert!(
+        end.base_runs > 0 && end.svg_jobs > 0,
+        "scrolled to them: {end:?}"
+    );
 }
 
 /// A link hovered shows the preview of what it leads to, and no frame touches a file for it:

@@ -11,8 +11,9 @@
 //! have when all are drawn (`List`).
 use crate::loads::Load;
 use crate::md::{Pal, bold};
+use crate::sight::{Ask, Rows, Sight, inner_width, pixels};
 use crate::{Act, link_label};
-use eframe::egui::{self, Rect, RichText, Vec2};
+use eframe::egui::{self, Rect, RichText};
 use notes_core::vault::{Found, Needle, SearchJob, Seen, Texts, Update, Vault, Wanted};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -262,51 +263,14 @@ impl Search {
     }
 }
 
-/// How many results are measured in a frame (laid out as drawn, `galleys`; some 2 ms on the
-/// reference vault of PERFPLAN.md), nearest the one at the top of the view first, besides
-/// those the view shows and those drawn out of sight (the first and the last, and those next
-/// to the one with the keyboard's focus).
-const MEASURE: usize = 32;
-
 /// The results as they are drawn: a note found takes its name, and a box for each line that
 /// has the query. Only those in sight are drawn (and the first and last, and those next to
 /// the one with the keyboard's focus, so that Tab reaches the ones it reached before), the
-/// others are passed over in the room they take.
+/// others are passed over in the room they take (`sight::Sight`): its texts laid out as drawing
+/// lays them out (`height`), or, until it is measured, one row a text (`Guess`).
 ///
-/// That room is a function of the result, the width and the scale alone: its texts laid out
-/// as drawing lays them out (`height`), or, until it is measured, one row a text (`Guess`),
-/// taken up to a whole number of the screen's pixels (`pixels`). It is never read back from
-/// where drawing ended. Places in the list and the offset are counted in whole pixels, so
-/// every result begins on a pixel, sums are exact at any length, and a result that does not
-/// move in the list does not move on the screen by any part of a pixel. In every frame,
-/// before the scroll area is entered:
-/// 1. the result at the top of the view (`Anchor`: its note, and how many pixels into it the
-///    view begins) and every result down to the bottom of the view have their real heights
-///    at this frame's width and scale (where the view reaches the end of the list, those up
-///    from the end too);
-/// 2. where the view begins in the list (the offset handed to egui) follows from those: the
-///    anchor stays where it is, unless the end of the list is above the bottom of the view
-///    (then the end is at the bottom); never past either end of the list handed in the same
-///    frame. Where the offset is beyond the bounds egui keeps from the frame before (the
-///    list grew above the view), egui's springs past the ends are off for that frame (else
-///    it would spring back from an offset it takes for an overscroll). Nothing is carried to
-///    the next frame but the anchor;
-/// 3. the length handed changes only by results measured, and while a button is held only
-///    below the view (the results below it take their places from the end of the list as
-///    it was when the button was pressed, for the same results: other results lift that).
-///
-/// While egui moves the view by itself toward an offset (`Motion::aimed`: it springs back
-/// from past an end, or heads for an offset it was given, as when a click puts a text's
-/// cursor in view), the list hands it no offset and measures nothing above the view: what it
-/// heads for stays where it was. Where it only coasts (a velocity), the list keeps the anchor
-/// as at rest, the velocity left as it is. Anything that makes the rooms others (the results,
-/// the width, the zoom) ends egui's motion (`stop`) and brings the view onto the anchor within
-/// the new list in the same frame.
-///
-/// Results are measured `MEASURE` a frame, nearest the view first, in frames asked of egui
-/// until all are (not while a button is held); a change of the width or scale measures them
-/// anew the same way. Where the view was moved (a wheel, the thumb, a key, egui's own
-/// motion), the anchor is taken anew from where egui put it.
+/// Results are measured a few milliseconds a frame besides those in sight (`sight`); a change of the width or
+/// scale measures them anew the same way.
 #[derive(Default)]
 struct List {
     /// the results: where they stand in `Found::notes`
@@ -323,57 +287,54 @@ struct List {
     /// what the scroll area takes of the width beyond what `inner_width` reckons (learned
     /// where it differs: a scroll bar given room)
     bar: f32,
-    /// the result at the top of the view
-    anchor: Option<Anchor>,
-    /// the length of the list (from its first result) handed in the last frame, in pixels
-    length: i64,
-    /// the length the list keeps while a button is held, from where it was pressed
-    frozen: Option<i64>,
-    /// the rooms are others since the last frame (other results, or a width found otherwise
-    /// in drawing): `stop`
-    invalid: bool,
-    /// the scroll area's id, as the last frame had it
-    area: Option<egui::Id>,
+    sight: Sight,
+    /// the note of the result at the top of the view
+    rel: Option<PathBuf>,
     /// the texts of results drawn in the last pass that can take the focus, and their notes
     drawn: Vec<(egui::Id, PathBuf)>,
     /// `shown` is of the notes found (else `heights` too are not)
     built: bool,
 }
 
-/// The result at the top of the view, and how far into it the view begins.
-struct Anchor {
-    rel: PathBuf,
-    /// where it stands in `List::shown`
-    k: usize,
-    /// how many pixels into it the view begins (the offset less where it begins in the list)
-    within: i64,
-    /// the scroll offset egui kept after the frame this was taken in; NaN where egui moved
-    /// the view itself (the anchor is taken anew from where it is)
-    offset: f32,
+/// The results as the rows of a `Sight`.
+struct Results<'a> {
+    shown: &'a [usize],
+    heights: &'a mut [f32],
+    notes: &'a [Seen],
+    guess: &'a Guess,
+    width: f32,
+    ppp: f32,
+    p: &'a Pal,
 }
 
-/// Where the results go in the scroll area (`List::rows`).
-struct Place {
-    /// where the result with the keyboard's focus stood in the pass before
-    had: Option<usize>,
-    /// the length of the list, in pixels
-    length: i64,
-    /// where each result is in the list and its room, in pixels (`List::places`)
-    places: Vec<(i64, i64)>,
-    /// where the pixels in sight end, down the list (`List::places`)
-    to: i64,
-    /// the results in sight (`in_sight`), all measured
-    sight: Vec<usize>,
-}
+impl Rows for Results<'_> {
+    fn len(&self) -> usize {
+        self.shown.len()
+    }
 
-/// The results in sight (where they stand in `List::shown`): those of `places` that reach
-/// into `sight`, pixels down the list. Decided once a frame, before the scroll area is
-/// entered: what is measured there is what is drawn.
-fn in_sight(places: &[(i64, i64)], sight: (i64, i64)) -> Vec<usize> {
-    let first = places.partition_point(|(y, h)| y + h <= sight.0);
-    (first..places.len())
-        .take_while(|k| places[*k].0 < sight.1)
-        .collect()
+    fn room(&self, k: usize) -> i64 {
+        let i = self.shown[k];
+        let h = self.heights[i];
+        pixels(
+            if h.is_nan() {
+                self.guess.of(&self.notes[i])
+            } else {
+                h
+            },
+            self.ppp,
+        )
+    }
+
+    fn measured(&self, k: usize) -> bool {
+        !self.heights[self.shown[k]].is_nan()
+    }
+
+    fn measure(&mut self, ui: &egui::Ui, k: usize) {
+        let i = self.shown[k];
+        if self.heights[i].is_nan() {
+            self.heights[i] = height(ui, &galleys(ui, &self.notes[i], self.width, self.p));
+        }
+    }
 }
 
 /// The room of a result not measured yet: each of its texts on one row.
@@ -407,17 +368,6 @@ struct Galleys {
 const MARGIN: f32 = 6.0;
 /// The room below each result.
 const GAP: f32 = 8.0;
-/// How much of a pixel a room may reach past a whole number of pixels and still take that
-/// number (what sums of `f32` points leave: a room of 57.5 points at 120 % is 69 pixels).
-/// No more: egui lays texts out in 1/32 of a point, which leaves real rooms a few 1/128 of a
-/// pixel past a whole number (at 125 %: 132.8125 points are 166.016 pixels); a result drawn
-/// past its room makes egui's content, and its largest offset, longer than the list.
-const SLACK: f64 = 1.0 / 1024.0;
-
-/// `points` taken up to a whole number of pixels at `ppp` pixels a point.
-pub(crate) fn pixels(points: f32, ppp: f32) -> i64 {
-    (points as f64 * ppp as f64 - SLACK).ceil() as i64
-}
 
 #[cfg(test)]
 thread_local! {
@@ -428,83 +378,11 @@ thread_local! {
     static WIDTH_MISSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The width the content of a vertical scroll area takes in `ui` (as `ScrollArea::show`
-/// makes it: the room left, its edges at whole pixels, less the content's margin).
-fn inner_width(ui: &egui::Ui, ppp: f32) -> f32 {
-    use egui::emath::GuiRounding;
-    let room = ui.available_rect_before_wrap();
-    let margin = ui.spacing().scroll.content_margin;
-    room.round_to_pixels(ppp).round_ui().width() - margin.sum().x
-}
-
-/// What egui's state of a scroll area says of its view, as the last frame left it.
-struct Motion {
-    /// the offset
-    offset: f32,
-    /// the largest offset within the content
-    max: f32,
-    /// egui moves the view by itself toward an offset in the list: it springs back from past
-    /// an end, or heads for an offset it was given (a `scroll_to_*`, the cursor of a text put
-    /// in view). Not where it only coasts (a velocity, no offset it heads for): there the
-    /// list keeps the anchor as at rest, which leaves the velocity as it is.
-    aimed: bool,
-    /// how far up and down egui can move the view by itself at the start of the next frame
-    /// (before the results are drawn), in points: its velocity for a frame, how far it is from
-    /// where it heads for, how far past an end
-    reach: (f32, f32),
-}
-
-/// egui's state of the scroll area `id` (where it heads for and its largest offset are not
-/// public: read from the state as it is stored, `serde`).
-fn motion(ctx: &egui::Context, id: egui::Id) -> Option<Motion> {
-    let state = egui::scroll_area::State::load(ctx, id)?;
-    let offset = state.unclamped_offset().y;
-    let value = serde_json::to_value(state).ok()?;
-    let y = |v: &serde_json::Value| v.get("y").or_else(|| v.get(1)).and_then(|y| y.as_f64());
-    let max = y(&value["max_offset"])? as f32;
-    let target = value["offset_target"][1]["target_offset"].as_f64();
-    let past = !(0.0..=max.max(0.0)).contains(&offset);
-    let dt = ctx.input(|i| i.stable_dt).min(0.1);
-    let moves = [
-        state.velocity().y * dt,
-        target.map_or(0.0, |t| t as f32 - offset),
-        offset.clamp(0.0, max.max(0.0)) - offset,
-    ];
-    let up = moves.iter().fold(0.0f32, |m, d| m.max(-d));
-    let down = moves.iter().fold(0.0f32, |m, d| m.max(*d));
-    Some(Motion {
-        offset,
-        max,
-        aimed: target.is_some() || past,
-        reach: (up, down),
-    })
-}
-
-/// Ends egui's own motion of the scroll area `id` (what it heads for, and its velocity, which
-/// the stored state does not keep).
-///
-/// For anything that makes the rooms others (the width, the zoom, the results): what egui
-/// heads for, or coasts on, is a place in the list as it was; from this frame on the view
-/// stays on the anchor within the new list, brought into it in the same frame.
-fn stop(ctx: &egui::Context, id: egui::Id) {
-    let Some(state) = egui::scroll_area::State::load(ctx, id) else {
-        return;
-    };
-    let Ok(mut value) = serde_json::to_value(state) else {
-        return;
-    };
-    value["offset_target"] = serde_json::json!([null, null]);
-    if let Ok(state) = serde_json::from_value::<egui::scroll_area::State>(value) {
-        state.store(ctx, id);
-    }
-}
-
 impl List {
     /// The notes at `changed` (of `Found::notes`) were searched again: measured anew.
     fn changed(&mut self, found: &Found, changed: &[usize]) {
         // (other results: not what a held button keeps the length still for)
-        self.frozen = None;
-        self.invalid = true;
+        self.sight.others();
         for i in changed {
             if let Some(h) = self.heights.get_mut(*i) {
                 *h = f32::NAN;
@@ -519,62 +397,16 @@ impl List {
     /// offset it had.
     fn reset(&mut self) {
         self.built = false;
-        self.frozen = None;
-        self.invalid = true;
+        self.sight.others();
     }
 
     /// The anchor's result where it stands now in `shown`; where its note is not among the
     /// results, none (taken anew from the offset, as the list was before).
     fn find_anchor(&mut self, found: &Found) {
         let notes = found.notes();
-        let shown = &self.shown;
-        if let Some(a) = &mut self.anchor {
-            match shown.iter().position(|i| notes[*i].rel == a.rel) {
-                Some(k) => a.k = k,
-                None => self.anchor = None,
-            }
-        }
-    }
-
-    /// The room of the result at `k` of `shown`, in pixels.
-    fn room(&self, notes: &[Seen], guess: &Guess, k: usize) -> i64 {
-        let i = self.shown[k];
-        let h = self.heights[i];
-        pixels(if h.is_nan() { guess.of(&notes[i]) } else { h }, self.ppp)
-    }
-
-    /// Lay out the result at `k` of `shown` at `width`, where it is not measured.
-    fn measure(&mut self, ui: &egui::Ui, notes: &[Seen], k: usize, p: &Pal) {
-        let i = self.shown[k];
-        if self.heights[i].is_nan() {
-            self.heights[i] = height(ui, &galleys(ui, &notes[i], self.width, p));
-        }
-    }
-
-    /// Where the result at `k` of `shown` begins in the list, in pixels.
-    fn top(&self, notes: &[Seen], guess: &Guess, k: usize) -> i64 {
-        (0..k).map(|k| self.room(notes, guess, k)).sum()
-    }
-
-    /// The result at `at` pixels down the list (the last where the list is shorter), and how
-    /// far into it `at` is.
-    fn locate(&self, notes: &[Seen], guess: &Guess, at: i64) -> Anchor {
-        let len = self.shown.len();
-        let mut top = 0;
-        let mut k = 0;
-        while k + 1 < len {
-            let h = self.room(notes, guess, k);
-            if top + h > at {
-                break;
-            }
-            top += h;
-            k += 1;
-        }
-        Anchor {
-            rel: notes[self.shown[k]].rel.clone(),
-            k,
-            within: at - top,
-            offset: f32::NAN,
+        if let Some(rel) = &self.rel {
+            let k = self.shown.iter().position(|i| notes[*i].rel == *rel);
+            self.sight.remap(k);
         }
     }
 
@@ -597,13 +429,6 @@ impl List {
         }
         let ppp = ui.ctx().pixels_per_point();
         self.ppp = ppp;
-        // (offsets in pixels down the list: the pixel egui puts the top of its content on for
-        // an offset, as it rounds it, from where it puts it for none)
-        let room = ui.available_rect_before_wrap();
-        let content = |o: f32| ((room.top() - o) * ppp).round() as i64;
-        let px = |o: f32| content(0.0) - content(o);
-        let offset_of = |e: i64| room.top() - (content(0.0) - e) as f32 / ppp;
-        let view = (room.height() as f64 * ppp as f64).round() as i64;
         let width = inner_width(ui, ppp) - self.bar;
         let key = (width.to_bits(), ppp.to_bits());
         let resized = self.key != Some(key);
@@ -612,332 +437,87 @@ impl List {
             self.key = Some(key);
             self.width = width;
         }
-        // (a button let go of in this frame still moves a dragged scroll bar by where it is)
-        let held = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
         // (the focus as the pass before left it, where it gave it to a result drawn there)
         let focused = ui.memory(|m| m.focused());
         let focus = focused.and_then(|id| self.drawn.iter().find(|(drawn, _)| *drawn == id));
         let had = focus.and_then(|(_, rel)| self.shown.iter().position(|k| notes[*k].rel == *rel));
         let len = self.shown.len();
         let guess = Guess::new(ui);
-        let mut state = self.area.and_then(|id| motion(ui.ctx(), id));
-        // (other rooms, from the results, the width or the zoom: egui's motion ends, the view
-        // is brought onto the anchor within the new list in this frame)
-        let invalid = std::mem::take(&mut self.invalid) || resized;
-        if invalid && let (Some(id), Some(m)) = (self.area, &mut state) {
-            stop(ui.ctx(), id);
-            m.aimed = false;
-            m.reach = (0.0, 0.0);
-        }
-        let stored = state.as_ref().map(|m| m.offset);
-        let o = offset.or(stored).unwrap_or(0.0);
-        // (egui's bounds, as the last frame left them)
-        let bound = state.as_ref().map_or(0.0, |m| m.max.max(0.0));
-        let moving = offset.is_none() && state.as_ref().is_some_and(|m| m.aimed);
-        // (the view at the end of the list as egui knows it, for the same results: it stays
-        // at the end, which the results above or the thumb of the scroll bar held there do
-        // not change)
-        let bottom = offset.is_none() && !invalid && !moving && bound > 0.0 && o >= bound;
-        // The anchor: kept where nothing moved the view since; else taken from where egui
-        // put it (at the end: from the end, below).
-        let kept = offset.is_none()
-            && self
-                .anchor
-                .as_ref()
-                .is_some_and(|a| stored == Some(a.offset) && a.k < len);
-        if len == 0 {
-            self.anchor = None;
-        } else if bottom {
-            let rooms: i64 = (0..len).map(|k| self.room(notes, &guess, k)).sum();
-            self.anchor = Some(self.locate(notes, &guess, (rooms - view).max(0)));
-        } else if !kept {
-            self.anchor = Some(self.locate(notes, &guess, px(o)));
-        }
-        // Measured before the scroll area is entered: what is drawn out of sight (else it
-        // would move what is in sight), the anchor, the results nearest the view (not while a
-        // button is held: what is above would move what is in sight; nor while egui moves
-        // the view toward an offset), then all in sight (below).
-        if len > 0 && !moving {
-            let mut near = vec![0, len - 1];
+        // (drawn out of sight too: the first and the last, and those next to the one with the
+        // focus)
+        let mut near = vec![];
+        if len > 0 {
+            near.extend([0, len - 1]);
             if let Some(f) = had {
                 near.extend([f.saturating_sub(1), f, (f + 1).min(len - 1)]);
             }
-            for k in near {
-                self.measure(ui, notes, k, p);
-            }
         }
-        if let Some(mut a) = self.anchor.take() {
-            loop {
-                self.measure(ui, notes, a.k, p);
-                let h = self.room(notes, &guess, a.k);
-                if a.within < h || a.k + 1 == len {
-                    break;
-                }
-                a.within -= h;
-                a.k += 1;
-            }
-            if !held && !moving {
-                let mut budget = MEASURE;
-                for k in nearest(a.k, len) {
-                    if budget == 0 {
-                        break;
-                    }
-                    if self.heights[self.shown[k]].is_nan() {
-                        self.measure(ui, notes, k, p);
-                        budget -= 1;
-                    }
-                }
-            }
-            a.rel = notes[self.shown[a.k]].rel.clone();
-            self.anchor = Some(a);
-        }
-        // (from the press on, for the results as they were then: other results lift it)
-        let pressed = ui.input(|i| i.pointer.any_pressed());
-        self.frozen = match self.frozen {
-            _ if !held || resized || bottom => None,
-            Some(length) => Some(length),
-            None => pressed.then_some(self.length),
+        let ask = Ask {
+            offset,
+            invalid: resized,
+            near,
+            ..Ask::default()
         };
-        // Where the view begins in the list (`e`, the offset), the length of the list, and
-        // the results in sight: the pixels of the screen the view covers (whole pixels it
-        // reaches into), and what egui can move it by before drawing; measured until all
-        // results in sight are, before the offset is handed.
-        let reach = state.as_ref().map_or((0.0, 0.0), |m| m.reach);
-        let reach = (
-            (reach.0 * ppp).ceil() as i64 + 1,
-            (reach.1 * ppp).ceil() as i64 + 1,
-        );
-        let screen = (
-            (room.top() * ppp).floor() as i64,
-            (room.bottom() * ppp).ceil() as i64,
-        );
-        let (e, length, sight, places) = loop {
-            let rooms: i64 = (0..len).map(|k| self.room(notes, &guess, k)).sum();
-            let mut e = px(o);
-            let mut length = rooms;
-            let mut anchor = self.anchor.take();
-            if let Some(a) = &mut anchor {
-                let top = self.top(notes, &guess, a.k);
-                e = top + a.within;
-                if let Some(frozen) = self.frozen {
-                    // (held: the end of what is in the view, where it is below the end as it
-                    // was)
-                    let mut end = top;
-                    let mut j = a.k;
-                    while end < e + view && j < len {
-                        end += self.room(notes, &guess, j);
-                        j += 1;
-                    }
-                    length = frozen.max(end);
-                }
-                let last = (length - view).max(0);
-                if bottom {
-                    e = last;
-                }
-                if !moving && (e > last || e < 0) {
-                    // (past an end of the list: at that end)
-                    e = e.clamp(0, last);
-                    let mut top = top;
-                    while a.k > 0 && top > e {
-                        a.k -= 1;
-                        top -= self.room(notes, &guess, a.k);
-                    }
-                    a.within = e - top;
-                    a.rel = notes[self.shown[a.k]].rel.clone();
-                }
-            }
-            self.anchor = anchor;
-            // (the pixel of the screen the content begins on, for this offset)
-            let content_top = content(0.0) - e;
-            let sight = (
-                screen.0 - content_top - reach.0,
-                screen.1 - content_top + reach.1,
-            );
-            let places = self.places(notes, &guess, length, sight.1);
-            let unmeasured: Vec<usize> = in_sight(&places, sight)
-                .into_iter()
-                .filter(|k| self.heights[self.shown[*k]].is_nan())
-                .collect();
-            if unmeasured.is_empty() {
-                break (e, length, sight, places);
-            }
-            for k in unmeasured {
-                self.measure(ui, notes, k, p);
-            }
+        let List {
+            shown,
+            heights,
+            key,
+            width,
+            bar,
+            sight,
+            ..
+        } = self;
+        let mut rows = Results {
+            shown,
+            heights,
+            notes,
+            guess: &guess,
+            width: *width,
+            ppp,
+            p,
         };
-        // (an offset asked for is brought into the list as any other)
-        let hand = offset.is_some() || (!moving && e != px(o));
-        let handed = hand.then_some(offset_of(e));
-        let used = handed.unwrap_or(o);
-        let mut area = egui::ScrollArea::vertical()
+        let plan = sight.begin(ui, &mut rows, ask);
+        let area = egui::ScrollArea::vertical()
             .id_salt("search")
             .auto_shrink(false);
-        if let Some(o) = handed {
-            area = area.vertical_scroll_offset(o);
-        }
-        // (an offset beyond egui's bounds of the frame before, the list having grown: egui is
-        // not to take it for one pulled past the end, which it springs back from)
-        let lagging = handed.is_some_and(|h| !(0.0..=bound).contains(&h));
-        let springs = ui.spacing().scroll.kinetic.rubber_band;
-        if lagging {
-            ui.spacing_mut().scroll.kinetic.rubber_band = false;
-        }
-        let out = area.show(ui, |ui| {
-            let at = Place {
-                had,
-                length,
-                sight: in_sight(&places, sight),
-                places,
-                to: sight.1,
-            };
-            self.rows(ui, found, &guess, at, p, acts);
-            if self.shown.is_empty() {
+        let out = sight.show(ui, plan, area, |ui, plan| {
+            let now = ui.available_width();
+            if now != *width {
+                // (another width than reckoned: measured anew at this one, and reckoned so
+                // next; those in sight measured before they are placed)
+                #[cfg(test)]
+                WIDTH_MISSED.set(WIDTH_MISSED.get() + 1);
+                *bar += *width - now;
+                heights.fill(f32::NAN);
+                *width = now;
+                *key = Some((now.to_bits(), ppp.to_bits()));
+                let mut rows = Results {
+                    shown,
+                    heights,
+                    notes,
+                    guess: &guess,
+                    width: now,
+                    ppp,
+                    p,
+                };
+                plan.remeasure(ui, &mut rows);
+            }
+            let mut drawn = vec![];
+            plan.rows(ui, |ui, k, room| {
+                let seen = &notes[shown[k]];
+                let g = galleys(ui, seen, now, p);
+                let ids = draw(ui, room, seen, &g, p, acts);
+                drawn.extend(ids.into_iter().map(|id| (id, seen.rel.clone())));
+            });
+            if shown.is_empty() {
                 ui.label(RichText::new(crate::i18n::tr("No matches.")).color(p.muted));
             }
+            drawn
         });
-        ui.spacing_mut().scroll.kinetic.rubber_band = springs;
-        self.area = Some(out.id);
-        // (where egui moved the view in this frame, the anchor is taken from where it put
-        // it, while the rooms are those it was drawn with: so it stays with its result
-        // across other results in the next frame)
-        let moved = out.state.unclamped_offset().y;
-        if moved != used && len > 0 {
-            self.anchor = Some(self.locate(notes, &guess, px(moved)));
-        }
-        if let Some(a) = &mut self.anchor {
-            a.offset = moved;
-        }
-        if !held && self.shown.iter().any(|i| self.heights[*i].is_nan()) {
-            ui.ctx().request_repaint();
-        }
+        self.drawn = out.inner;
+        self.rel = (self.sight.anchor()).map(|k| notes[self.shown[k]].rel.clone());
         out.content_size.y
     }
-
-    /// Where each result of `shown` begins in the list and its room, in pixels: the sum of
-    /// the rooms above it; while a button is held, those that begin at `to` or below take
-    /// their places from the end of the list as long as `length` (never above `to`; out of
-    /// sight, where they are matters to no one meanwhile).
-    fn places(&self, notes: &[Seen], guess: &Guess, length: i64, to: i64) -> Vec<(i64, i64)> {
-        let rooms: Vec<i64> = (0..self.shown.len())
-            .map(|k| self.room(notes, guess, k))
-            .collect();
-        let mut rest: i64 = rooms.iter().sum();
-        let mut places = Vec::with_capacity(rooms.len());
-        let (mut y, mut below) = (0, false);
-        for h in rooms {
-            if !below && y >= to {
-                below = true;
-                if self.frozen.is_some() {
-                    y = y.max(length - rest);
-                }
-            }
-            places.push((y, h));
-            y += h;
-            rest -= h;
-        }
-        places
-    }
-
-    /// The results inside the scroll area, each on the pixel its place (`at.places`) puts it
-    /// at below the top of egui's content, the list as long as `at` says: those in sight
-    /// (`at.sight`, as `show` measured them) and `near` drawn, the others passed over.
-    fn rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        found: &Found,
-        guess: &Guess,
-        at: Place,
-        p: &Pal,
-        acts: &mut Vec<Act>,
-    ) {
-        let Place {
-            had,
-            length,
-            mut places,
-            to,
-            sight,
-        } = at;
-        let notes = found.notes();
-        let width = ui.available_width();
-        let ppp = self.ppp;
-        let missed = width != self.width;
-        if missed {
-            // (another width than reckoned: measured anew at this one, and reckoned so next;
-            // those in sight measured before they are placed)
-            #[cfg(test)]
-            WIDTH_MISSED.set(WIDTH_MISSED.get() + 1);
-            self.invalid = true;
-            self.bar += self.width - width;
-            self.heights.fill(f32::NAN);
-            self.width = width;
-            self.key = Some((width.to_bits(), self.ppp.to_bits()));
-            for k in &sight {
-                self.measure(ui, notes, *k, p);
-            }
-            places = self.places(notes, guess, length, to);
-        }
-        // (egui puts the top of its content on a pixel: a place in the list is that many
-        // pixels below it, counted in whole pixels, which `f32` places far down a long list
-        // do not change)
-        let top = (ui.cursor().top() * ppp).round() as i64;
-        let left = ui.cursor().left();
-        let on_screen = |y: i64| ((top + y) as f64 / ppp as f64) as f32;
-        let mut drawn = vec![];
-        let last = self.shown.len().saturating_sub(1);
-        let near = |k: usize| k == 0 || k == last || had.is_some_and(|f| k + 1 >= f && k <= f + 1);
-        let mut draws: Vec<usize> = sight.clone();
-        for k in [0, last].into_iter().chain(
-            had.into_iter()
-                .flat_map(|f| [f.saturating_sub(1), f, f + 1]),
-        ) {
-            let i = match self.shown.get(k) {
-                Some(i) => *i,
-                None => continue,
-            };
-            // (one not measured is passed over: while egui moves the view toward an offset
-            // nothing out of sight is measured; nor one past the length a held button keeps)
-            let (y, h) = places[k];
-            let past = self.frozen.is_some() && y + h > length;
-            if near(k) && !self.heights[i].is_nan() && !past && !draws.contains(&k) {
-                draws.push(k);
-            }
-        }
-        draws.sort_unstable();
-        for k in draws {
-            let i = self.shown[k];
-            let seen = &notes[i];
-            debug_assert!(
-                !self.heights[i].is_nan(),
-                "a result drawn that was not measured before the offset was handed"
-            );
-            let (y, h) = places[k];
-            let g = galleys(ui, seen, width, p);
-            let room = Rect::from_min_size(
-                egui::pos2(left, on_screen(y)),
-                Vec2::new(width, h as f32 / self.ppp),
-            );
-            let ids = draw(ui, room, seen, &g, p, acts);
-            drawn.extend(ids.into_iter().map(|id| (id, seen.rel.clone())));
-        }
-        // (the content ends where the rooms end, or the length a held button keeps)
-        let end = places.last().map_or(0, |(y, h)| y + h);
-        self.length = if self.frozen.is_some() {
-            length
-        } else {
-            end.max(length)
-        };
-        ui.expand_to_include_y(on_screen(self.length));
-        self.drawn = drawn;
-    }
-}
-
-/// The places of a list `len` long from `at` outwards: `at`, the one below, the one above,
-/// and so on.
-fn nearest(at: usize, len: usize) -> impl Iterator<Item = usize> {
-    (0..len)
-        .flat_map(move |d| [Some(at + d), at.checked_sub(d).filter(|_| d > 0)])
-        .flatten()
-        .filter(move |k| *k < len)
 }
 
 /// The notes found, of all that were searched (where they stand in `Found::notes`).
@@ -1535,7 +1115,7 @@ mod tests {
                 let laid = LAID_OUT.get();
                 let shown = frame(&ctx, width, None, vec![], &mut new);
                 let laid = LAID_OUT.get() - laid;
-                assert!(laid <= MEASURE + 30, "{laid} laid out at {width}");
+                assert!(laid < 400, "{laid} of 4000 laid out at {width}");
                 same_top(&top_text(&shown), &top, &format!("at {width}"));
             }
         }
@@ -1621,6 +1201,60 @@ mod tests {
         let top = top_text(&rest);
         assert!(name(&&top), "{top:?}");
         top
+    }
+
+    /// Far down a long list, a query narrowed until all its results fit the view (the result
+    /// that was at the top now below others), then broadened again: the view stays on the
+    /// result at the top of the view now, not the one it was on before the narrowing (the
+    /// anchor is what is at the top after each frame, an end holding it back or not).
+    #[test]
+    fn a_query_narrowed_to_fit_then_broadened_keeps_the_result_at_the_top() {
+        let _in_frame = in_frame_up_to(usize::MAX);
+        let dir = notes_core::test_hooks::TestDir::new("nv-search-narrowed");
+        for i in 0..400 {
+            let text = format!("common words\ntag{:02}x\n", i % 50);
+            std::fs::write(dir.join(format!("Note {i:03}.md")), text).unwrap();
+        }
+        let v = Vault::open(dir.to_path_buf());
+        let p = crate::md::pal(false);
+        let ctx = context(1.0);
+        let mut search = Search::default();
+        let query = std::cell::RefCell::new("common".to_string());
+        let mut acts = vec![];
+        let mut draw = |ui: &mut egui::Ui, offset: Option<f32>| {
+            assert!(search.current(ui.ctx(), &v, &query.borrow()));
+            SIGHT.set(true);
+            let Search { list, found, .. } = &mut search;
+            list.show(ui, found.as_ref().unwrap(), &p, &mut acts, offset)
+        };
+        frame(&ctx, 260.0, Some(0.0), vec![], &mut draw);
+        until_rest(400, || frame(&ctx, 260.0, None, vec![], &mut draw));
+        frame(&ctx, 260.0, Some(300_000.0), vec![], &mut draw);
+        let far = until_rest(400, || frame(&ctx, 260.0, None, vec![], &mut draw));
+        let name = |shown: &Shown| {
+            (in_view(shown).into_iter())
+                .filter(|(t, _)| t.starts_with("Note "))
+                .min_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+                .map(|(t, _)| t.clone())
+                .expect("a name in sight")
+        };
+        let was: usize = name(&far)[5..].parse().unwrap();
+        assert!(was >= 50, "far down: {was}");
+        *query.borrow_mut() = format!("tag{:02}x", was % 50);
+        let narrowed = until_rest(400, || frame(&ctx, 260.0, None, vec![], &mut draw));
+        let first = name(&narrowed);
+        assert_ne!(first, format!("Note {was:03}"), "the result at the top now");
+        *query.borrow_mut() = "common".to_string();
+        let mut frames = 0;
+        loop {
+            let shown = frame(&ctx, 260.0, None, vec![], &mut draw);
+            assert_eq!(name(&shown), first, "broadened, frame {frames}");
+            if !shown.more {
+                break;
+            }
+            frames += 1;
+            assert!(frames < 400, "frames asked for without end");
+        }
     }
 
     /// The top of the list: what is first stays where it is while the rest is measured.

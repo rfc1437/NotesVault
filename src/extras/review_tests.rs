@@ -498,6 +498,9 @@ mod search_panel;
 // the tags and the lines that link kept in the vault and brought up to date per change
 // (PERFPLAN.md, steps 2.7, 2.8)
 mod tags_and_link_lines;
+// the reading view draws the blocks in sight only, the text at the top of the view still while
+// the others are measured (PERFPLAN.md, step 3.3)
+mod reading_view;
 // the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
 #[cfg(feature = "timing-tests")]
 mod perf_bench;

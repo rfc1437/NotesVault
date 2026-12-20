@@ -891,167 +891,252 @@ impl App {
                 });
             });
         }
-        let scroll_to = self.scroll_to.take();
-        egui::ScrollArea::vertical()
+        let area = egui::ScrollArea::vertical()
             .id_salt(("doc", &rel))
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.add_space(side);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        ui.add_space(26.0);
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        // inline title; renames the file
-                        let tsize = size * 1.75;
-                        let tcolor = p.text;
-                        let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
-                            let mut f = TextFormat::simple(FontId::proportional(tsize), tcolor);
-                            f.coords.push("wght", 700.0);
-                            let mut job = LayoutJob::single_section(b.as_str().to_string(), f);
-                            job.wrap.max_width = wrap;
-                            ui.fonts_mut(|fo| fo.layout_job(job))
-                        };
-                        // Every title field has its own text while it is typed in: other notes drawn
-                        // in the same frame (split, stacked, another window) neither see nor reset it.
-                        let key = (
-                            ui.ctx().viewport_id(),
-                            ui.make_persistent_id(("title", &rel)),
-                        );
-                        let mut title = self.titles.remove(&key).unwrap_or_else(|| {
-                            rel.file_stem()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned()
-                        });
-                        let tr = ui.add(
-                            egui::TextEdit::singleline(&mut title)
-                                .id(key.1)
-                                .frame(egui::Frame::NONE)
-                                .margin(Vec2::ZERO)
-                                .desired_width(f32::INFINITY)
-                                .layouter(&mut lay),
-                        );
-                        if self.keys_here && self.focus_title.as_ref() == Some(&rel) {
-                            tr.request_focus();
-                            self.focus_title = None;
-                        }
-                        if tr.lost_focus() {
-                            acts.push(Act::Rename(rel.clone(), title));
-                        } else if tr.has_focus() {
-                            self.titles.insert(key, title);
-                        }
-                        ui.add_space(12.0);
-                        let mut clicks = vec![];
-                        match mode {
-                            Mode::Reading => {
-                                self.properties_ui(ui, &rel, true, p, acts);
-                                let embed = App::embed_base_fn(
-                                    &self.core.vault,
-                                    &self.embed_states,
-                                    self.keys_here,
-                                    &rel,
-                                    vault,
-                                    p,
-                                );
-                                let text = self
-                                    .core
-                                    .vault
-                                    .note(&rel)
-                                    .map(|n| n.text.clone())
-                                    .unwrap_or_default();
-                                let lines: Vec<&str> = text.split('\n').collect();
-                                let resolve = |t: &str| self.core.vault.resolve(t);
-                                let folded = self.folds.get(&rel).cloned().unwrap_or_default();
-                                let local = |from: &Path, place: &str| {
-                                    self.core.vault.url_link(from, place)
-                                };
-                                let rx = Rx {
-                                    base: Some(&embed),
-                                    lines: &lines,
-                                    folded: &folded,
-                                    scroll_line: scroll_to,
-                                    local: Some((&rel, &local)),
-                                    ..Rx::new(p, size, vault, &resolve, &self.core.vault)
-                                };
-                                let body =
-                                    props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
-                                md::render(ui, &lines[body..], body, &rx, &mut clicks);
-                                ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
-                            }
-                            Mode::Live => {
-                                let ix = self.core.vault.link_index(); // not a copy of every note on each frame
-                                let resolve = |t: &str| ix.resolve(t);
-                                let local = |from: &Path, place: &str| ix.url_link(from, place);
-                                // (the texts and bases of the vault are added by
-                                // `live_preview`, which draws while it changes the app)
-                                let rx = Rx {
-                                    local: Some((&rel, &local)),
-                                    ..Rx::new(p, size, vault, &resolve, &md::NoTexts)
-                                };
-                                self.properties_ui(ui, &rel, true, p, acts);
-                                self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
-                            }
-                            Mode::Source => {
-                                let names = self.core.vault.link_names();
-                                let mut text = self
-                                    .core
-                                    .vault
-                                    .note(&rel)
-                                    .map(|n| n.text.clone())
-                                    .unwrap_or_default();
-                                let mut ac = std::mem::take(&mut self.ac);
-                                let mut op = self.edit_op.take();
-                                let id = self.editor_id(ui.ctx(), "src", &rel);
-                                let (r, ch) = complete::editor(
-                                    ui, id, &mut text, 30, size, p, &names, &mut ac, false, None,
-                                    &mut op,
-                                );
-                                if let Some(l) = scroll_to {
-                                    // ponytail: ignores wrapped lines; good enough to bring a match into view
-                                    let y = r.rect.top() + l as f32 * size * 1.5;
-                                    ui.scroll_to_rect(
-                                        Rect::from_min_size(
-                                            Pos2::new(r.rect.left(), y),
-                                            Vec2::new(1.0, size * 1.5),
-                                        ),
-                                        Some(Align::Center),
-                                    );
-                                }
-                                self.edit_op = op;
-                                self.ac = ac;
-                                if ch {
-                                    self.set_text(&rel, text);
-                                }
-                                ui.add_space(200.0);
-                            }
-                        }
-                        if self.doc_backlinks && mode != Mode::Source {
-                            self.doc_backlinks_ui(ui, &rel, p, acts);
-                        }
-                        for c in clicks {
-                            if let Click::ExportCsv(csv) = c {
-                                // saved as from a base of its own; the file is named after the note
-                                self.base_outs(
-                                    vec![bases::ui::Out::ExportCsv(csv)],
-                                    Some(&rel),
-                                    acts,
-                                );
-                                continue;
-                            }
-                            acts.push(match c {
-                                Click::Link(t) => Act::OpenLink(t),
-                                Click::Open(p) => Act::Open(p, false),
-                                Click::Tag(t) => Act::Search(t),
-                                Click::Task(l) => Act::ToggleTask(rel.clone(), l),
-                                Click::Fold(l) => Act::Fold(l),
-                                Click::Url(u) => Act::OpenWeb(u),
-                                Click::ExportCsv(_) => continue,
-                            });
-                        }
+            .auto_shrink(false);
+        // (the id of the scroll area, as `ScrollArea::id_salt` makes it, which the modes share)
+        let salt = egui::IdSalt::new(("doc", &rel));
+        let at = (ui.ctx().viewport_id(), ui.make_persistent_id(salt));
+        // Another mode of the note opens on the block that was at the top of the view (the
+        // reading view too where its rooms were let go of), at the block's top (the modes draw
+        // a block at other heights: no place inside it is the same in both): which mode drew
+        // the scroll area last and that block's line are kept with the scroll area's offset, in
+        // egui's memory. Where the view begins in the title or the properties, which both
+        // modes draw alike, no block is kept: the offset is, as Source keeps it.
+        let top_id = at.1.with(("top", at.0));
+        let fresh = mode == Mode::Reading && !self.reading.contains_key(&at);
+        let place = (ui.data(|d| d.get_temp::<(Mode, usize)>(top_id)))
+            .filter(|(was, _)| (*was != mode || fresh) && mode != Mode::Source)
+            .map(|(_, line)| line);
+        let scroll_to = self.scroll_to.take().or(place);
+        // (Live Preview finds where the block is as it draws it: there in the frame drawn again)
+        let area = area.animated(!(mode == Mode::Live && place.is_some()));
+        let top = std::cell::Cell::new(None);
+        // The reading view draws the blocks in sight only (`md::rows`): those the view needs
+        // are measured before its scroll area is entered, in the column they are drawn in.
+        let reading = mode == Mode::Reading;
+        let text = reading.then(|| {
+            let note = self.core.vault.note(&rel);
+            note.map(|n| n.text.clone()).unwrap_or_default()
+        });
+        let lines: Vec<&str> = text.as_deref().map_or(vec![], |t| t.split('\n').collect());
+        let same = md::same_lines(&lines);
+        let folded = self.folds.get(&rel).cloned().unwrap_or_default();
+        let body = (text.as_deref().and_then(props::parse)).map_or(0, |(_, s)| s.min(lines.len()));
+        let mut column = (**ui.style()).clone();
+        column.spacing.item_spacing.y = 2.0;
+        let mut kept = reading.then(|| self.reading.remove(&at).unwrap_or_default());
+        let mut blocks = vec![];
+        let plan = kept.as_mut().map(|kept| {
+            let resolve = |t: &str| self.core.vault.resolve(t);
+            let local = |from: &Path, place: &str| self.core.vault.url_link(from, place);
+            let embed = App::embed_base_fn(
+                &self.core.vault,
+                &self.embed_states,
+                self.keys_here,
+                &rel,
+                vault,
+                p,
+            );
+            let rx = Rx {
+                base: Some(&embed),
+                lines: &lines,
+                same: &same,
+                folded: &folded,
+                local: Some((&rel, &local)),
+                ..Rx::new(p, size, vault, &resolve, &self.core.vault)
+            };
+            blocks = md::unfolded(&lines[body..], body, &rx);
+            kept.begin(ui, &blocks, &rx, (width, &column), (scroll_to, at.1))
+        });
+        let (sight, mut rest) = match kept.as_mut() {
+            Some(md::rows::Kept { sight, rest }) => (Some(sight), Some(rest)),
+            None => (None, None),
+        };
+        let mut content = |ui: &mut egui::Ui, mut plan: Option<&mut sight::Plan>| {
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.add_space(26.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    // inline title; renames the file
+                    let tsize = size * 1.75;
+                    let tcolor = p.text;
+                    let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
+                        let mut f = TextFormat::simple(FontId::proportional(tsize), tcolor);
+                        f.coords.push("wght", 700.0);
+                        let mut job = LayoutJob::single_section(b.as_str().to_string(), f);
+                        job.wrap.max_width = wrap;
+                        ui.fonts_mut(|fo| fo.layout_job(job))
+                    };
+                    // Every title field has its own text while it is typed in: other notes drawn
+                    // in the same frame (split, stacked, another window) neither see nor reset it.
+                    let key = (
+                        ui.ctx().viewport_id(),
+                        ui.make_persistent_id(("title", &rel)),
+                    );
+                    let mut title = self.titles.remove(&key).unwrap_or_else(|| {
+                        rel.file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
                     });
+                    let tr = ui.add(
+                        egui::TextEdit::singleline(&mut title)
+                            .id(key.1)
+                            .frame(egui::Frame::NONE)
+                            .margin(Vec2::ZERO)
+                            .desired_width(f32::INFINITY)
+                            .layouter(&mut lay),
+                    );
+                    if self.keys_here && self.focus_title.as_ref() == Some(&rel) {
+                        tr.request_focus();
+                        self.focus_title = None;
+                    }
+                    if tr.lost_focus() {
+                        acts.push(Act::Rename(rel.clone(), title));
+                    } else if tr.has_focus() {
+                        self.titles.insert(key, title);
+                    }
+                    ui.add_space(12.0);
+                    let mut clicks = vec![];
+                    match mode {
+                        Mode::Reading => {
+                            self.properties_ui(ui, &rel, true, p, acts);
+                            let embed = App::embed_base_fn(
+                                &self.core.vault,
+                                &self.embed_states,
+                                self.keys_here,
+                                &rel,
+                                vault,
+                                p,
+                            );
+                            let resolve = |t: &str| self.core.vault.resolve(t);
+                            let local =
+                                |from: &Path, place: &str| self.core.vault.url_link(from, place);
+                            // (as the blocks were measured with, `md::rows::Kept::begin`)
+                            let rx = Rx {
+                                base: Some(&embed),
+                                lines: &lines,
+                                same: &same,
+                                folded: &folded,
+                                local: Some((&rel, &local)),
+                                ..Rx::new(p, size, vault, &resolve, &self.core.vault)
+                            };
+                            if let (Some(rest), Some(plan)) =
+                                (rest.as_deref_mut(), plan.as_deref_mut())
+                            {
+                                let note = (blocks.as_slice(), lines.as_slice(), body);
+                                rest.rows(ui, plan, note, &rx, (width, &column), &mut clicks);
+                            }
+                            ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
+                        }
+                        Mode::Live => {
+                            let ix = self.core.vault.link_index(); // not a copy of every note on each frame
+                            let resolve = |t: &str| ix.resolve(t);
+                            let local = |from: &Path, place: &str| ix.url_link(from, place);
+                            // (the texts and bases of the vault are added by
+                            // `live_preview`, which draws while it changes the app)
+                            if place.is_some() {
+                                // (from the other mode: the frame drawn again where the block
+                                // is, which drawing finds, not animated: `area`)
+                                ui.ctx().request_discard("the block of the other mode");
+                            }
+                            self.properties_ui(ui, &rel, true, p, acts);
+                            // (a view that begins in the title or the properties gives no block:
+                            // the other mode keeps the offset, the head being the same there)
+                            let rows = ui.cursor().top() <= ui.clip_rect().top();
+                            let rx = Rx {
+                                local: Some((&rel, &local)),
+                                top: rows.then_some(&top),
+                                ..Rx::new(p, size, vault, &resolve, &md::NoTexts)
+                            };
+                            self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
+                        }
+                        Mode::Source => {
+                            let names = self.core.vault.link_names();
+                            let mut text = self
+                                .core
+                                .vault
+                                .note(&rel)
+                                .map(|n| n.text.clone())
+                                .unwrap_or_default();
+                            let mut ac = std::mem::take(&mut self.ac);
+                            let mut op = self.edit_op.take();
+                            let id = self.editor_id(ui.ctx(), "src", &rel);
+                            let (r, ch) = complete::editor(
+                                ui, id, &mut text, 30, size, p, &names, &mut ac, false, None,
+                                &mut op,
+                            );
+                            if let Some(l) = scroll_to {
+                                // ponytail: ignores wrapped lines; good enough to bring a match into view
+                                let y = r.rect.top() + l as f32 * size * 1.5;
+                                ui.scroll_to_rect(
+                                    Rect::from_min_size(
+                                        Pos2::new(r.rect.left(), y),
+                                        Vec2::new(1.0, size * 1.5),
+                                    ),
+                                    Some(Align::Center),
+                                );
+                            }
+                            self.edit_op = op;
+                            self.ac = ac;
+                            if ch {
+                                self.set_text(&rel, text);
+                            }
+                            ui.add_space(200.0);
+                        }
+                    }
+                    if self.doc_backlinks && mode != Mode::Source {
+                        self.doc_backlinks_ui(ui, &rel, p, acts);
+                    }
+                    for c in clicks {
+                        if let Click::ExportCsv(csv) = c {
+                            // saved as from a base of its own; the file is named after the note
+                            self.base_outs(vec![bases::ui::Out::ExportCsv(csv)], Some(&rel), acts);
+                            continue;
+                        }
+                        acts.push(match c {
+                            Click::Link(t) => Act::OpenLink(t),
+                            Click::Open(p) => Act::Open(p, false),
+                            Click::Tag(t) => Act::Search(t),
+                            Click::Task(l) => Act::ToggleTask(rel.clone(), l),
+                            Click::Fold(l) => Act::Fold(l),
+                            Click::Url(u) => Act::OpenWeb(u),
+                            Click::ExportCsv(_) => continue,
+                        });
+                    }
+                    if let Some(plan) = plan {
+                        plan.tail(ui);
+                    }
                 });
             });
+        };
+        match (sight, plan) {
+            (Some(sight), Some(plan)) => {
+                sight.show(ui, plan, area, |ui, plan| content(ui, Some(plan)));
+            }
+            _ => {
+                area.show(ui, |ui| content(ui, None));
+            }
+        }
+        if let Some(k) = kept.as_ref().and_then(|k| k.sight.begins_in()) {
+            // (a blank line is no block of Live Preview: the block after it)
+            let mut after = blocks.get(k..).unwrap_or_default().iter();
+            let block = after.find(|b| !matches!(b.kind, notes_core::md::doc::Kind::Blank));
+            top.set(block.map(|b| b.line));
+        }
+        ui.data_mut(|d| match top.get() {
+            Some(line) => {
+                d.insert_temp(top_id, (mode, line));
+            }
+            None => d.remove::<(Mode, usize)>(top_id),
+        });
+        if let Some(kept) = kept {
+            self.reading.insert(at, kept);
+            md::rows::let_go(&mut self.reading);
+        }
     }
 
     /// "Backlinks in document": the notes linking here, with the lines that link, below the note.

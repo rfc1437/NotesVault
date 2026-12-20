@@ -258,9 +258,26 @@ pub fn loading(ui: &mut egui::Ui, height: f32, p: &crate::md::Pal) {
     waiting(ui, height, crate::i18n::tr("Loading…"), p);
 }
 
+thread_local! {
+    /// How many times something was drawn waiting for what it is to show (`waiting`, a
+    /// picture or a PDF not there yet): what drew it tells whether anything of it waits.
+    static WAITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Something drawn waits for what it is to show (`WAITS`).
+pub fn wait() {
+    WAITS.set(WAITS.get() + 1);
+}
+
+/// See `WAITS`.
+pub fn waits() -> u64 {
+    WAITS.get()
+}
+
 /// What a view shows while what it shows is made on a thread: `says` so, in a box `height`
 /// high (the room it will take, where that is known; R5).
 pub fn waiting(ui: &mut egui::Ui, height: f32, says: &str, p: &crate::md::Pal) {
+    wait();
     let (rect, _) = ui.allocate_exact_size(
         egui::Vec2::new(ui.available_width(), height),
         egui::Sense::hover(),

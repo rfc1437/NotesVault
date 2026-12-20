@@ -24,6 +24,7 @@ mod scripts;
 mod scroll;
 mod search;
 mod seen;
+mod sight;
 mod svg;
 mod sys;
 mod vaults;
@@ -399,6 +400,9 @@ struct App {
     /// The title being typed, per title field (window and place in it): two notes side by
     /// side, or one note shown twice, each keep their own text until the field is left.
     titles: HashMap<(egui::ViewportId, Id), String>,
+    /// What the reading view of a note keeps in each scroll area it is drawn in (window and
+    /// place in it): the rooms of its blocks and the view (`md::rows`), for those drawn last.
+    reading: HashMap<(egui::ViewportId, Id), md::rows::Kept>,
     /// `notesvault://` links taken from the system that are still to be followed.
     pub(crate) links: Vec<String>,
     /// Links that name a vault several known vaults are called: each waits for a choice.
@@ -586,6 +590,7 @@ impl App {
             settings_told: None,
             ctx: None,
             titles: HashMap::new(),
+            reading: HashMap::new(),
             links: vec![],
             link_choices: vec![],
             left: true,
@@ -2312,8 +2317,10 @@ impl App {
             .unwrap_or_default();
         let lines: Vec<&str> = text.split('\n').collect();
         let folded = self.folds.get(rel).cloned().unwrap_or_default();
+        let same = md::same_lines(&lines);
         let rx = &Rx {
             lines: &lines,
+            same: &same,
             folded: &folded,
             scroll_line: scroll_to,
             ..*rx
@@ -2412,6 +2419,12 @@ impl App {
             }
             if r.lost_focus() {
                 acts.push(Act::StopEdit(s));
+            }
+            // (the block edited is at the top of the view as any other, `md::render`)
+            if let Some(top) = rx.top.filter(|t| t.get().is_none())
+                && ui.cursor().top() > ui.clip_rect().top()
+            {
+                top.set(Some(s));
             }
             ch
         };
@@ -3063,6 +3076,7 @@ fn main() -> eframe::Result {
                 menu::Queue::default()
             };
             install_fonts(&cc.egui_ctx);
+            (cc.egui_ctx).options_mut(|o| o.max_passes = sight::PASSES.try_into().unwrap());
             sys::set_wake(cc.egui_ctx.clone());
             if shot.is_none() {
                 // again, in case the app framework replaced the handler while starting up

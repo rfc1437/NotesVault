@@ -148,6 +148,22 @@ thread_local! {
     static ZOOM: RefCell<HashMap<PathBuf, f32>> = RefCell::new(HashMap::new());
     /// the files shown whole, whatever the limits of the settings say (until the app ends)
     static FULL: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
+    /// how many times what is held of files was let go of or the vault read again (`forget`,
+    /// `forget_all`, `forget_unless`), and of each file
+    static CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static CHANGED: RefCell<HashMap<PathBuf, u64>> = RefCell::new(HashMap::new());
+}
+
+/// How many times what is held of files was let go of, or the vault read again (where a file
+/// may have come or gone): what was measured of what files show (the rooms of the reading
+/// view, `md::rows`) is looked at again where this changed.
+pub(crate) fn changes() -> u64 {
+    CHANGES.get()
+}
+
+/// How many times what is held of the file at `path` was let go of (it changed on disk).
+pub(crate) fn changes_of(path: &Path) -> u64 {
+    CHANGED.with(|c| c.borrow().get(path).copied().unwrap_or(0))
 }
 
 /// Show all of the file from now on, whatever the limits of the settings say.
@@ -158,6 +174,7 @@ pub fn load_whole(path: &Path) {
 
 /// The limits changed: every file is read anew the next time it is shown.
 pub fn forget_all() {
+    CHANGES.set(CHANGES.get() + 1);
     TEXTS.with(|m| m.borrow_mut().clear());
     BOOKS.with(|m| m.borrow_mut().clear());
     for (_, v) in DOCUMENTS.with(|m| std::mem::take(&mut *m.borrow_mut())) {
@@ -371,6 +388,17 @@ fn unread(ui: &mut egui::Ui, p: &Pal, path: &Path, e: &Unread) -> bool {
     ui.button(crate::i18n::tr("Load the whole file")).clicked()
 }
 
+/// The file at `path` is embedded in a note that is shown, out of sight: what its view holds
+/// (the sheet chosen, the text read) is kept as if it was drawn.
+pub(crate) fn keep_shown(path: &Path) {
+    let now = Instant::now();
+    TEXTS.with(|m| m.borrow_mut().get_mut(path).map(|v| v.seen = now));
+    BOOKS.with(|m| m.borrow_mut().get_mut(path).map(|v| v.seen = now));
+    FACTS.with(|m| m.borrow_mut().get_mut(path).map(|v| v.seen = now));
+    EMBEDDED.with(|m| m.borrow_mut().get_mut(path).map(|v| v.seen = now));
+    DOCUMENTS.with(|m| m.borrow_mut().get_mut(path).map(|v| v.seen = now));
+}
+
 /// Let go of the text of the files that are no longer shown. Call after drawing a frame.
 pub fn gc(ctx: &egui::Context) {
     TEXTS.with(|m| {
@@ -431,6 +459,8 @@ fn stale(doc: &DocumentLoad) {
 /// The file changed on disk (or was written here): read it anew the next time it is shown.
 /// What was being read of it is not taken either: it may be of the file as it was.
 pub fn forget(path: &Path) {
+    CHANGES.set(CHANGES.get() + 1);
+    CHANGED.with(|c| *c.borrow_mut().entry(path.to_path_buf()).or_default() += 1);
     TEXTS.with(|m| m.borrow_mut().remove(path));
     BOOKS.with(|m| m.borrow_mut().remove(path));
     FACTS.with(|m| m.borrow_mut().remove(path));
@@ -444,6 +474,7 @@ pub fn forget(path: &Path) {
 /// Forget what is held of each file that is not `kept` any more (it is gone from the vault):
 /// a file made at its path later is another one.
 pub fn forget_unless(kept: &dyn Fn(&Path) -> bool) {
+    CHANGES.set(CHANGES.get() + 1);
     fn paths<T>(m: &RefCell<HashMap<PathBuf, T>>) -> Vec<PathBuf> {
         m.borrow().keys().cloned().collect()
     }

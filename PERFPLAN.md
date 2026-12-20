@@ -27,7 +27,7 @@ this machine or another.
 | 2.9 Tables in a note | nothing of its own (see 3.1, 3.3) | |
 | 3.1 One layout per paragraph | done (on macOS) | see `git log` |
 | 3.2 Heights without drawing | done (on macOS) | see `git log` |
-| 3.3 Only what is visible | **next** | |
+| 3.3 Only what is visible | reading view done (on macOS); Live Preview **next** | see `git log` |
 | 4. Disk out of the tick | open; its design is to be written first | |
 | 5. Agent sidebar, tick's other work | open | |
 | 6. Small ones | open | |
@@ -1406,6 +1406,91 @@ Guards (R7):
 | Checkboxes and embeds lose state as blocks above are culled | A stable id for every top-level block (`ui.push_id` by line) |
 | Split panes on one note | Heights per scroll area; pinned by `live_panes_on_one_note_each_select_and_type_in_their_own_block` |
 | Keyboard paging and selection across culled blocks | The reserved rectangles stand in for the drawn ones; covered by tests before the change |
+
+##### Built (3.3, reading view)
+
+- **One engine for long lists** (`src/sight.rs`), shared by the search results (`search::List`) and the reading view (`md::rows`):
+  - Rows take rooms in whole pixels.
+  - An anchor (row, pixels into it) is kept from frame to frame.
+  - What is in sight is decided before the scroll area is entered (`Sight::begin`), and the offset is handed to egui in that frame, never scrolled to a frame late.
+  - egui's own motion is read from its stored state and ended (`stop`) where the rooms change under it.
+  - The length is held while a button is held, so the thumb stays under the pointer.
+  - The rubber band is off while the length lags.
+- **What is drawn:**
+  - The rows in sight, each from the top of its room and never clipped to it; the others are passed over in their room.
+  - Besides those, rows drawn out of sight: the block with the keyboard focus (found by the band of the view its room covers); on Tab or an arrow key, the first and last that may take focus and those either side of the focused one.
+  - After the rows, the column skips the ids the blocks not drawn would have used, so everything below keeps the ids it had when every block was drawn.
+  - A block with content still to come (a PDF, a base) is drawn as tall as the column allows; where it takes another room, the frame is drawn again with that room before it is shown.
+- **What is above and below the rows** (title and properties; backlinks and the bottom margin) is counted as the frame before drew it.
+  - Where it is drawn at another height (the first frame, properties edited, backlinks arriving), the frame is drawn again at once with the new heights, and a jump target is asked for again.
+  - In the first frame, an anchor taken from egui's offset is placed again once the real head is known.
+  - egui is allowed three passes a frame (`sight::PASSES`, set where the context is made): one for a wrong head or foot, one for a block that took another room in that pass.
+- **The end:**
+  - The view follows the end of the content only where the user put it there (scrolled, the End key, the thumb at the bottom).
+  - A jump the end holds back keeps its anchor and comes to its block once there is room (a picture arriving below a heading jumped to). A jump is an event, not a state. It ends when the user moves the view, or once the view has come to rest for it: drawn with nothing in sight still to come (no picture's header, file, base or PDF waited for, `loads::wait`) and no room other than it took. From then on the anchor is what is at the top of the view (in the head, the offset), whether or not the end held the jump back. So a note growing above or below afterwards does not carry the view to the old target, and a list narrowed to fit and broadened again shows what was at the top.
+- **Rooms** (`md::rows::Kept`, per scroll area, the last 32 kept):
+  - Kept by what a block is: its lines, whether it is folded, the text of an embedded note; for blocks with content of their own, also which of the identical lines above it it is.
+  - Rooms also depend on the width, zoom, text size, theme and find's query.
+  - A room also depends on the files its block looked up while measured, those inside embedded notes too (`measure::Dep`: the name, the file it found or none, how many times that file had changed; each kept once). Where a file changed on disk (`files::forget`, per file) or the vault was read again (a file may have come or gone), only the rooms whose files are no longer as recorded are dropped. Saving an unrelated note drops nothing.
+  - Rooms that are not sure are measured again each frame. An embedded note keeps what each of its blocks took, and its files, so only blocks not sure are measured again while those files stay as they were (`measure::NOTES`, at most 256 notes kept).
+  - Measuring ahead also keeps the viewers of embedded files alive while the note is shown, those inside embedded notes too.
+  - While a button is held (the thumb, a sidebar drag), the rule is `search::List`'s:
+    - The length stays frozen.
+    - Rooms are not dropped or measured again for reasons outside the view's geometry (a file changed, a room not sure); that happens once the button is released.
+    - A new width, zoom, text size or theme applies at once: the blocks in sight are measured at the frame's width.
+  - When another vault opens, the reading view's rooms and the embedded notes' measures are dropped, since they are kept by relative paths. Picture sizes are kept by absolute path. The rooms of blocks with content of their own (`ROOMS`) stay: each is only a guess, not sure, until its block is drawn.
+- **Measuring:**
+  - The anchor first.
+  - Then the rows in sight, one at a time from the top, since one measured may push the rest out of sight.
+  - Then the rows nearest the anchor, for 3 ms a frame across all of egui's passes (30 ms in a debug build, which lays out about ten times slower), at least one row a frame however slow the machine is, in frames asked of egui until all are measured; not while a button is held or egui is moving the view.
+  - In tests the budget is a count of rows instead (`sight::ROWS`, 100 a frame, a test may set it), so how many frames a test takes does not depend on the machine's load.
+  - A note is never measured whole in one frame.
+- **The place across modes and edits:**
+  - Where the view begins in the title or properties (at the top, as a note opens), a mode switch keeps the offset, as does a change of the rows below (text typed at the top in another pane); both modes draw the head alike.
+  - Where it begins in the blocks, the other mode opens on the top of the block it began in (the modes draw blocks at different heights, so no place inside one is the same in both). Live records it, the block being edited included; blank lines are passed over.
+  - Live, coming from the reading view, is drawn again in the switch's frame with the scroll not animated, so it is on the block from frame 0.
+  - Across edits, the view stays on its block.
+  - Each block has an identity carried over all blocks of the note, those a fold hides included (`rows::carried`):
+    - blocks before and after what changed keep theirs;
+    - in what changed, the n-th block with given lines takes the n-th such identity (two identical blocks that swap places keep their state in order of position);
+    - another block takes the identity of the one that stood where it stands (the block edited), if no other took it;
+    - otherwise it gets a new one.
+  - egui's ids of a block's widgets (folds, checkboxes, an embed's scroll, a PDF's place) hang on that identity, so they survive lines inserted above and a section folded and opened again.
+- **Jumps:**
+  - A jump (outline, link, find) puts the block at the top of the view from the first frame, below the properties, without animation. Near the end it stops where the content ends, as HEAD's `scroll_to_rect` did.
+  - The jump's target is kept only until the view has come to rest for it (see "The end").
+  - A target in the properties (a find match there) brings the head into view at offset 0. HEAD did not scroll for it at all.
+- **Guards** (`extras::review_tests::reading_view`, plus the 3.3 guards in `frame_counts`):
+  - places as with every block drawn; still while measured; jumps far down, near the end and into a note never drawn, all from frame 0;
+  - `a_note_opens_at_its_title`, `a_jump_to_the_last_heading_counts_what_is_below`, `a_match_in_the_properties_shows_the_head`;
+  - `a_mode_switch_keeps_the_head_and_the_end` (both directions; top, properties, blocks, end; from frame 0), `another_mode_opens_on_the_block_at_the_top`, `the_block_edited_gives_its_place`, `text_typed_above_keeps_a_view_in_the_head`;
+  - `a_picture_coming_below_a_jump_keeps_the_heading`, `a_picture_coming_at_the_end_keeps_the_view_at_the_end`;
+  - `a_jump_at_rest_ends`, `a_jump_at_rest_ends_below_a_pdf_or_a_base`, `a_jump_held_back_by_the_end_stays_when_the_note_grows` (two panes, the note grown by typing in the other);
+  - `a_picture_replaced_or_made_later_takes_its_room`, `a_picture_made_later_in_an_embedded_note_takes_its_room`, `a_file_changed_under_a_held_thumb_moves_nothing`, `another_vault_measures_its_own_files`;
+  - `a_width_dragged_with_a_button_held_reflows_what_is_in_sight` (frame by frame against a full draw);
+  - `an_embed_keeps_its_state_when_lines_come_above` (and across fold and unfold), `an_embed_out_of_sight_keeps_what_was_set`;
+  - width and zoom, fold and change, picture above, identical blocks, a base that arrives, a PDF at its height;
+  - the fold arrow keeping focus, Tab through backlinks, selection, split panes, a note opened again;
+  - nothing measured at rest (`a_note_of_many_embeds_at_rest_measures_nothing`, and `an_embed_with_content_to_come_measures_nothing_at_rest`, whose files looked up after 500 frames equal those after 5);
+  - `no_frame_measures_the_whole_note` (with a budget of one row: a frame measures what is in sight and one more, across its passes);
+  - in `search::tests`: fewer than 400 of 4000 results laid out a frame after a width change; `a_query_narrowed_to_fit_then_broadened_keeps_the_result_at_the_top`.
+  - Debug builds check every sure room against what drawing took.
+- **Measured** (macOS, M5 Max, release, one run, median ms; HEAD → now):
+  - Reading view at rest 3.74 → 0.60.
+  - Scrolling 3.68 → 0.66.
+  - Sidebar drag 28.96 → 2.22; far down 29.36 → 2.19 (the blocks in sight are measured at each width during the drag).
+  - Fast scroll at an unmeasured width 3.86 → 0.56.
+  - Opening the reference note again (its rooms kept): first frame 28.66 → 1.58, then 0.76, 0.64, 0.60, 0.60, 0.57, 0.59, 0.58, 0.55, 0.58.
+  - Search, the 10 frames after the result: 6.00 → 6.57 (the time budget).
+  - Live: unchanged.
+
+Left:
+- Live Preview still draws every block.
+- The head and foot are counted from the frame before, at the cost of a pass drawn again where they change, not measured ahead.
+- While a button is held, a block whose file changed is drawn over what follows it until release.
+- A mode switch inside a block lands on that block's top.
+- The time budget depends on the build (3 ms release, 30 ms debug).
+- Only the reading-view test harness and the benchmark set three passes; the other test harnesses keep egui's two.
 
 ### 4. Take the disk out of the tick (D1–D4)
 

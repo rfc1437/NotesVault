@@ -270,8 +270,10 @@ fn an_embed_names_the_attachment_that_was_saved() {
             (bytes.to_vec(), Some(rel.clone())),
             "{what}: {line:?} leads to {rel:?}"
         );
-        // drawn in the reading view: the picture that is asked for is that file
+        // drawn in the reading view (scrolled to it: only what is in sight is drawn): the
+        // picture that is asked for is that file
         app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
+        app.apply(Act::ScrollTo(note.lines().count() - 1), &ctx);
         asked.0.lock().unwrap().clear();
         frame(app, &ctx, Default::default());
         let uri = crate::md::file_uri(&v.0.join(&rel));

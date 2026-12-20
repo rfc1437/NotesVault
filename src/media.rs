@@ -111,6 +111,7 @@ impl PdfView {
             return;
         }
         if sizes.is_empty() {
+            crate::loads::wait();
             ui.label(RichText::new(crate::i18n::tr("Loading PDF…")).color(p.muted));
             return;
         }
@@ -216,6 +217,21 @@ thread_local! {
 /// A viewer that was not drawn for this long is closed.
 const KEEP: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
+thread_local! {
+    /// How long a viewer not drawn is kept, where a test says (`KEEP`).
+    pub(crate) static KEEP_FOR: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long a viewer not drawn is kept.
+fn keep() -> Duration {
+    #[cfg(test)]
+    if let Some(d) = KEEP_FOR.get() {
+        return d;
+    }
+    KEEP
+}
+
 /// Close the PDF viewers that are no longer shown: the worker thread ends, the file and the
 /// page pictures are freed. Call after drawing a frame.
 pub fn gc(ctx: &egui::Context) {
@@ -233,9 +249,19 @@ pub fn gc(ctx: &egui::Context) {
                 gone.into_iter().for_each(|i| v.page_seen(i, false, false));
             }
         }
-        m.retain(|_, v| v.seen.elapsed() < KEEP);
+        m.retain(|_, v| v.seen.elapsed() < keep());
         if !m.is_empty() {
-            ctx.request_repaint_after(KEEP);
+            ctx.request_repaint_after(keep());
+        }
+    });
+}
+
+/// The PDF at `path` is embedded in a note that is shown, out of sight: its viewer (its zoom,
+/// where it is scrolled to, the pictures of the pages around that) is kept as if it was drawn.
+pub(crate) fn keep_shown(path: &Path) {
+    PDFS.with(|m| {
+        if let Some(v) = m.borrow_mut().get_mut(path) {
+            v.seen = Instant::now();
         }
     });
 }
