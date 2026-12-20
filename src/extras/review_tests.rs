@@ -51,7 +51,7 @@ pub(crate) fn live_frame(
     let (palette, mut acts) = (pal(true), vec![]);
     ctx.run_ui(input, |ui| {
         let rx = Rx::new(&palette, 14.0, dir, &|_| None, &md::NoTexts);
-        app.live_preview(ui, rel, &rx, &mut acts, &mut vec![], None);
+        app.live_preview(ui, rel, &rx, &mut acts, &mut vec![]);
     })
     .textures_delta
     .clear();
@@ -368,8 +368,9 @@ fn editing_property_keeps_quoted_scalar_alias() {
         .notes_mut()
         .push(Note::new(rel.into(), source.into()));
     let ctx = egui::Context::default();
-    let mut draw =
-        |ui: &mut egui::Ui| app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
+    let mut draw = |ui: &mut egui::Ui| {
+        app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
+    };
     assert!(click_label(&ctx, "open", &mut draw));
     frame(&ctx, vec![egui::Event::Text("x".into())], "", &mut draw);
     let text = &app.core.vault.note(rel).unwrap().text;
@@ -501,6 +502,9 @@ mod tags_and_link_lines;
 // the reading view draws the blocks in sight only, the text at the top of the view still while
 // the others are measured (PERFPLAN.md, step 3.3)
 mod reading_view;
+// Live Preview draws the blocks in sight only too, and its editor wherever it is (PERFPLAN.md,
+// step 3.3)
+mod live_view;
 // the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
 #[cfg(feature = "timing-tests")]
 mod perf_bench;

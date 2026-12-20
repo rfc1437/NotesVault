@@ -426,11 +426,6 @@ pub struct Rx<'a> {
     pub same: &'a [u32],
     /// folded heading / list lines
     pub folded: &'a [usize],
-    /// scroll this line into view
-    pub scroll_line: Option<usize>,
-    /// the line the first block of the note (depth 0) that reaches into the view begins at,
-    /// once drawn (where it is asked for: none in the cell): where the view is in the note
-    pub top: Option<&'a std::cell::Cell<Option<usize>>>,
     /// the pictures of what is drawn that are no files of the vault (those a document
     /// holds): the name an embed gives -> where the picture is loaded from
     pub pictures: Option<Pictures<'a>>,
@@ -461,8 +456,6 @@ impl<'a> Rx<'a> {
             lines: &[],
             same: &[],
             folded: &[],
-            scroll_line: None,
-            top: None,
             pictures: None,
             local: None,
         }
@@ -579,7 +572,6 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
         lines: &ls,
         same: &[],
         folded: &[],
-        scroll_line: None,
         ..*rx
     };
     egui::ScrollArea::vertical()
@@ -1460,38 +1452,17 @@ pub fn render(
     rx: &Rx,
     out: &mut Vec<Click>,
 ) -> egui::Rect {
-    // scroll to rx.scroll_line once the element holding it is drawn
-    let mut prev: Option<(usize, f32)> = None;
-    let scroll = |ui: &mut egui::Ui, prev: Option<(usize, f32)>, end: usize| {
-        if let (Some((s, top)), Some(t)) = (prev, rx.scroll_line)
-            && (s..end.max(s + 1)).contains(&t)
-        {
-            let r = egui::Rect::from_x_y_ranges(
-                ui.max_rect().x_range(),
-                top..=ui.cursor().top().max(top + 1.0),
-            );
-            ui.scroll_to_rect(r, Some(Align::TOP));
-        }
-    };
     let blocks = unfolded(lines, first, rx);
     // how high each block drawn was drawn, in this room (checked in a debug build only)
     let (mut heights, room) = (vec![], cfg!(debug_assertions).then(|| block_room(ui)));
     // what the blocks drew reaches over
     let mut drew = egui::Rect::NOTHING;
     for (n, b) in blocks.iter().enumerate() {
-        scroll(ui, prev, b.line);
-        prev = Some((b.line, ui.cursor().top()));
         let next = blocks.get(n + 1).map(|b| b.line);
         let (rect, h) = draw_block(ui, (b, next), (lines, first), rx, out);
-        if let Some(top) = rx.top.filter(|t| rx.depth == 0 && t.get().is_none())
-            && ui.cursor().top() > ui.clip_rect().top()
-        {
-            top.set(Some(b.line));
-        }
         drew |= rect;
         heights.push((b, h));
     }
-    scroll(ui, prev, first + lines.len());
     if let Some(room) = room {
         measure::check(ui, (lines, first), rx, room, &heights);
     }
@@ -1707,7 +1678,6 @@ pub(crate) fn draw_block(
                                     lines: &ls,
                                     same: &[],
                                     folded: &[],
-                                    scroll_line: None,
                                     local: rx.local.map(|(_, link)| (rel.as_path(), link)),
                                     ..*rx
                                 };

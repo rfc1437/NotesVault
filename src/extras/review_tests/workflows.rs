@@ -768,8 +768,9 @@ fn editing_a_value_converted_to_text_keeps_it_text() {
         "---\nn: \"5\"\n---\nbody"
     );
     let ctx = egui::Context::default();
-    let mut draw =
-        |ui: &mut egui::Ui| app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
+    let mut draw = |ui: &mut egui::Ui| {
+        app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
+    };
     assert!(click_label(&ctx, "5", &mut draw));
     frame(&ctx, vec![egui::Event::Text("7".into())], "", &mut draw);
     let text = app.core.vault.note(rel).unwrap().text.clone();

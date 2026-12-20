@@ -1093,7 +1093,6 @@ fn document_ui(
     let rx = crate::md::Rx {
         lines: &lines,
         folded: &[],
-        scroll_line: None,
         pictures: Some(&pictures),
         ..*rx
     };

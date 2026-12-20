@@ -331,9 +331,16 @@ impl<'a> Gauge<'a> {
     /// The room a block of the live preview takes: `lines[s..e]` of the note (`rx.lines`)
     /// drawn by `md::render` in a scope of its own, in a column `width` wide. (Between two
     /// blocks that do not touch, the live preview leaves `LIVE_GAP` more.)
-    pub(crate) fn live(&self, (s, e): (usize, usize), rx: &Rx, width: f32) -> Room {
+    pub(crate) fn live(&self, block: (usize, usize), rx: &Rx, width: f32) -> Room {
+        self.live_row(block, 0.0, rx, width)
+    }
+
+    /// `live`, below `above` (`Ui::add_space`): a row of Live Preview's view (`md::rows::Live`),
+    /// the gap it leaves above a block that does not touch the one before it included.
+    pub(crate) fn live_row(&self, (s, e): (usize, usize), above: f32, rx: &Rx, width: f32) -> Room {
         let mut col = self.col();
         let before = self.places.get();
+        col.space(above);
         self.render(&mut col, &rx.lines[s..e], s, rx, width);
         // (a scope takes the room of its `min_rect`)
         let (h, places) = (col.reach + self.gap(), self.places.get() - before);
@@ -688,7 +695,6 @@ impl<'a> Gauge<'a> {
                     lines: &ls,
                     same: &[],
                     folded: &[],
-                    scroll_line: None,
                     local: rx.local.map(|(_, link)| (rel.as_path(), link)),
                     ..*rx
                 };
@@ -901,7 +907,12 @@ pub(super) fn check(
         return;
     }
     let gauge = Gauge::new(ui.ctx(), ui.style(), place_of(ui));
+    // (a check, not what the view measures: not counted)
+    #[cfg(test)]
+    let measured = MEASURED.get();
     let rooms = gauge.blocks(lines, first, rx, room.width());
+    #[cfg(test)]
+    MEASURED.set(measured);
     assert!(
         rooms.iter().map(|r| r.0).eq(drawn.iter().map(|d| d.0.line)),
         "the blocks drawn are those measured"
@@ -929,7 +940,11 @@ pub(crate) fn drawn_live(
 ) {
     if cfg!(debug_assertions) && column(ui) && !ui.is_sizing_pass() && !ui.ctx().will_discard() {
         let h = ui.cursor().top() - top;
+        #[cfg(test)]
+        let measured = MEASURED.get();
         let room = Gauge::new(ui.ctx(), ui.style(), place_of(ui)).live(block, rx, room.width());
+        #[cfg(test)]
+        MEASURED.set(measured);
         assert!(
             !room.sure || keeps_to(room, h),
             "lines {block:?} drawn {h} high, {room:?}"
@@ -1080,7 +1095,7 @@ A_word_without_any_space_in_it_that_is_wider_than_any_column_it_is_drawn_in and 
                     ..Rx::new(&p, at.size, &dir, &resolve, &crate::md::NoTexts)
                 };
                 if live {
-                    app.live_preview(ui, rel, &rx, &mut acts, &mut vec![], None);
+                    app.live_preview(ui, rel, &rx, &mut acts, &mut vec![]);
                 } else {
                     let same = crate::md::same_lines(&lines);
                     let rx = Rx {

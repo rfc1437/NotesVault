@@ -1,6 +1,6 @@
 //! The rows of a vertical scroll area drawn only where they are in sight (PERFPLAN steps 2.5
 //! and 3.3): the results of Search (`search::List`) and the blocks of a note in the reading
-//! view (`view`, `md::draw_block`). The others are passed over in the room they take.
+//! view and in Live Preview (`md::rows`). The others are passed over in the room they take.
 //!
 //! That room is a function of the row, the width and the scale alone (`Rows::room`): as
 //! measured, or, until it is, a guess, taken up to a whole number of the screen's pixels
@@ -190,8 +190,9 @@ pub(crate) struct Sight {
     /// the frame (egui's count), the time spent measuring besides what is in sight in it, and
     /// the rows measured so
     spent: (u64, std::time::Duration, usize),
-    /// the row asked for in a frame egui draws again (`show`): asked for again
-    again: Option<usize>,
+    /// the row asked for in a frame egui draws again (`show`), and how far into it: asked for
+    /// again
+    again: Option<(usize, i64)>,
 }
 
 /// The row at the top of the view, and how far into it the view begins.
@@ -214,8 +215,10 @@ struct Anchor {
 pub(crate) struct Ask {
     /// the offset to scroll to (within the content)
     pub(crate) offset: Option<f32>,
-    /// the row to put at the top of the view
+    /// the row to put at the top of the view, and how many pixels into it the view is to
+    /// begin (below the gap Live Preview leaves above a block)
     pub(crate) row: Option<usize>,
+    pub(crate) within: i64,
     /// the id the scroll area has (in its first frame the view is where egui keeps it)
     pub(crate) area: Option<egui::Id>,
     /// the rooms are others since the last frame (the width, the zoom): `stop`
@@ -258,8 +261,9 @@ pub(crate) struct Plan {
     sight: Vec<usize>,
     /// the rows drawn out of sight too (`Ask::near`, those measured)
     near: Vec<usize>,
-    /// the row asked for at the top, and whether the anchor was taken from egui's offset
-    asked: Option<usize>,
+    /// the row asked for at the top (and how far into it), and whether the anchor was taken
+    /// from egui's offset
+    asked: Option<(usize, i64)>,
     located: bool,
     /// something drawn among the rows waits for what it is to show (`loads::wait`)
     waited: bool,
@@ -273,6 +277,8 @@ pub(crate) struct Plan {
     tail: i64,
     /// the rooms are others than reckoned (found in drawing)
     invalid: bool,
+    /// where the rows are drawn (`rows`): the pixel the first begins on, the left edge, the width
+    at: (i64, f32, f32),
 }
 
 impl Sight {
@@ -367,7 +373,7 @@ impl Sight {
         }
         let stored = state.as_ref().map(|m| m.offset);
         let o = ask.offset.or(stored).unwrap_or(0.0);
-        let row = ask.row.or(self.again.take());
+        let row = (ask.row.map(|k| (k, ask.within))).or(self.again.take());
         // (egui's bounds, as the last frame left them)
         let bound = state.as_ref().map_or(0.0, |m| m.max.max(0.0));
         let asked = ask.offset.is_some() || row.is_some();
@@ -393,10 +399,10 @@ impl Sight {
         let located = len > 0 && row.is_none() && !bottom && !kept;
         if len == 0 {
             self.anchor = None;
-        } else if let Some(k) = row {
+        } else if let Some((k, within)) = row {
             self.anchor = Some(Anchor {
                 k: k.min(len - 1),
-                within: 0,
+                within,
                 offset: f32::NAN,
                 asked: true,
             });
@@ -562,6 +568,7 @@ impl Sight {
             head,
             tail,
             invalid: false,
+            at: (0, 0.0, 0.0),
         }
     }
 
@@ -699,13 +706,11 @@ impl Plan {
         self.head = first - self.top;
         let left = ui.cursor().left();
         let width = ui.available_width();
+        self.at = (first, left, width);
         let on_screen = |y: i64| ((first + y) as f64 / ppp as f64) as f32;
         let mut draws = self.sight.clone();
         for &k in &self.near {
-            // (nor one past the length a held button keeps)
-            let (y, h) = self.places[k];
-            let past = self.frozen && y + h > self.length;
-            if !past && !draws.contains(&k) {
+            if !draws.contains(&k) {
                 draws.push(k);
             }
         }
@@ -717,7 +722,14 @@ impl Plan {
                 egui::pos2(left, on_screen(y)),
                 Vec2::new(width, h as f32 / ppp),
             );
-            draw(ui, k, room);
+            // (one near past the length a held button keeps is drawn all the same, so that it
+            // keeps the focus, but in a `Ui` of its own: the content ends at that length)
+            if self.frozen && y + h > self.length {
+                let mut aside = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                draw(&mut aside, k, room);
+            } else {
+                draw(ui, k, room);
+            }
         }
         self.waited |= crate::loads::waits() != waits;
         // (the content ends where the rooms end, or the length a held button keeps)
@@ -732,6 +744,16 @@ impl Plan {
             egui::pos2(left, end - gap),
         ));
         ui.expand_to_include_y(end);
+    }
+
+    /// Where row `k` is on the screen once the rows are drawn (`rows`): its room, where it is
+    /// drawn or, out of sight, where it would be (what stands in for it there: Live Preview
+    /// pages and selects over blocks not drawn by their rooms).
+    pub(crate) fn room(&self, k: usize) -> Rect {
+        let (first, left, width) = self.at;
+        let (y, h) = self.places[k];
+        let at = |y: i64| ((first + y) as f64 / self.ppp as f64) as f32;
+        Rect::from_min_max(egui::pos2(left, at(y)), egui::pos2(left + width, at(y + h)))
     }
 
     /// What `ui` holds below the rows was drawn: its room is kept for the next frame (where

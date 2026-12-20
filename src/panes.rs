@@ -2416,13 +2416,17 @@ mod tests {
         );
         let pal = crate::md::pal(false);
         let draw = |app: &mut App| {
-            app.web_want.clear();
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
                     ..Default::default()
                 },
-                |ui| app.panes_ui(ui, &mut vec![], &pal),
+                // (what a pass wants, as the app takes it at the end of each pass,
+                // `sync_webviews`: a frame drawn again, a note's first, wants it once)
+                |ui| {
+                    app.web_want.clear();
+                    app.panes_ui(ui, &mut vec![], &pal)
+                },
             )
             .textures_delta
             .clear();

@@ -15,11 +15,19 @@
 //! their headers read on the pool (`Gauge::ahead`). A block out of sight draws nothing, so it
 //! loads nothing, runs no base and starts no raster; the viewers of the files it embeds are
 //! kept as long as the note is shown (`media::keep_shown`, `files::keep_shown`).
+//!
+//! Live Preview's blocks are rows the same way (`Note::Live`, `Live`): each block it draws in a
+//! `Ui` of its own (`md::render`), with the gap above it where it does not touch the one before,
+//! measured by `Gauge::live_row`. The editor stands in the place of the blocks it covers; it is
+//! drawn in every frame wherever it is, as high as it is: its room is the height it was last
+//! drawn at, and where it is drawn at another (typed in, wrapped anew), the frame is drawn again
+//! at once with that.
 use super::measure::{self, Gauge, Room};
-use super::{Click, Rx, Span, draw_block, fold_end, is_image, spans, strip_block_id};
+use super::{LIVE_GAP, Rx, Span, fold_end, is_image, spans, strip_block_id};
 use crate::sight::{Ask, Plan, Rows, Sight};
-use eframe::egui::{self, Rect};
+use eframe::egui::{self, Rect, emath::GuiRounding as _};
 use notes_core::md::doc::{Block, Kind, Marker};
+use notes_core::md::live::Edit;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -31,6 +39,8 @@ const KEPT: usize = 32;
 thread_local! {
     /// Where the view of the last reading view drawn is on the screen.
     pub(crate) static VIEW: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::NOTHING) };
+    /// Where the view of the last Live Preview drawn is on the screen.
+    pub(crate) static LIVE_VIEW: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::NOTHING) };
 }
 
 /// The order in which the `Kept` of all scroll areas were drawn.
@@ -88,11 +98,183 @@ pub(crate) struct Rest {
     fix: f32,
     /// when it was last drawn, in the order of all (`ORDER`)
     order: u64,
+    /// how high Live Preview's editor was last drawn, in points (its room)
+    edit: Option<f32>,
 }
 
-/// The blocks as the rows of a `Sight`.
+/// The rows of a note's view, as `Kept` places and draws them.
+#[derive(Clone, Copy)]
+pub(crate) enum Note<'a> {
+    /// the reading view: the blocks `md::unfolded` gives, each drawn by `md::draw_block`
+    Reading(&'a [Block<'a>]),
+    /// Live Preview: its blocks and its editor (`Live`)
+    Live(&'a Live),
+}
+
+/// The rows of Live Preview, in the order it draws them: each block (`md::blocks`) from the
+/// body on that no fold hides, with the gap (`LIVE_GAP`) above it where it does not touch the
+/// one before, and in the place of the blocks the editor covers, the editor (before them all
+/// where it covers none, below the last where none comes after it).
+pub(crate) struct Live {
+    /// the lines of each row (the editor's: those it holds), and whether the gap is above it
+    pub(crate) spans: Vec<(usize, usize)>,
+    pub(crate) gaps: Vec<bool>,
+    /// the lines the editor holds, the row it is, and whether it takes the keys in this
+    /// frame (opened, by a click or a key: its cursor is brought into the view)
+    pub(crate) editing: Option<Edit>,
+    pub(crate) edit: Option<usize>,
+    pub(crate) opening: bool,
+    /// all blocks of the note (`md::blocks`, those a fold hides too), and the line its body
+    /// begins at (below the properties)
+    pub(crate) blocks: Vec<(usize, usize)>,
+    pub(crate) body: usize,
+}
+
+impl Live {
+    /// The rows of the note `lines` (its body from line `body` on), those a fold hides
+    /// (`hidden`, by their first line) left out, with the editor holding `editing` (`opening`:
+    /// it takes the keys in this frame).
+    pub(crate) fn new(
+        lines: &[&str],
+        body: usize,
+        hidden: impl Fn(usize) -> bool,
+        (editing, opening): (Option<Edit>, bool),
+    ) -> Live {
+        let blocks = super::blocks(lines);
+        let mut live = Live {
+            spans: vec![],
+            gaps: vec![],
+            editing,
+            edit: None,
+            opening,
+            blocks: vec![],
+            body,
+        };
+        let editor = |live: &mut Live, ed: Edit| {
+            if live.edit.is_none() {
+                live.edit = Some(live.spans.len());
+                live.spans.push((ed.start, ed.end()));
+                live.gaps.push(false);
+            }
+        };
+        let mut prev_end = 0;
+        for &(s, e) in (blocks.iter()).filter(|(s, _)| *s >= body && !hidden(*s)) {
+            if let Some(ed) = editing {
+                if ed.covers((s, e)) {
+                    editor(&mut live, ed);
+                    prev_end = e;
+                    continue;
+                }
+                if s >= ed.end() {
+                    editor(&mut live, ed);
+                }
+            }
+            live.gaps.push(s > prev_end && prev_end > 0);
+            live.spans.push((s, e));
+            prev_end = e;
+        }
+        if let Some(ed) = editing {
+            editor(&mut live, ed);
+        }
+        live.blocks = blocks;
+        live
+    }
+}
+
+impl<'a> Note<'a> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Note::Reading(blocks) => blocks.len(),
+            Note::Live(live) => live.spans.len(),
+        }
+    }
+
+    /// The line row `k` begins at.
+    pub(crate) fn line(self, k: usize) -> usize {
+        match self {
+            Note::Reading(blocks) => blocks[k].line,
+            Note::Live(live) => live.spans[k].0,
+        }
+    }
+
+    /// The lines row `k` is of: a block of the reading view up to the next one (its blank
+    /// lines are blocks of their own), a row of Live Preview its own.
+    fn lines(self, k: usize, rx: &Rx) -> (usize, usize) {
+        match self {
+            Note::Reading(blocks) => {
+                let end = blocks.get(k + 1).map_or(rx.lines.len(), |b| b.line);
+                (blocks[k].line, end)
+            }
+            Note::Live(live) => live.spans[k],
+        }
+    }
+
+    /// The row of Live Preview's editor.
+    fn edit(self) -> Option<usize> {
+        match self {
+            Note::Reading(_) => None,
+            Note::Live(live) => live.edit,
+        }
+    }
+
+    /// The gap above row `k`, in points.
+    fn gap(self, k: usize, rx: &Rx) -> f32 {
+        match self {
+            Note::Live(live) if live.gaps[k] => rx.size * LIVE_GAP,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether row `k` may show content of its own (an embed, a base, a picture, either way
+    /// written and in either mode, also within a paragraph): what it took where it was drawn
+    /// is kept for each of the note's identical lines.
+    fn own(self, k: usize, rx: &Rx) -> bool {
+        let (s, e) = self.lines(k, rx);
+        let lines = &rx.lines[s..e];
+        // (a base as the parser takes it, however its fence is written)
+        let base = || match self {
+            Note::Reading(blocks) => matches!(blocks[k].kind, Kind::Base(_)),
+            Note::Live(_) => (self.blocks(k, rx).iter()).any(|b| matches!(b.kind, Kind::Base(_))),
+        };
+        lines.iter().any(|l| l.contains("!["))
+            || (lines.iter().any(|l| l.contains("base")) && base())
+    }
+
+    /// The blocks of row `k` (`md::render` draws a row of Live Preview as those).
+    fn blocks(self, k: usize, rx: &Rx<'a>) -> Vec<Block<'a>> {
+        match self {
+            Note::Reading(blocks) => vec![blocks[k].clone()],
+            Note::Live(live) => {
+                let (s, e) = live.spans[k];
+                notes_core::md::doc::parse(&rx.lines[s..e], s)
+            }
+        }
+    }
+
+    /// The first line and the lines of each block of the note, those a fold hides too (what
+    /// `carried` carries identities by).
+    fn all(self, rx: &Rx) -> Vec<(usize, u64)> {
+        let hash = |s: usize, e: usize| {
+            let mut h = DefaultHasher::new();
+            rx.lines.get(s..e).hash(&mut h);
+            (s, h.finish())
+        };
+        match self {
+            Note::Reading(blocks) => {
+                let f = blocks.first().map_or(rx.lines.len(), |b| b.line);
+                let all = notes_core::md::doc::parse(&rx.lines[f..], f);
+                (all.iter().enumerate())
+                    .map(|(k, b)| hash(b.line, all.get(k + 1).map_or(rx.lines.len(), |b| b.line)))
+                    .collect()
+            }
+            Note::Live(live) => (live.blocks.iter()).map(|&(s, e)| hash(s, e)).collect(),
+        }
+    }
+}
+
+/// The rows as the rows of a `Sight`.
 struct Blocks<'a> {
-    blocks: &'a [Block<'a>],
+    note: Note<'a>,
     keys: &'a [u64],
     rooms: &'a mut HashMap<u64, Room>,
     deps: &'a mut HashMap<u64, Vec<measure::Dep>>,
@@ -100,13 +282,21 @@ struct Blocks<'a> {
     rx: &'a Rx<'a>,
     width: f32,
     ppp: f32,
+    /// the room of Live Preview's editor, as it was last drawn
+    edit: Option<f32>,
 }
 
 impl Blocks<'_> {
-    /// The room of block `k` measured, and the files it looked up.
+    /// The room of row `k` measured, and the files it looked up.
     fn take(&mut self, k: usize) {
         let from = self.gauge.mark();
-        let room = self.gauge.one(&self.blocks[k], self.rx, self.width);
+        let room = match self.note {
+            Note::Reading(blocks) => self.gauge.one(&blocks[k], self.rx, self.width),
+            Note::Live(live) => {
+                let gap = self.note.gap(k, self.rx);
+                (self.gauge).live_row(live.spans[k], gap, self.rx, self.width)
+            }
+        };
         let (key, deps) = (self.keys[k], self.gauge.looked(from));
         self.rooms.insert(key, room);
         if deps.is_empty() {
@@ -119,27 +309,31 @@ impl Blocks<'_> {
 
 impl Rows for Blocks<'_> {
     fn len(&self) -> usize {
-        self.blocks.len()
+        self.note.len()
     }
 
     fn room(&self, k: usize) -> i64 {
+        let edit = self.edit.filter(|_| self.note.edit() == Some(k));
+        if let Some(h) = edit {
+            return crate::sight::pixels(h, self.ppp);
+        }
         if let Some(room) = self.rooms.get(&self.keys[k]) {
             return room.px as i64;
         }
-        let b = &self.blocks[k];
-        if matches!(b.kind, Kind::Blank) {
+        if let Note::Reading(blocks) = self.note
+            && matches!(blocks[k].kind, Kind::Blank)
+        {
             return 0;
         }
-        let end = self
-            .blocks
-            .get(k + 1)
-            .map_or(self.rx.lines.len(), |b| b.line);
+        let (s, e) = self.note.lines(k, self.rx);
         let row = self.rx.size * 1.5;
-        crate::sight::pixels(row * end.saturating_sub(b.line).max(1) as f32, self.ppp)
+        let guess = row * e.saturating_sub(s).max(1) as f32 + self.note.gap(k, self.rx);
+        crate::sight::pixels(guess, self.ppp)
     }
 
     fn measured(&self, k: usize) -> bool {
-        self.rooms.contains_key(&self.keys[k])
+        // (the editor's room is what it took where it was drawn, a guess until it is)
+        self.note.edit() == Some(k) || self.rooms.contains_key(&self.keys[k])
     }
 
     fn measure(&mut self, _: &egui::Ui, k: usize) {
@@ -149,54 +343,51 @@ impl Rows for Blocks<'_> {
     }
 }
 
-/// What each block is, as far as its room goes: its lines, whether it is folded, the text of
-/// the note it embeds (the files it looks up are its `deps`). Identical blocks are the same.
-fn ids(blocks: &[Block], rx: &Rx) -> Vec<u64> {
-    (blocks.iter().enumerate())
-        .map(|(k, b)| {
-            let end = blocks.get(k + 1).map_or(rx.lines.len(), |b| b.line);
+/// What each row is, as far as its room goes: its lines, whether it is folded, the gap above
+/// it, the text of the notes it embeds (the files it looks up are its `deps`); Live Preview's
+/// editor is the editor. Identical rows are the same.
+fn ids(note: Note, rx: &Rx) -> Vec<u64> {
+    (0..note.len())
+        .map(|k| {
             let mut h = DefaultHasher::new();
-            rx.lines.get(b.line..end).hash(&mut h);
-            rx.folded.contains(&b.line).hash(&mut h);
-            if let Kind::Embed { file, .. } = &b.kind
-                && let Some(rel) = (rx.resolve)(file)
-                && rel.extension().is_some_and(|e| e == "md")
-            {
-                rx.texts.text(&rel).hash(&mut h);
+            if note.edit() == Some(k) {
+                "editor".hash(&mut h);
+                return h.finish();
+            }
+            let (s, e) = note.lines(k, rx);
+            rx.lines.get(s..e).hash(&mut h);
+            rx.folded.contains(&s).hash(&mut h);
+            note.gap(k, rx).to_bits().hash(&mut h);
+            let embeds = (rx.lines.get(s..e).unwrap_or_default().iter()).any(|l| l.contains("!["));
+            for b in note.blocks(k, rx).iter().filter(|_| embeds) {
+                if let Kind::Embed { file, .. } = &b.kind
+                    && let Some(rel) = (rx.resolve)(file)
+                    && rel.extension().is_some_and(|e| e == "md")
+                {
+                    rx.texts.text(&rel).hash(&mut h);
+                }
             }
             h.finish()
         })
         .collect()
 }
 
-/// The lines of each block, whatever folds hide (what `carried` carries identities by).
-fn texts(blocks: &[Block], rx: &Rx) -> Vec<u64> {
-    (blocks.iter().enumerate())
-        .map(|(k, b)| {
-            let end = blocks.get(k + 1).map_or(rx.lines.len(), |b| b.line);
-            let mut h = DefaultHasher::new();
-            rx.lines.get(b.line..end).hash(&mut h);
-            h.finish()
-        })
-        .collect()
-}
-
-/// What the room of each block is of, beside what all are of (its `ids`): for one with
-/// content of its own, also how many lines above it are the same as its first (`Rx::same`:
-/// what it took where it was drawn is kept for each of them).
-fn keys(blocks: &[Block], ids: &[u64], rx: &Rx) -> Vec<u64> {
-    (blocks.iter().zip(ids))
-        .map(|(b, id)| match b.kind {
-            Kind::Embed { .. } | Kind::Base(_) => {
+/// What the room of each row is of, beside what all are of (its `ids`): for one with content
+/// of its own, also how many lines above it are the same as its first (`Rx::same`: what it
+/// took where it was drawn is kept for each of them).
+fn keys(note: Note, ids: &[u64], rx: &Rx) -> Vec<u64> {
+    (ids.iter().enumerate())
+        .map(|(k, id)| {
+            if note.edit() != Some(k) && note.own(k, rx) {
                 let mut h = DefaultHasher::new();
-                (id, rx.same.get(b.line)).hash(&mut h);
+                (id, rx.same.get(note.line(k))).hash(&mut h);
                 h.finish()
+            } else {
+                *id
             }
-            _ => *id,
         })
         .collect()
 }
-
 /// How many blocks are the same from the first on and from the last back, between the blocks
 /// that were (`old`, by `ids`) and those that are (`new`): what changed is between.
 fn ends(old: &[u64], new: &[u64]) -> (usize, usize) {
@@ -275,15 +466,19 @@ fn takes_focus(b: &Block, rx: &Rx) -> bool {
     }
 }
 
+/// How far the editor may be drawn higher or lower than its room and keep it, in points: what
+/// egui's rounding of places far down leaves (`measure::Room::bound`), not a row.
+const EDIT_SLACK: f32 = 0.25;
+
 impl Kept {
-    /// Before the scroll area is entered in `ui`: the `blocks` of the note (`md::unfolded`,
-    /// drawn with `rx`) measured that the view needs, in a column `width` wide with `style`,
-    /// in the scroll area `area`; the block with the line `to` (a jump to a heading, a match
-    /// of find) put at the top of the view.
+    /// Before the scroll area is entered in `ui`: the rows of the note (`note`, drawn with
+    /// `rx`) measured that the view needs, in a column `width` wide with `style`, in the scroll
+    /// area `area`; the row with the line `to` (a jump to a heading, a match of find) put at
+    /// the top of the view.
     pub(crate) fn begin(
         &mut self,
         ui: &egui::Ui,
-        blocks: &[Block],
+        note: Note,
         rx: &Rx,
         (width, style): (f32, &egui::Style),
         (to, area): (Option<usize>, egui::Id),
@@ -291,7 +486,10 @@ impl Kept {
         let Kept { sight, rest } = self;
         let ctx = ui.ctx();
         #[cfg(test)]
-        VIEW.set(ui.available_rect_before_wrap());
+        match note {
+            Note::Reading(_) => VIEW.set(ui.available_rect_before_wrap()),
+            Note::Live(_) => LIVE_VIEW.set(ui.available_rect_before_wrap()),
+        }
         rest.order = ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let ppp = ctx.pixels_per_point();
         let width = width + rest.fix;
@@ -312,6 +510,9 @@ impl Kept {
             rest.deps.clear();
             rest.of = of;
         }
+        if note.edit().is_none() {
+            rest.edit = None;
+        }
         // (a file changed, came or went: the rooms that looked it up let go of)
         let changes = crate::files::changes();
         if changes != rest.changes && !held {
@@ -326,23 +527,30 @@ impl Kept {
             }
             invalid |= !gone.is_empty();
         }
-        let ids = ids(blocks, rx);
-        let keys = keys(blocks, &ids, rx);
+        let len = note.len();
+        let ids = ids(note, rx);
+        let keys = keys(note, &ids, rx);
         if keys != rest.keys {
-            // (other blocks: the view stays on the one at its top, `moved`)
-            // (else the block there where it stood: the one after what was taken out)
+            // (other rows: the view stays on the one at its top, `moved`)
+            // (else the row there where it stood: the one after what was taken out)
             // (which block each is, carried over all blocks of the note, those a fold hides
-            // too: one shown again is the one it was)
-            let f = blocks.first().map_or(rx.lines.len(), |b| b.line);
-            let all = notes_core::md::doc::parse(&rx.lines[f..], f);
-            let texts = texts(&all, rx);
+            // too: one shown again is the one it was; the editor is the first it holds)
+            let all = note.all(rx);
+            let texts: Vec<u64> = all.iter().map(|a| a.1).collect();
             let all_uids = carried(&rest.texts, &rest.carried, &texts, &mut rest.next);
-            let of: HashMap<usize, u64> = (all.iter().map(|b| b.line))
+            let of: HashMap<usize, u64> = (all.iter().map(|a| a.0))
                 .zip(all_uids.iter().copied())
                 .collect();
-            let uids: Vec<u64> = blocks.iter().map(|b| of[&b.line]).collect();
+            let uids: Vec<u64> = (0..len)
+                .map(|k| {
+                    of.get(&note.line(k)).copied().unwrap_or_else(|| {
+                        rest.next += 1;
+                        rest.next
+                    })
+                })
+                .collect();
             (rest.texts, rest.carried) = (texts, all_uids);
-            // (where the view begins above the blocks, in the head, it keeps its offset: none)
+            // (where the view begins above the rows, in the head, it keeps its offset: none)
             let k = (sight.begins_in())
                 .filter(|a| *a < rest.uids.len() && !ids.is_empty())
                 .map(|a| {
@@ -364,14 +572,19 @@ impl Kept {
         }
         rest.ids = ids;
         let gauge = Gauge::new(ctx, style, rest.place.unwrap_or(egui::Id::NULL)).ahead();
-        let near = rest.near(ui, blocks, rx);
-        // (a line before the blocks, in the properties (find's match there): the head brought
+        let mut near = rest.near(ui, note, rx);
+        // (the editor is drawn wherever it is: egui lets go of the focus of a widget not drawn)
+        near.extend(note.edit());
+        // (a line before the rows, in the properties (find's match there): the head brought
         // into view, the view at its top, as it has no finer place)
-        let head = to.is_some_and(|l| blocks.first().is_none_or(|b| l < b.line));
-        let row = (to.filter(|_| !head))
-            .map(|l| blocks.partition_point(|b| b.line <= l).saturating_sub(1));
+        let head = to.is_some_and(|l| len == 0 || l < note.line(0));
+        let row = (to.filter(|_| !head)).map(|l| match note {
+            Note::Reading(blocks) => blocks.partition_point(|b| b.line <= l).saturating_sub(1),
+            // (the row that holds the line; on a blank line, the one after it)
+            Note::Live(live) => live.spans.partition_point(|(_, e)| *e <= l),
+        });
         let mut rows = Blocks {
-            blocks,
+            note,
             keys: &rest.keys,
             rooms: &mut rest.rooms,
             deps: &mut rest.deps,
@@ -379,15 +592,39 @@ impl Kept {
             rx,
             width,
             ppp,
+            edit: rest.edit,
         };
         // (a room not sure, looked at again: what it shows may have come since)
-        for k in 0..blocks.len() {
+        for k in 0..len {
             if !held && rows.rooms.get(&rows.keys[k]).is_some_and(|r| !r.sure) {
                 rows.take(k);
             }
         }
+        // (Live Preview's editor opened out of sight, by a key: near the view (no farther than
+        // two views from the row at its top, by the rooms as they are), the rows between
+        // measured, so that its cursor, brought into the view (`complete::editor`), is where
+        // the editor is once all are; farther (Cmd+Down), put at the top of the view as a jump
+        // is, the rows between measured by the time a frame has)
+        let mut row = row;
+        if let (Note::Live(live), Some(e), None) = (note, note.edit(), row)
+            && live.opening
+        {
+            let a = sight.anchor().unwrap_or(0);
+            let view = (ui.available_rect_before_wrap().height() * ppp) as i64;
+            let between: i64 = (a.min(e)..a.max(e)).map(|k| rows.room(k)).sum();
+            if between <= 2 * view {
+                (a.min(e)..a.max(e)).for_each(|k| rows.measure(ui, k));
+            } else {
+                row = Some(e);
+            }
+        }
+        // (a jump in Live Preview: to the block, below the gap above it, as it put the block
+        // at the top of the view where every block was drawn)
+        let within = (row.filter(|k| *k < len))
+            .map_or(0, |k| (note.gap(k, rx).round_ui() * ppp).floor() as i64);
         let ask = Ask {
             row,
+            within,
             offset: head.then_some(0.0),
             area: Some(area),
             invalid,
@@ -398,18 +635,18 @@ impl Kept {
 }
 
 impl Rest {
-    /// The blocks drawn wherever they are: the one that has the keyboard's focus (egui lets go
+    /// The rows drawn wherever they are: the one that has the keyboard's focus (egui lets go
     /// of a focus it does not see; found by the band of the view its room covers, which all a
-    /// block draws is in, a fold's arrow left of it too), and in a frame where Tab or an arrow
+    /// row draws is in, a fold's arrow left of it too), and in a frame where Tab or an arrow
     /// key moves it, the first and the last that may take it and those before and after the
     /// one that has it (egui gives it to the next one drawn, or the nearest drawn that way).
     /// (Not those a text selection reaches over: egui lets go of a selection one of whose ends
     /// is out of the view, drawn or not, so they are all in sight.)
-    fn near(&mut self, ui: &egui::Ui, blocks: &[Block], rx: &Rx) -> Vec<usize> {
-        let len = blocks.len();
+    fn near(&mut self, ui: &egui::Ui, note: Note, rx: &Rx) -> Vec<usize> {
+        let len = note.len();
         let mut near = vec![];
         let ctx = ui.ctx();
-        // (the block that has the focus, as the pass before drew it)
+        // (the row that has the focus, as the pass before drew it)
         let focused = ctx
             .memory(|m| m.focused())
             .and_then(|id| ctx.read_response(id));
@@ -429,10 +666,15 @@ impl Rest {
                     .iter()
                     .any(|k| i.key_pressed(*k))
         };
-        if ui.input(|i| i.key_pressed(egui::Key::Tab) || arrow(i)) {
+        // (not where Live Preview's editor has it: it keeps it, its keys move its cursor)
+        let editor = had.is_some() && had == note.edit();
+        if !editor && ui.input(|i| i.key_pressed(egui::Key::Tab) || arrow(i)) {
             let (keys, focus) = (&self.keys, &mut self.focus);
-            let mut takes =
-                |k: usize| *(focus.entry(keys[k])).or_insert_with(|| takes_focus(&blocks[k], rx));
+            let mut takes = |k: usize| {
+                *(focus.entry(keys[k])).or_insert_with(|| {
+                    note.edit() != Some(k) && note.blocks(k, rx).iter().any(|b| takes_focus(b, rx))
+                })
+            };
             near.extend((0..len).find(|k| takes(*k)));
             near.extend((0..len).rfind(|k| takes(*k)));
             if let Some(f) = had {
@@ -443,19 +685,19 @@ impl Rest {
         near
     }
 
-    /// Inside the scroll area: the `blocks` of `lines` (the first is line `first` of the
-    /// note) in sight (and those near, `Plan::rows`) drawn
-    /// with `rx`, each in its room from the cursor of `ui`, the column, down, its widgets with
-    /// ids of the block it is (`carried`); what they do into `out`. The width the blocks were measured at
-    /// (`width`, with `style`) is checked against the column's.
+    /// Inside the scroll area: the rows of `note` in sight (and those near, `Plan::rows`)
+    /// drawn with `rx` by `draw` (which gives how far down it took the cursor), each in its
+    /// room from the cursor of `ui`, the column, down, in a `Ui` whose widgets have ids of the
+    /// block it is (`carried`). The width the rows were measured at (`width`, with `style`) is
+    /// checked against the column's.
     pub(crate) fn rows(
         &mut self,
         ui: &mut egui::Ui,
         plan: &mut Plan,
-        (blocks, lines, first): (&[Block], &[&str], usize),
+        note: Note,
         rx: &Rx,
         (width, style): (f32, &egui::Style),
-        out: &mut Vec<Click>,
+        mut draw: impl FnMut(&mut egui::Ui, usize) -> f32,
     ) {
         let place = measure::place_of(ui);
         self.place = Some(place);
@@ -470,7 +712,7 @@ impl Rest {
             self.of = 0;
             let gauge = Gauge::new(&ctx, style, place).ahead();
             let mut rows = Blocks {
-                blocks,
+                note,
                 keys: &self.keys,
                 rooms: &mut self.rooms,
                 deps: &mut self.deps,
@@ -478,30 +720,39 @@ impl Rest {
                 rx,
                 width: now,
                 ppp: ctx.pixels_per_point(),
+                edit: self.edit,
             };
             plan.remeasure(ui, &mut rows);
         }
         let (rooms, keys, uids) = (&self.rooms, &self.keys, &self.uids);
-        let drawn = &mut self.drawn;
+        let (drawn, edit) = (&mut self.drawn, &mut self.edit);
         drawn.clear();
         // (each block as high as the column lets it be, as where all are drawn: what sizes
         // itself to the room it has, a PDF's view, is not held to the room it waits in)
         let (bottom, held) = (ui.max_rect().bottom(), self.held);
         plan.rows(ui, |ui, k, room| {
-            let b = &blocks[k];
-            let next = blocks.get(k + 1).map(|b| b.line);
+            // (Live Preview drew each block in a `Ui::scope`, whose room never ends above it)
+            let end = match note {
+                Note::Reading(_) => bottom,
+                Note::Live(_) => bottom.max(room.top()),
+            };
             let at = egui::UiBuilder::new()
                 .scope_id(ui.make_persistent_id(("block", uids[k])))
-                .max_rect(Rect::from_min_max(
-                    room.min,
-                    egui::pos2(room.right(), bottom),
-                ));
-            let r = ui.scope_builder(at, |ui| draw_block(ui, (b, next), (lines, first), rx, out));
-            let h = r.inner.1;
+                .max_rect(Rect::from_min_max(room.min, egui::pos2(room.right(), end)));
+            let h = ui.scope_builder(at, |ui| draw(ui, k)).inner;
             // (as `measure::check`: not in a pass egui sizes or throws away, a table's first;
             // nor while a button is held, when rooms are kept as they were, `Kept::begin`)
-            let sized = ui.is_sizing_pass() || ui.ctx().will_discard() || held;
-            if let Some(room) = rooms.get(&keys[k]).filter(|_| !sized) {
+            let sized = ui.is_sizing_pass() || ui.ctx().will_discard();
+            if note.edit() == Some(k) {
+                // (the editor, as high as it is: where that is not its room, the frame drawn
+                // again with the room it took before anything is shown over what follows)
+                if edit.is_none_or(|e| (e - h).abs() > EDIT_SLACK) {
+                    *edit = Some(h);
+                    if !sized {
+                        ui.ctx().request_discard("the editor took another room");
+                    }
+                }
+            } else if let Some(room) = rooms.get(&keys[k]).filter(|_| !sized && !held) {
                 if !room.sure && !measure::keeps_to(*room, h) {
                     // (its content came, or went: drawn again with the room it took, before
                     // anything is shown over the blocks after it)
@@ -510,18 +761,22 @@ impl Rest {
                 }
                 debug_assert!(
                     !room.sure || measure::keeps_to(*room, h),
-                    "line {} ({:?}) drawn {h} high, {room:?}",
-                    b.line,
-                    b.kind
+                    "line {} drawn {h} high, {room:?}",
+                    note.line(k),
                 );
                 #[cfg(test)]
-                measure::CHECKED
-                    .with(|c| c.borrow_mut().push((measure::kind_name(&b.kind), h, *room)));
+                {
+                    let kind = match note {
+                        Note::Reading(blocks) => measure::kind_name(&blocks[k].kind),
+                        Note::Live(_) => "live".to_string(),
+                    };
+                    measure::CHECKED.with(|c| c.borrow_mut().push((kind, h, *room)));
+                }
             }
             drawn.push((k, room));
         });
-        // (what is drawn after the blocks has the ids it has where all are drawn: each block
+        // (what is drawn after the rows has the ids it has where all are drawn: each row
         // drawn takes one of the column's)
-        ui.skip_ahead_auto_ids(blocks.len() - drawn.len());
+        ui.skip_ahead_auto_ids(note.len() - drawn.len());
     }
 }

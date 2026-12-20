@@ -403,6 +403,8 @@ struct App {
     /// What the reading view of a note keeps in each scroll area it is drawn in (window and
     /// place in it): the rooms of its blocks and the view (`md::rows`), for those drawn last.
     reading: HashMap<(egui::ViewportId, Id), md::rows::Kept>,
+    /// What Live Preview keeps so (`md::rows::Live`).
+    live: HashMap<(egui::ViewportId, Id), md::rows::Kept>,
     /// `notesvault://` links taken from the system that are still to be followed.
     pub(crate) links: Vec<String>,
     /// Links that name a vault several known vaults are called: each waits for a choice.
@@ -591,6 +593,7 @@ impl App {
             ctx: None,
             titles: HashMap::new(),
             reading: HashMap::new(),
+            live: HashMap::new(),
             links: vec![],
             link_choices: vec![],
             left: true,
@@ -2299,43 +2302,80 @@ impl App {
         }
     }
 
-    /// Note body in Live Preview: rendered blocks; the clicked block turns into raw Markdown.
-    fn live_preview(
+    /// The lines Live Preview's editor holds in this pane or window, on the note `rel`.
+    fn live_editing(&self, ctx: &egui::Context, rel: &Path) -> Option<Edit> {
+        // the block is edited in the pane or window that opened it only
+        let here = self.live_view == self.view_key(ctx);
+        (self.live_edit.as_ref())
+            .filter(|(r, _, _)| r == rel && here)
+            .map(|(_, s, c)| Edit::new(*s, *c))
+    }
+
+    /// The rows of Live Preview of the note `rel` (`lines`, the body from line `body` on,
+    /// folded where `folded` says): its blocks and its editor (`md::rows::Live`).
+    fn live_rows(
+        &self,
+        ctx: &egui::Context,
+        rel: &Path,
+        lines: &[&str],
+        (body, folded): (usize, &[usize]),
+    ) -> md::rows::Live {
+        let hidden = |s: usize| folded.iter().any(|&f| s > f && s < md::fold_end(lines, f));
+        let editing = self.live_editing(ctx, rel);
+        md::rows::Live::new(
+            lines,
+            body,
+            hidden,
+            (editing, editing.is_some() && self.edit_focus),
+        )
+    }
+
+    /// Live Preview of the note `rel`, every block drawn in turn from the cursor of `ui` (tests
+    /// that draw it into a column of their own; the note view draws it in its scroll area,
+    /// `live_blocks`).
+    #[cfg(test)]
+    pub(crate) fn live_preview(
         &mut self,
         ui: &mut egui::Ui,
         rel: &Path,
         rx: &Rx,
         acts: &mut Vec<Act>,
         clicks: &mut Vec<Click>,
-        scroll_to: Option<usize>,
     ) {
-        let text = self
-            .core
-            .vault
-            .note(rel)
-            .map(|n| n.text.clone())
-            .unwrap_or_default();
+        let text = (self.core.vault.note(rel).map(|n| n.text.clone())).unwrap_or_default();
         let lines: Vec<&str> = text.split('\n').collect();
         let folded = self.folds.get(rel).cloned().unwrap_or_default();
         let same = md::same_lines(&lines);
+        let body = props::parse(&text).map_or(0, |(_, s)| s);
+        let live = self.live_rows(ui.ctx(), rel, &lines, (body, &folded));
         let rx = &Rx {
             lines: &lines,
             same: &same,
             folded: &folded,
-            scroll_line: scroll_to,
             ..*rx
         };
-        let hidden = |s: usize| folded.iter().any(|&f| s > f && s < md::fold_end(&lines, f));
-        // the block is edited in the pane or window that opened it only
-        let here = self.live_view == self.view_key(ui.ctx());
-        let editing = self
-            .live_edit
-            .as_ref()
-            .filter(|(r, _, _)| r == rel && here)
-            .map(|(_, s, c)| Edit::new(*s, *c));
+        self.live_blocks(ui, rel, rx, (&text, &live), (acts, clicks), None);
+    }
+
+    /// Note body in Live Preview: rendered blocks; the clicked block turns into raw Markdown.
+    /// `text` is the note's (`rx` holds its lines), `live` its rows; in the note's scroll area
+    /// (`view`: what it keeps, the plan of the frame, the column's width and style) only those
+    /// in sight are drawn, and the editor (`md::rows`); else all, in turn.
+    pub(crate) fn live_blocks(
+        &mut self,
+        ui: &mut egui::Ui,
+        rel: &Path,
+        rx: &Rx,
+        (text, live): (&str, &md::rows::Live),
+        (acts, clicks): (&mut Vec<Act>, &mut Vec<Click>),
+        mut view: Option<(&mut md::rows::Rest, &mut sight::Plan, (f32, &egui::Style))>,
+    ) {
+        let lines = rx.lines;
+        let folded = rx.folded;
+        let hidden = |s: usize| folded.iter().any(|&f| s > f && s < md::fold_end(lines, f));
+        let editing = live.editing;
         let mut buf = std::mem::take(&mut self.edit_buf);
         let mut changed = false;
-        let mut placed = false;
         let size = rx.size;
         let p = rx.p;
         // (what waits for the editor is its own: another note or pane drawn first leaves it)
@@ -2420,18 +2460,10 @@ impl App {
             if r.lost_focus() {
                 acts.push(Act::StopEdit(s));
             }
-            // (the block edited is at the top of the view as any other, `md::render`)
-            if let Some(top) = rx.top.filter(|t| t.get().is_none())
-                && ui.cursor().top() > ui.clip_rect().top()
-            {
-                top.set(Some(s));
-            }
             ch
         };
-        let mut prev_end = 0;
         // the properties above the text are drawn by properties_ui
-        let body_start = props::parse(&text).map_or(0, |(_, s)| s);
-        let blocks = md::blocks(&lines);
+        let (body_start, blocks) = (live.body, &live.blocks);
         // cursor keys leave the editor at its edges: the neighbouring line opens for editing
         // (as in Obsidian, where the whole note is one text the cursor walks through)
         if let (Some(ed), Some(c), false) = (
@@ -2460,17 +2492,16 @@ impl App {
                 }
             });
             if let Some((to, at)) = nav
-                && let Some(next) = ed.step(to, &blocks, lines.len(), body_start, hidden)
+                && let Some(next) = ed.step(to, blocks, lines.len(), body_start, hidden)
             {
                 acts.push(Act::StartEdit(rel.to_path_buf(), next.start, next.count));
                 self.edit_click = Some(complete::At::Pos(at));
             }
         }
-        let shown: Vec<(usize, usize)> = blocks
-            .into_iter()
+        let shown: Vec<(usize, usize)> = (blocks.iter().copied())
             .filter(|(s, _)| *s >= body_start && !hidden(*s))
             .collect();
-        let starts = md::live::line_starts(&lines);
+        let starts = md::live::line_starts(lines);
         // What the blocks show of the vault: the notes they embed or preview as the vault
         // holds them, the bases they embed. Both read the vault, which is changed only
         // after the last block is drawn (`set_text`).
@@ -2488,22 +2519,19 @@ impl App {
             base: Some(&embed),
             ..*rx
         };
-        for &(s, e) in &shown {
-            if let Some(ed) = editing {
-                if ed.covers((s, e)) {
-                    if !placed {
-                        changed |= editor(ui, &mut buf, acts, ed.start, &mut ac);
-                        placed = true;
-                    }
-                    prev_end = e;
-                    continue;
-                }
-                if s >= ed.end() && !placed {
+        // (each row drawn: where its block drew, by the row)
+        let mut drew: Vec<(usize, Rect)> = vec![];
+        let whole = view.is_none();
+        let mut row = |ui: &mut egui::Ui, k: usize| -> f32 {
+            let top = ui.cursor().top();
+            if live.edit == Some(k) {
+                if let Some(ed) = editing {
                     changed |= editor(ui, &mut buf, acts, ed.start, &mut ac);
-                    placed = true;
                 }
+                return ui.cursor().top() - top;
             }
-            if s > prev_end && prev_end > 0 {
+            let (s, e) = live.spans[k];
+            if live.gaps[k] {
                 ui.add_space(size * md::LIVE_GAP);
             }
             let before = clicks.len();
@@ -2511,9 +2539,10 @@ impl App {
             // what is drawn where is noted while a block may open: the cursor goes to the
             // Markdown of the text that was clicked, not to what the editor has at that place
             md::record_hits(click || right || drag_from.is_some());
-            // (the scope's room is its block's, `md::block_room`: measured in a debug build only,
-            // until the view uses it)
-            let at = cfg!(debug_assertions).then(|| (ui.cursor().top(), md::block_room(ui)));
+            // (where every block is drawn in turn, each is checked against its room in a debug
+            // build; in the note's view, `md::rows` checks each row)
+            let at =
+                (whole && cfg!(debug_assertions)).then(|| (ui.cursor().top(), md::block_room(ui)));
             let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks));
             // (a click answers where the block drew, also where it drew wider than the column)
             let answers = r.inner.union(r.response.rect).expand2(Vec2::new(0.0, 3.0));
@@ -2526,21 +2555,6 @@ impl App {
             let at = |o: Pos2| {
                 md::hit_at(&hits, o, block).map_or(complete::At::Pos(o), complete::At::Char)
             };
-            if let (Some(g), Some(ed)) = (&mut grow, editing) {
-                if let Some(pg) = page_to
-                    && ((e <= ed.start && page_blk.is_none() && pg.y <= r.rect.bottom())
-                        || (s >= ed.end() && pg.y >= r.rect.top()))
-                {
-                    page_blk = Some((s, e));
-                }
-                if e <= ed.start {
-                    if drag_y.is_some_and(|y| y < r.rect.bottom()) {
-                        g.0 = g.0.min(s);
-                    }
-                } else if s >= ed.end() && drag_y.is_some_and(|y| y > r.rect.top()) {
-                    g.1 = g.1.max(e);
-                }
-            }
             // an embedded base is interactive: its source opens on double-click only
             let is_base = lines[s].trim_start().starts_with("```base")
                 || (lines[s].contains("![[") && lines[s].to_lowercase().contains(".base"));
@@ -2568,13 +2582,59 @@ impl App {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = Some(at(o));
             }
-            prev_end = e;
+            drew.push((k, r.rect));
+            ui.cursor().top() - top
+        };
+        match view.as_mut() {
+            Some((rest, plan, column)) => {
+                let note = md::rows::Note::Live(live);
+                rest.rows(ui, plan, note, rx, *column, &mut row);
+            }
+            None => {
+                for k in 0..live.spans.len() {
+                    row(ui, k);
+                }
+            }
         }
         drop(embed);
-        if let Some(ed) = editing
-            && !placed
+        // Page Up / Down and a drag out of the editor go by where each block is, drawn or
+        // not: one not drawn by its room (`sight::Plan::room`), less the gap above it and the
+        // spacing below it
+        if let (Some(g), Some(ed), true) =
+            (&mut grow, editing, page_to.is_some() || drag_y.is_some())
         {
-            changed |= editor(ui, &mut buf, acts, ed.start, &mut ac);
+            use egui::emath::GuiRounding as _;
+            let (gap, spacing) = (
+                (size * md::LIVE_GAP).round_ui(),
+                ui.spacing().item_spacing.y,
+            );
+            for (k, &(s, e)) in live.spans.iter().enumerate() {
+                let drawn = (drew.binary_search_by_key(&k, |d| d.0).ok()).map(|i| drew[i].1);
+                let room = || {
+                    let r = view.as_ref()?.1.room(k);
+                    let top = r.top() + if live.gaps[k] { gap } else { 0.0 };
+                    Some(Rect::from_x_y_ranges(
+                        r.x_range(),
+                        top..=r.bottom() - spacing,
+                    ))
+                };
+                let Some(r) = drawn.or_else(room).filter(|_| live.edit != Some(k)) else {
+                    continue;
+                };
+                if let Some(pg) = page_to
+                    && ((e <= ed.start && page_blk.is_none() && pg.y <= r.bottom())
+                        || (s >= ed.end() && pg.y >= r.top()))
+                {
+                    page_blk = Some((s, e));
+                }
+                if e <= ed.start {
+                    if drag_y.is_some_and(|y| y < r.bottom()) {
+                        g.0 = g.0.min(s);
+                    }
+                } else if s >= ed.end() && drag_y.is_some_and(|y| y > r.top()) {
+                    g.1 = g.1.max(e);
+                }
+            }
         }
         // click below the text: continue writing at the end of the note
         // (shorter when the backlinks follow the note)
@@ -2585,7 +2645,7 @@ impl App {
         };
         let rest = ui.allocate_response(Vec2::new(ui.available_width(), rest_h), Sense::click());
         if rest.clicked() {
-            match Edit::below(&lines) {
+            match Edit::below(lines) {
                 Some(last) => acts.push(Act::StartEdit(rel.to_path_buf(), last.start, last.count)),
                 None => acts.push(Act::AppendLine),
             }
@@ -2596,7 +2656,7 @@ impl App {
         }
         if changed && let Some(ed) = editing {
             // delete line / cut line took the whole editor: its lines go, the next line opens
-            let typed = ed.typed(&lines, &buf, ac.gone);
+            let typed = ed.typed(lines, &buf, ac.gone);
             self.set_text(rel, typed.text);
             self.live_edit = Some((rel.to_path_buf(), typed.edit.start, typed.edit.count));
             if let Some(next) = typed.next {
@@ -2613,7 +2673,7 @@ impl App {
             if grow_all {
                 (ns, ne) = (body_start.min(ns), lines.len());
             }
-            if let Some(md::live::Grown { edit, text, shift }) = ed.grown(&lines, (ns, ne)) {
+            if let Some(md::live::Grown { edit, text, shift }) = ed.grown(lines, (ns, ne)) {
                 buf = text;
                 self.live_edit = Some((rel.to_path_buf(), edit.start, edit.count));
                 let mut st = egui::TextEdit::load_state(ui.ctx(), live_id).unwrap_or_default();

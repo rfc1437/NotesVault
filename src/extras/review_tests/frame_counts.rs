@@ -433,9 +433,8 @@ fn a_file_view_at_rest_touches_no_file() {
 }
 
 /// A frame lays out the blocks that are visible, not the whole note (A1). The reading view
-/// draws those in sight (PERFPLAN step 3.3: what fits into the 900 points of the window, a
-/// margin, and those Tab reaches); Live Preview still draws every block of the note in every
-/// frame (its part of step 3.3 is to come).
+/// and Live Preview draw those in sight (PERFPLAN step 3.3: what fits into the 900 points of
+/// the window, a margin, and those Tab reaches; in Live Preview the editor too).
 #[test]
 fn a_frame_lays_out_the_visible_blocks_only() {
     let _still = Still::new();
@@ -443,7 +442,7 @@ fn a_frame_lays_out_the_visible_blocks_only() {
     let text: String = (0..blocks)
         .map(|i| format!("Paragraph {i} with **bold**, `code` and a [[link]].\n\n"))
         .collect();
-    for (mode, most) in [(Mode::Live, blocks), (Mode::Reading, 60)] {
+    for (mode, most) in [(Mode::Live, 60), (Mode::Reading, 60)] {
         let (_vault, mut app) = Vault::open("counts-blocks", &[("Long.md", text.as_bytes())]);
         app.open(PathBuf::from("Long.md"), false);
         app.core.ws.tabs[app.core.ws.active].mode = mode;

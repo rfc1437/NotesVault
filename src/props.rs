@@ -77,7 +77,7 @@ impl App {
         editable: bool,
         p: &Pal,
         acts: &mut Vec<Act>,
-    ) {
+    ) -> bool {
         let text = self
             .core
             .vault
@@ -108,7 +108,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|nk| nk.field == Some(new_field));
         if props.is_empty() && !adding_new {
-            return;
+            return false;
         }
         // not YAML, or not a plain list of properties (see `entries`): the text is left to the editor
         if !props.is_empty() && props.iter().all(|p| p.key.is_empty()) {
@@ -119,7 +119,7 @@ impl App {
                 .color(p.muted),
             );
             ui.add_space(14.0);
-            return;
+            return false;
         }
         let mut changed = false;
         let mut remove: Option<usize> = None;
@@ -408,5 +408,6 @@ impl App {
             let new = replace(&text, &props);
             self.set_text(rel, new);
         }
+        changed
     }
 }

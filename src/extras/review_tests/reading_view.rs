@@ -10,7 +10,7 @@ const SCREEN: Vec2 = Vec2::new(1400.0, 900.0);
 
 /// A long note: headings that fold, paragraphs that wrap once, several times or not, lists, a
 /// quote, a table, code; blocks of other heights than one row a line (the guess).
-fn long_note(sections: usize) -> String {
+pub(super) fn long_note(sections: usize) -> String {
     let words = "the apple of the orchard under the willow and the long road home ";
     let mut text = String::new();
     for i in 0..sections {
@@ -37,27 +37,27 @@ fn long_note(sections: usize) -> String {
 /// What a frame of the window showed: the texts painted with their places (where the painter
 /// puts them: at the pixel nearest to their place), and whether egui was asked for another
 /// frame.
-struct Shown {
-    texts: Vec<(String, Rect)>,
-    more: bool,
+pub(super) struct Shown {
+    pub(super) texts: Vec<(String, Rect)>,
+    pub(super) more: bool,
     /// the text the frame copied
-    copied: Option<String>,
+    pub(super) copied: Option<String>,
 }
 
 /// A window with a vault whose note `Long.md` is open in the reading view.
-struct Win {
-    app: App,
-    ctx: egui::Context,
+pub(super) struct Win {
+    pub(super) app: App,
+    pub(super) ctx: egui::Context,
     time: f64,
     /// every block drawn in each frame (`sight::WHOLE`)
-    whole: bool,
+    pub(super) whole: bool,
     /// the window's size (`frame`)
-    screen: Vec2,
-    _vault: Vault,
+    pub(super) screen: Vec2,
+    pub(super) _vault: Vault,
 }
 
 impl Win {
-    fn new(name: &str, files: &[(&str, &[u8])], zoom: f32) -> Win {
+    pub(super) fn new(name: &str, files: &[(&str, &[u8])], zoom: f32) -> Win {
         let (vault, mut app) = Vault::open(name, files);
         app.open(PathBuf::from("Long.md"), false);
         app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
@@ -74,11 +74,11 @@ impl Win {
         }
     }
 
-    fn frame(&mut self, events: Vec<egui::Event>) -> Shown {
+    pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> Shown {
         self.frame_at(self.screen, events)
     }
 
-    fn frame_at(&mut self, screen: Vec2, events: Vec<egui::Event>) -> Shown {
+    pub(super) fn frame_at(&mut self, screen: Vec2, events: Vec<egui::Event>) -> Shown {
         self.time += 1.0 / 60.0;
         let mut input = egui::RawInput {
             time: Some(self.time),
@@ -133,7 +133,7 @@ impl Win {
     }
 
     /// Frames as egui asks for them, up to `cap` (a loop fails): the last.
-    fn until_rest(&mut self, cap: usize) -> Shown {
+    pub(super) fn until_rest(&mut self, cap: usize) -> Shown {
         for _ in 0..cap {
             let shown = self.frame(vec![]);
             if !shown.more {
@@ -144,7 +144,7 @@ impl Win {
     }
 
     /// The note's scroll area.
-    fn area(&self) -> egui::Id {
+    pub(super) fn area(&self) -> egui::Id {
         let kept = self.app.reading.values().next().expect("a reading view");
         kept.sight.area().expect("drawn")
     }
@@ -155,7 +155,7 @@ impl Win {
     }
 
     /// The largest offset of the scroll area `id`, as the last frame had it.
-    fn max_in(&self, id: egui::Id) -> f32 {
+    pub(super) fn max_in(&self, id: egui::Id) -> f32 {
         let state = egui::scroll_area::State::load(&self.ctx, id).expect("scrolled");
         let value = serde_json::to_value(state).unwrap();
         let max = &value["max_offset"];
@@ -164,7 +164,7 @@ impl Win {
     }
 
     /// The offset of the scroll area `id`, as the last frame left it.
-    fn offset_in(&self, id: egui::Id) -> f32 {
+    pub(super) fn offset_in(&self, id: egui::Id) -> f32 {
         let state = egui::scroll_area::State::load(&self.ctx, id).expect("scrolled");
         state.unclamped_offset().y
     }
@@ -180,7 +180,7 @@ impl Win {
     }
 
     /// The scroll area `id` scrolled to `y`, as `scroll`.
-    fn scroll_in(&self, id: egui::Id, y: f32) {
+    pub(super) fn scroll_in(&self, id: egui::Id, y: f32) {
         // (within the content: one past its end springs back over the frames after)
         let y = y.min(self.max_in(id));
         let state = egui::scroll_area::State::load(&self.ctx, id).expect("scrolled");
@@ -197,7 +197,7 @@ impl Win {
 }
 
 /// A key pressed.
-fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+pub(super) fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
         physical_key: None,
@@ -628,8 +628,8 @@ fn a_selection_over_the_view_copies_what_it_copied() {
 
 /// Live Preview scrolled far down, then the reading view of the note for the first time (or
 /// after its rooms were let go of), then Live Preview again: each opens on the block that was
-/// at the top of the view, the reading view drawing the note from its first frame on; from
-/// Source too, where the view is.
+/// at the top of the view (the view began in), at its top, the reading view drawing the note
+/// from its first frame on; from Source too, where the view is.
 #[test]
 fn another_mode_opens_on_the_block_at_the_top() {
     let note = long_note(120);
@@ -648,7 +648,11 @@ fn another_mode_opens_on_the_block_at_the_top() {
     win.app.reading.clear();
     win.until_rest(50);
     win.scroll_in(id, 8000.0);
-    let live = first(&win.until_rest(50));
+    // (the block the view begins in: its top may be above the view)
+    let began = in_view(&win.until_rest(50))
+        .into_iter()
+        .find(|(_, r)| r.bottom() > view().top());
+    let live = began.expect("a text in the view").0;
     mode(&mut win, Mode::Reading);
     let opened = win.frame(vec![]);
     assert_eq!(first(&opened), live, "the reading view's first frame");
@@ -846,7 +850,7 @@ fn identical_blocks_keep_the_one_at_the_top() {
 }
 
 /// The notes a base lists: many, so that its table is higher than the room it waits in.
-fn books(n: usize) -> Vec<(String, Vec<u8>)> {
+pub(super) fn books(n: usize) -> Vec<(String, Vec<u8>)> {
     (0..n)
         .map(|i| {
             let text = format!("---\ntags: [book]\n---\nA book {i}");
@@ -896,7 +900,7 @@ fn a_base_that_comes_pushes_down_what_follows() {
 }
 
 /// A PDF of several pages, as export makes it.
-fn report_pdf() -> Vec<u8> {
+pub(super) fn report_pdf() -> Vec<u8> {
     let words = "the apple of the orchard under the willow and the long road home ".repeat(40);
     let md: String = (0..12)
         .map(|i| format!("# Page {i}\n\n{words}\n\n"))
@@ -905,7 +909,7 @@ fn report_pdf() -> Vec<u8> {
 }
 
 /// Frames until the embedded PDF says how many pages it has: that frame.
-fn until_pages(win: &mut Win) -> Shown {
+pub(super) fn until_pages(win: &mut Win) -> Shown {
     for _ in 0..500 {
         let shown = win.frame(vec![]);
         if shown.texts.iter().any(|(t, _)| t.ends_with(" pages")) {
@@ -1543,7 +1547,7 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 }
 
 /// Frames, the pool's work done between them, until egui asks for none: the last.
-fn settle(win: &mut Win) -> Shown {
+pub(super) fn settle(win: &mut Win) -> Shown {
     for _ in 0..300 {
         crate::loads::settle();
         let shown = win.frame(vec![]);

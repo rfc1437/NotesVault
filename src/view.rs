@@ -897,25 +897,24 @@ impl App {
         // (the id of the scroll area, as `ScrollArea::id_salt` makes it, which the modes share)
         let salt = egui::IdSalt::new(("doc", &rel));
         let at = (ui.ctx().viewport_id(), ui.make_persistent_id(salt));
-        // Another mode of the note opens on the block that was at the top of the view (the
-        // reading view too where its rooms were let go of), at the block's top (the modes draw
+        // Another mode of the note opens on the block that was at the top of the view (a mode
+        // too where its rooms were let go of), at the block's top (the modes draw
         // a block at other heights: no place inside it is the same in both): which mode drew
         // the scroll area last and that block's line are kept with the scroll area's offset, in
         // egui's memory. Where the view begins in the title or the properties, which both
         // modes draw alike, no block is kept: the offset is, as Source keeps it.
         let top_id = at.1.with(("top", at.0));
-        let fresh = mode == Mode::Reading && !self.reading.contains_key(&at);
+        let reading = mode == Mode::Reading;
+        // The reading view and Live Preview draw the blocks in sight only (`md::rows`): those
+        // the view needs are measured before its scroll area is entered, in the column they
+        // are drawn in. What each keeps of a scroll area is its own.
+        let rows = mode != Mode::Source;
+        let fresh = rows && !(if reading { &self.reading } else { &self.live }).contains_key(&at);
         let place = (ui.data(|d| d.get_temp::<(Mode, usize)>(top_id)))
             .filter(|(was, _)| (*was != mode || fresh) && mode != Mode::Source)
             .map(|(_, line)| line);
         let scroll_to = self.scroll_to.take().or(place);
-        // (Live Preview finds where the block is as it draws it: there in the frame drawn again)
-        let area = area.animated(!(mode == Mode::Live && place.is_some()));
-        let top = std::cell::Cell::new(None);
-        // The reading view draws the blocks in sight only (`md::rows`): those the view needs
-        // are measured before its scroll area is entered, in the column they are drawn in.
-        let reading = mode == Mode::Reading;
-        let text = reading.then(|| {
+        let text = rows.then(|| {
             let note = self.core.vault.note(&rel);
             note.map(|n| n.text.clone()).unwrap_or_default()
         });
@@ -925,11 +924,28 @@ impl App {
         let body = (text.as_deref().and_then(props::parse)).map_or(0, |(_, s)| s.min(lines.len()));
         let mut column = (**ui.style()).clone();
         column.spacing.item_spacing.y = 2.0;
-        let mut kept = reading.then(|| self.reading.remove(&at).unwrap_or_default());
+        let mut kept = rows.then(|| {
+            let map = if reading {
+                &mut self.reading
+            } else {
+                &mut self.live
+            };
+            map.remove(&at).unwrap_or_default()
+        });
         let mut blocks = vec![];
+        // (Live Preview's rows: its blocks and its editor)
+        let live =
+            (mode == Mode::Live).then(|| self.live_rows(ui.ctx(), &rel, &lines, (body, &folded)));
         let plan = kept.as_mut().map(|kept| {
-            let resolve = |t: &str| self.core.vault.resolve(t);
-            let local = |from: &Path, place: &str| self.core.vault.url_link(from, place);
+            let ix = self.core.vault.link_index();
+            let resolve = |t: &str| match reading {
+                true => self.core.vault.resolve(t),
+                false => ix.resolve(t),
+            };
+            let local = |from: &Path, place: &str| match reading {
+                true => self.core.vault.url_link(from, place),
+                false => ix.url_link(from, place),
+            };
             let embed = App::embed_base_fn(
                 &self.core.vault,
                 &self.embed_states,
@@ -946,8 +962,14 @@ impl App {
                 local: Some((&rel, &local)),
                 ..Rx::new(p, size, vault, &resolve, &self.core.vault)
             };
-            blocks = md::unfolded(&lines[body..], body, &rx);
-            kept.begin(ui, &blocks, &rx, (width, &column), (scroll_to, at.1))
+            let note = match &live {
+                Some(live) => md::rows::Note::Live(live),
+                None => {
+                    blocks = md::unfolded(&lines[body..], body, &rx);
+                    md::rows::Note::Reading(&blocks)
+                }
+            };
+            kept.begin(ui, note, &rx, (width, &column), (scroll_to, at.1))
         });
         let (sight, mut rest) = match kept.as_mut() {
             Some(md::rows::Kept { sight, rest }) => (Some(sight), Some(rest)),
@@ -1001,9 +1023,14 @@ impl App {
                     }
                     ui.add_space(12.0);
                     let mut clicks = vec![];
+                    // (a property written in this frame, as a click on a block takes the focus
+                    // from its field: the acts from `acts.len()` on, after it)
+                    let mut wrote = None;
                     match mode {
                         Mode::Reading => {
-                            self.properties_ui(ui, &rel, true, p, acts);
+                            if self.properties_ui(ui, &rel, true, p, acts) {
+                                wrote = Some(acts.len());
+                            }
                             let embed = App::embed_base_fn(
                                 &self.core.vault,
                                 &self.embed_states,
@@ -1027,8 +1054,12 @@ impl App {
                             if let (Some(rest), Some(plan)) =
                                 (rest.as_deref_mut(), plan.as_deref_mut())
                             {
-                                let note = (blocks.as_slice(), lines.as_slice(), body);
-                                rest.rows(ui, plan, note, &rx, (width, &column), &mut clicks);
+                                let note = md::rows::Note::Reading(&blocks);
+                                rest.rows(ui, plan, note, &rx, (width, &column), |ui, k| {
+                                    let next = blocks.get(k + 1).map(|b| b.line);
+                                    let note = (lines.as_slice(), body);
+                                    md::draw_block(ui, (&blocks[k], next), note, &rx, &mut clicks).1
+                                });
                             }
                             ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
                         }
@@ -1037,22 +1068,27 @@ impl App {
                             let resolve = |t: &str| ix.resolve(t);
                             let local = |from: &Path, place: &str| ix.url_link(from, place);
                             // (the texts and bases of the vault are added by
-                            // `live_preview`, which draws while it changes the app)
-                            if place.is_some() {
-                                // (from the other mode: the frame drawn again where the block
-                                // is, which drawing finds, not animated: `area`)
-                                ui.ctx().request_discard("the block of the other mode");
+                            // `live_blocks`, which draws while it changes the app; the rows
+                            // as they were measured with, `md::rows::Kept::begin`)
+                            if self.properties_ui(ui, &rel, true, p, acts) {
+                                wrote = Some(acts.len());
                             }
-                            self.properties_ui(ui, &rel, true, p, acts);
-                            // (a view that begins in the title or the properties gives no block:
-                            // the other mode keeps the offset, the head being the same there)
-                            let rows = ui.cursor().top() <= ui.clip_rect().top();
                             let rx = Rx {
+                                lines: &lines,
+                                same: &same,
+                                folded: &folded,
                                 local: Some((&rel, &local)),
-                                top: rows.then_some(&top),
                                 ..Rx::new(p, size, vault, &resolve, &md::NoTexts)
                             };
-                            self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
+                            let view = match (rest.as_deref_mut(), plan.as_deref_mut()) {
+                                (Some(rest), Some(plan)) => Some((rest, plan, (width, &column))),
+                                _ => None,
+                            };
+                            let (text, live) = (text.as_deref().unwrap_or_default(), &live);
+                            if let Some(live) = live {
+                                let out = (&mut *acts, &mut clicks);
+                                self.live_blocks(ui, &rel, &rx, (text, live), out, view);
+                            }
                         }
                         Mode::Source => {
                             let names = self.core.vault.link_names();
@@ -1107,6 +1143,24 @@ impl App {
                             Click::ExportCsv(_) => continue,
                         });
                     }
+                    // The blocks were drawn from the text read before the properties: a
+                    // property written moved them by lines, as what they asked for is moved.
+                    if let Some(from) = wrote {
+                        let note = self.core.vault.note(&rel);
+                        let now = note
+                            .and_then(|n| props::parse(&n.text))
+                            .map_or(0, |(_, s)| s);
+                        let by = |l: &mut usize| *l = (*l + now).saturating_sub(body);
+                        for act in &mut acts[from..] {
+                            match act {
+                                Act::StartEdit(r, l, _) | Act::ToggleTask(r, l) if *r == rel => {
+                                    by(l)
+                                }
+                                Act::Fold(l) => by(l),
+                                _ => {}
+                            }
+                        }
+                    }
                     if let Some(plan) = plan {
                         plan.tail(ui);
                     }
@@ -1121,21 +1175,32 @@ impl App {
                 area.show(ui, |ui| content(ui, None));
             }
         }
-        if let Some(k) = kept.as_ref().and_then(|k| k.sight.begins_in()) {
-            // (a blank line is no block of Live Preview: the block after it)
-            let mut after = blocks.get(k..).unwrap_or_default().iter();
-            let block = after.find(|b| !matches!(b.kind, notes_core::md::doc::Kind::Blank));
-            top.set(block.map(|b| b.line));
-        }
-        ui.data_mut(|d| match top.get() {
+        // (the line of the block the view begins in: of Live Preview's row, its first, the
+        // editor's too; a blank line is no block of Live Preview: the block after it)
+        let top = (kept.as_ref().and_then(|k| k.sight.begins_in())).and_then(|k| match &live {
+            Some(live) => live.spans.get(k).map(|s| s.0),
+            None => {
+                let mut after = blocks.get(k..).unwrap_or_default().iter();
+                let blank = |b: &&notes_core::md::doc::Block| {
+                    matches!(b.kind, notes_core::md::doc::Kind::Blank)
+                };
+                after.find(|b| !blank(b)).map(|b| b.line)
+            }
+        });
+        ui.data_mut(|d| match top {
             Some(line) => {
                 d.insert_temp(top_id, (mode, line));
             }
             None => d.remove::<(Mode, usize)>(top_id),
         });
         if let Some(kept) = kept {
-            self.reading.insert(at, kept);
-            md::rows::let_go(&mut self.reading);
+            let map = if reading {
+                &mut self.reading
+            } else {
+                &mut self.live
+            };
+            map.insert(at, kept);
+            md::rows::let_go(map);
         }
     }
 

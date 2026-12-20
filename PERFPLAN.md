@@ -27,8 +27,8 @@ this machine or another.
 | 2.9 Tables in a note | nothing of its own (see 3.1, 3.3) | |
 | 3.1 One layout per paragraph | done (on macOS) | see `git log` |
 | 3.2 Heights without drawing | done (on macOS) | see `git log` |
-| 3.3 Only what is visible | reading view done (on macOS); Live Preview **next** | see `git log` |
-| 4. Disk out of the tick | open; its design is to be written first | |
+| 3.3 Only what is visible | done (on macOS) | see `git log` |
+| 4. Disk out of the tick | **next**; its design is to be written first | |
 | 5. Agent sidebar, tick's other work | open | |
 | 6. Small ones | open | |
 
@@ -1485,12 +1485,31 @@ Guards (R7):
   - Live: unchanged.
 
 Left:
-- Live Preview still draws every block.
 - The head and foot are counted from the frame before, at the cost of a pass drawn again where they change, not measured ahead.
 - While a button is held, a block whose file changed is drawn over what follows it until release.
 - A mode switch inside a block lands on that block's top.
 - The time budget depends on the build (3 ms release, 30 ms debug).
 - Only the reading-view test harness and the benchmark set three passes; the other test harnesses keep egui's two.
+
+##### Built (3.3, Live Preview)
+
+- **One engine, no copy.** Live Preview draws only the blocks in sight, on the engine of the reading view (`sight`, `md::rows`, `measure`): `md::rows::Note` is `Reading(&[Block])` or `Live(&Live)`.
+- **Rows.** A row is one block of `notes_core::md::blocks` with the gap above it; its room is measured by `Gauge::live_row` and kept by content. Its widget ids hang on `rows::carried`, so the state of an embed survives lines coming above. Each pane keeps its own rooms (`App.live`, by viewport and pane), dropped when another vault opens.
+- **Content of its own** is any row with a line containing `![`, or a base as the parser reads it, in both modes; pictures inside a paragraph count too. Two identical such rows each keep their room.
+- **The block being edited** is always a near row and never culled. Its room is the height it was last drawn at; a change of that height (over `EDIT_SLACK`, 0.25 px) draws the frame again, so it always takes its real height. While a button holds the length, it is still drawn (in a child `Ui`, past the kept length), so it keeps the focus.
+- **The editor opened out of sight:** more than two views away (Cmd+Up/Down) it is put at the top of the view at once, as a jump is, and the rows between are measured by the budget; closer, the rows between are measured first and it scrolls into view as before.
+- **Jumps** land below the block's gap from frame 0 (`Ask.within`). Page Up/Down and a drag past the view use `Plan::room`, the room of any row, drawn or not. Folds are applied before the cull.
+- **A property written in a frame** (a tag committed by the click into the body) moves what the blocks asked for in that frame (`StartEdit`, `ToggleTask`, `Fold`) by the lines the front matter grew by, in both modes.
+- `Rx.scroll_line` and `Rx.top` are gone.
+- **Guards:** `review_tests::live_view` (17 tests: the culled view and a draw-all view in lockstep through scrolling, jumps, typing, keys, an editor opened far down with limits on what a frame measures and draws, a drag with its selected text, folds, another width, split panes, embeds out of sight; a click that writes a tag; identical Markdown embeds and identical bases, both modes; the keys kept through a drag of the thumb; nothing measured at rest; no frame measures the whole note) and the Live case of `frame_counts::a_frame_lays_out_the_visible_blocks_only`.
+- **Measured** (macOS, M5 Max, release, one run, median ms; HEAD → now): Live at rest 3.5 → 0.9; sidebar drag 27 → 2.8; typing 5.1 → 2.6; first frame of a plain note 22–24 → 17.8; a jump to a heading 14.2 in its first frame, then 0.9; the reference note opening in Live, first frame 63.8. Reading view unchanged.
+- **Differences to before:** rooms are whole pixels, so a long note drifts up to 1 px a block; jumps, mode switches and the editor opened far away land at once, without the animation; a frame in which the editor changes height is drawn twice; in the frame a property is written the blocks are drawn from the text before.
+
+Left:
+- The first frame of opening a note is still over 16 ms (17.8 plain, 63.8 the reference note).
+- Page Up/Down past a PDF never drawn pages by its loading room.
+- In the frame the width changes, an editor opening within two views lands on guesses and is set right in later frames.
+- The head and foot are counted from the frame before, as in the reading view.
 
 ### 4. Take the disk out of the tick (D1–D4)
 

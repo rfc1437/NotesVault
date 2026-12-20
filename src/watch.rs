@@ -441,9 +441,10 @@ impl App {
         self.popouts.clear();
         self.graph = None;
         self.live_edit = None;
-        // what the reading view measured is of the files of the vault that is left (kept by
-        // relative paths)
+        // what the reading view and Live Preview measured is of the files of the vault that is
+        // left (kept by relative paths)
         self.reading.clear();
+        self.live.clear();
         crate::md::measure::another_vault();
         // what is folded and what the editors hold is of the notes of the vault that is left
         self.folds.clear();
