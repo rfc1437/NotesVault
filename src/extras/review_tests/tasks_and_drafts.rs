@@ -97,6 +97,102 @@ fn a_presentation_ends_with_its_vault() {
     // (that a vault that could not be left keeps its presentation: draft_that_cannot_be_written_keeps_the_edit)
 }
 
+/// The first row of each text painted that reads `needle`, the larger first.
+fn first_rows(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Vec<Rect> {
+    let mut rows: Vec<Rect> = (shapes.iter())
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => {
+                Some(t.galley.rows[0].rect().translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .collect();
+    rows.sort_by(|a, b| b.height().total_cmp(&a.height()));
+    assert!(!rows.is_empty(), "{needle:?} is not painted");
+    rows
+}
+
+/// The bullet painted left of `line`, nearest to its middle.
+fn bullet_of(shapes: &[egui::epaint::ClippedShape], line: Rect) -> egui::epaint::CircleShape {
+    (shapes.iter())
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Circle(c) if (line.left() - 50.0..line.left()).contains(&c.center.x) => {
+                Some(*c)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| {
+            let off = |c: &egui::epaint::CircleShape| (c.center.y - line.center().y).abs();
+            off(a).total_cmp(&off(b))
+        })
+        .unwrap_or_else(|| panic!("a bullet left of {line:?}"))
+}
+
+#[test]
+fn a_slide_keeps_the_cells_of_a_row_and_a_bullet_on_their_line() {
+    let src = b"- Weekend at the lake\n- `git status`\n\n| Idea | Status |\n| --- | --- |\n\
+        | Lake | `planned` |\n\nRun `git status --short --branch --untracked-files=all` and then \
+        `git log --oneline`.\n";
+    let (_vault, mut app) = Vault::open("slide-rows", &[("S.md", src)]);
+    app.open("S.md".into(), false);
+    let mut win = Window::new();
+    let ctx = win.ctx.clone();
+    app.apply(Act::Slides, &ctx);
+    win.run(&mut app, vec![]);
+    win.run(&mut app, vec![]);
+    let shapes = win.frame(&mut app, vec![]).shapes;
+    // (the note is drawn below the slide too, at its size: the larger text is the slide's)
+    let at = |needle: &str| first_rows(&shapes, needle)[0];
+    assert!(at("Idea").height() > 40.0, "drawn large on the slide");
+    // (also where a cell is code, in a smaller font)
+    for (a, b) in [("Idea", "Status"), ("Lake", "planned")] {
+        assert_eq!(at(a).top(), at(b).top(), "{a} and {b} share their row");
+        let (a, b) = (at(a).center().y, at(b).center().y);
+        assert!(
+            (a - b).abs() < 0.5,
+            "{a} and {b}: in the middle of their row"
+        );
+    }
+    // a bullet: as large as the text, in the middle of its first row, also where it is code;
+    // so in the note below the slide
+    for item in ["Weekend at the lake", "git status"] {
+        let rows = first_rows(&shapes, item);
+        assert_eq!(rows.len(), 2, "{item:?} on the slide and in the note");
+        for (line, radius) in [(rows[0], 5.0), (rows[1], 2.0)] {
+            let bullet = bullet_of(&shapes, line);
+            assert!(
+                (bullet.center.y - line.center().y).abs() < 1.5,
+                "{item:?}: {bullet:?} in the middle of {line:?}"
+            );
+            assert!(bullet.radius > radius, "{bullet:?} as large as the text");
+        }
+    }
+    // the box of code within the row it is on, where it wraps too
+    let para = "Run git status --short --branch --untracked-files=all and then git log --oneline.";
+    for text in ["git status", "planned", para] {
+        let galleys: Vec<_> = (shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(galleys.len(), 2, "{text:?} on the slide and in the note");
+        for (k, row) in galleys.iter().flat_map(|g| g.rows.iter()).enumerate() {
+            let visuals = &row.row.visuals;
+            let bg = &visuals.mesh.vertices[..visuals.glyph_vertex_range.start];
+            assert!(!bg.is_empty() || k > 0, "{text:?}: its code has a box");
+            for v in bg {
+                assert!(
+                    (-0.5..=row.row.size.y + 0.5).contains(&v.pos.y),
+                    "{text:?} row {k}: its box at {} out of its row, {} high",
+                    v.pos.y,
+                    row.row.size.y
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn removing_the_last_property_leaves_the_body_as_it_is() {
     for (src, body) in [

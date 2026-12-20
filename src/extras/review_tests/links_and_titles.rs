@@ -47,7 +47,7 @@ impl Window {
     }
 
     /// One frame of the whole app: all it gave.
-    fn frame(&mut self, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
+    pub(super) fn frame(&mut self, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
         let mut input = egui::RawInput {
             focused: true,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),

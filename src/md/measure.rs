@@ -14,7 +14,7 @@ use super::{
     Boxed, EMBED_BASE_LOADING_H, HSCALE, PROP_KEY, Para, Rx, TABLE_GAP, callout_title, code_text,
     column_width, embedded_part, file_uri, foot_number, frame, gaps, item_indent, lang_text,
     mark_room, math_text, missing, note_title, number, own_content, para, picture, picture_room,
-    prop_key, prop_value, props_title, unfolded,
+    prop_key, prop_value, props_title, task_room, unfolded,
 };
 use crate::seen::Seen;
 use eframe::egui::{self, Align, Layout, RichText, Vec2, emath::GuiRounding as _};
@@ -218,8 +218,10 @@ impl Col<'_> {
 
 /// A row (`Ui::horizontal`: `Layout::left_to_right(Align::Center)`) as egui fills it: how high
 /// it is so far (each widget is centred in that height, or makes it higher), the part of it
-/// its `min_rect` covers, and where its cursor is along it.
+/// its `min_rect` covers, and where its cursor is along it. (Or one of
+/// `Layout::left_to_right(Align::Min)`, not `centred`: `Row::top`.)
 struct Row<'g> {
+    centred: bool,
     high: f32,
     lo: f32,
     hi: f32,
@@ -232,12 +234,22 @@ impl<'g> Row<'g> {
     /// A row `high` high, as egui begins one: its `min_rect` the point in its middle.
     fn new(high: f32, gap: f32, places: &'g Cell<u32>) -> Row<'g> {
         Row {
+            centred: true,
             high,
             lo: high / 2.0,
             hi: high / 2.0,
             x: 0.0,
             gap,
             places,
+        }
+    }
+
+    /// A row of `Layout::left_to_right(Align::Min)`: each widget from its top, its `min_rect`
+    /// begun there.
+    fn top(gap: f32, places: &'g Cell<u32>) -> Row<'g> {
+        Row {
+            centred: false,
+            ..Row::new(0.0, gap, places)
         }
     }
 
@@ -249,7 +261,14 @@ impl<'g> Row<'g> {
     /// A widget of `size` (`Ui::allocate_space`): its frame from the top of the row down, as
     /// high as the row or higher.
     fn widget(&mut self, size: Vec2) {
-        let f = grid(size.y.max(self.high), self.places);
+        let f = grid(
+            if self.centred {
+                size.y.max(self.high)
+            } else {
+                size.y
+            },
+            self.places,
+        );
         self.lo = self.lo.min(0.0);
         self.hi = self.hi.max(f);
         self.high = self.high.max(f);
@@ -259,7 +278,11 @@ impl<'g> Row<'g> {
     /// A child `Ui` asked to be `d` high (`Ui::allocate_ui_with_layout`), centred in the
     /// row, its `min_rect` `w` wide and spanning `span` of it.
     fn child(&mut self, d: f32, w: f32, span: (f32, f32)) {
-        let off = grid((d.max(self.high) - d) / 2.0, self.places);
+        let off = if self.centred {
+            grid((d.max(self.high) - d) / 2.0, self.places)
+        } else {
+            0.0
+        };
         self.lo = self.lo.min(off + span.0);
         self.hi = self.hi.max(off + span.1);
         self.high = self.high.max(off + span.1);
@@ -561,21 +584,17 @@ impl<'a> Gauge<'a> {
                 let cols = rows.iter().map(Vec::len).max().unwrap_or(1);
                 let colw = column_width(width - f.total_margin().sum().x, cols);
                 let min = self.style.spacing.interact_size.y;
-                // (egui's `Grid` in a row: each cell a scope in the row of the grid, which
-                // inherits its layout; a cell is centred in the height from its row's top to
-                // the lowest a cell drew so far, in this row or one before it, and wraps at the
-                // width of its column)
+                // (egui's `Grid` in a row, which begins as high as egui's least height: each
+                // cell a column of its own from its row's top, which wraps at the width of its
+                // column; a row as high as its highest cell)
                 let (mut y, mut bottom) = (0.0f32, min / 2.0);
                 for (r, row) in rows.iter().enumerate() {
-                    let (mut high, mut deepest) = (min, bottom - y);
+                    let mut high = min;
                     for c in row {
-                        let mut cell = Row::new(deepest.max(min), 0.0, &self.places);
-                        let span = self.wrapped(c, size * 0.95, r == 0, false, rx, colw);
-                        cell.child(min, 0.0, span);
-                        let (top, bot) = (cell.lo.round_ui(), grid(cell.hi, &self.places));
-                        deepest = deepest.max(bot);
-                        high = high.max(bot - top);
-                        bottom = bottom.max(y + bot);
+                        let cell = (c.as_str(), size * 0.95, r == 0, false);
+                        let (lo, hi) = self.wrapped_in(size * 0.95 * 1.5, cell, rx, colw);
+                        high = high.max(hi - lo.min(0.0));
+                        bottom = bottom.max(y + hi);
                     }
                     y += high + TABLE_GAP.y;
                 }
@@ -616,18 +635,20 @@ impl<'a> Gauge<'a> {
                 marker,
                 text,
             } => {
-                let mut row = self.row();
+                let mut row = Row::top(self.style.spacing.item_spacing.x, &self.places);
                 row.space(item_indent(*level, marker));
                 let done = match marker {
                     Marker::Task(done) => {
                         // (egui's checkbox with no text: as large as its least size, which
-                        // holds its box and the space after it)
-                        let s = &self.style.spacing;
+                        // holds its box and the space after it, in its room, `Ui::add_sized`)
+                        let mut s = self.style.spacing.clone();
+                        let room = task_room(&mut s, size);
                         let least = s.interact_size.y;
-                        row.widget(Vec2::new(
+                        let boxed = Vec2::new(
                             least.max(s.icon_width + s.icon_spacing),
                             least.max(s.icon_width),
-                        ));
+                        );
+                        row.widget(boxed.max(room));
                         *done
                     }
                     Marker::Bullet => {
@@ -645,7 +666,9 @@ impl<'a> Gauge<'a> {
                         false
                     }
                 };
-                let span = self.wrapped(text, size, false, done, rx, width - row.x);
+                // (its wrapping row begun as high as a line of text)
+                let span =
+                    self.wrapped_in(size * 1.5, (text, size, false, done), rx, width - row.x);
                 row.child(self.row().high, 0.0, span);
                 col.put(row.span());
             }
@@ -839,8 +862,22 @@ impl<'a> Gauge<'a> {
         rx: &Rx,
         width: f32,
     ) -> (f32, f32) {
-        let Para { job, parts } = para(s, size, strong, done, rx, self.style, width);
-        let middle = self.style.spacing.interact_size.y / 2.0;
+        let least = self.style.spacing.interact_size.y;
+        self.wrapped_in(least, (s, size, strong, done), rx, width)
+    }
+
+    /// `wrapped`, in a row begun `least` high (egui's least height, as the row's style has
+    /// it): the label's first row is as high at least.
+    fn wrapped_in(
+        &self,
+        least: f32,
+        (s, size, strong, done): (&str, f32, bool, bool),
+        rx: &Rx,
+        width: f32,
+    ) -> (f32, f32) {
+        let Para { mut job, parts } = para(s, size, strong, done, rx, self.style, width);
+        job.first_row_min_height = least;
+        let middle = least / 2.0;
         if parts.is_empty() {
             return (middle, middle);
         }
@@ -1537,10 +1574,10 @@ A_word_without_any_space_in_it_that_is_wider_than_any_column_it_is_drawn_in and 
         }
     }
 
-    /// A row of a table whose cells wrap to many rows, the later one centred lower, reaches
-    /// below the next row's top: the next row's cells are centred in the height down to that
-    /// (egui's grid keeps it), and are measured so. With the tall cell first or second, three
-    /// columns, several such rows in sequence.
+    /// A row of a table whose cells wrap to many rows: each cell is drawn from its row's top
+    /// (not centred in the height a cell before it drew, as egui's grid would), the next row
+    /// below the tallest, and measured so. With the tall cell first or second, three columns,
+    /// several such rows in sequence.
     #[test]
     #[cfg_attr(
         not(debug_assertions),

@@ -298,7 +298,7 @@ fn keys_move_the_editor_into_blocks_not_drawn() {
         .find(|(t, r)| t.starts_with("Paragraph") && r.bottom() < v.bottom())
         .expect("a paragraph in view");
     let line = (note.lines())
-        .position(|l| l == last.0.trim_end())
+        .position(|l| l.trim_end() == last.0.trim_end())
         .expect("its line");
     pair.edit(line, 1, "the editor opened");
     let down = key(egui::Key::ArrowDown, egui::Modifiers::NONE);

@@ -1209,11 +1209,21 @@ fn item_indent(level: usize, marker: &Marker) -> f32 {
 /// The room of a list item's bullet, or of its number (a task's box is egui's checkbox).
 fn mark_room(marker: &Marker, size: f32) -> Vec2 {
     let w = if matches!(marker, Marker::Bullet) {
-        14.0
+        14.0 * size / 16.0
     } else {
         20.0
     };
     Vec2::new(w, size * 1.5)
+}
+
+/// The room of a task's box, egui's checkbox, as large as the text of `size` (as egui draws
+/// it at 16) and as high as its first row; `spacing` made to draw it so.
+fn task_room(spacing: &mut egui::style::Spacing, size: f32) -> Vec2 {
+    let k = size / 16.0;
+    spacing.icon_width *= k;
+    spacing.icon_width_inner *= k;
+    spacing.interact_size.y *= k;
+    Vec2::new(spacing.interact_size.y, size * 1.5)
 }
 
 /// The room between the columns, and between the rows, of a table.
@@ -1743,11 +1753,23 @@ pub(crate) fn draw_block(
                                     for (r, row) in rows.iter().enumerate() {
                                         for c in row {
                                             let drawn = hit_count();
-                                            ui.scope(|ui| {
+                                            // (a column of its own, from its row's top: in
+                                            // the grid's row a cell would be centred in the
+                                            // height a cell before it drew, and its text
+                                            // pushed down by half of what that is over
+                                            // egui's least height)
+                                            let cell = egui::UiBuilder::new()
+                                                .layout(egui::Layout::top_down(Align::Min));
+                                            ui.scope_builder(cell, |ui| {
                                                 // (at its column's width, whatever a
                                                 // cell above drew wider: the grid
                                                 // widens a column to its widest cell)
                                                 ui.set_max_width(colw);
+                                                // (its first row as high as a line of
+                                                // text, also where it is code: as a list
+                                                // item's)
+                                                ui.spacing_mut().interact_size.y =
+                                                    size * 0.95 * 1.5;
                                                 inline(ui, c, size * 0.95, r == 0, rx, out)
                                             });
                                             if let Some(w) = written(c) {
@@ -1810,38 +1832,53 @@ pub(crate) fn draw_block(
                 text,
             } => {
                 let indent = item_indent(level, &marker);
-                let r = ui.horizontal(|ui| {
+                // (a row as `Ui::horizontal` begins one, each in it from its top: centred,
+                // the text would be pushed down by half of what its mark is over egui's least
+                // height, as its first row is not known yet; the mark is as high as that row,
+                // `mark_room`)
+                let row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+                let top = egui::Layout::left_to_right(Align::Min);
+                let r = ui.allocate_ui_with_layout(row, top, |ui| {
                     ui.add_space(indent);
                     match marker {
                         Marker::Task(done) => {
                             let mut c = done;
-                            if ui.checkbox(&mut c, "").changed() {
+                            // (as large as the text, centred on its first row: `task_room`)
+                            let changed = ui
+                                .scope(|ui| {
+                                    let room = task_room(ui.spacing_mut(), size);
+                                    ui.add_sized(room, egui::Checkbox::without_text(&mut c))
+                                })
+                                .inner
+                                .changed();
+                            if changed {
                                 out.push(Click::Task(li));
-                            }
-                            if done {
-                                inline_styled(ui, text, size, false, true, rx, out);
-                            } else {
-                                inline(ui, text, size, false, rx, out);
                             }
                         }
                         Marker::Bullet => {
                             let (r, _) =
                                 ui.allocate_exact_size(mark_room(&marker, size), Sense::hover());
+                            // (as large as the text: 2.5 at 16)
+                            let k = size / 16.0;
                             ui.painter().circle_filled(
-                                r.left_center() + Vec2::new(3.0, 0.0),
-                                2.5,
+                                r.left_center() + Vec2::new(3.0 * k, 0.0),
+                                2.5 * k,
                                 if folded { p.accent } else { p.faint },
                             );
-                            inline(ui, text, size, false, rx, out);
                         }
                         Marker::Ordered(n) => {
                             ui.add_sized(
                                 mark_room(&marker, size),
                                 egui::Label::new(number(n, size, p)),
                             );
-                            inline(ui, text, size, false, rx, out);
                         }
                     }
+                    // (its first row as high as a line of text, also where it begins with
+                    // code, whose font is smaller: the row of a wrapping layout begins as high
+                    // as egui's least height, and a label's first row is as high as that)
+                    ui.spacing_mut().interact_size.y = size * 1.5;
+                    let done = matches!(marker, Marker::Task(true));
+                    inline_styled(ui, text, size, false, done, rx, out);
                 });
                 indent_guides(ui, r.response.rect, level, p);
                 fold(
