@@ -246,6 +246,12 @@ pub struct Found {
     pub folders: Vec<PathBuf>,
     pub unreadable: Vec<PathBuf>,
     pub blind: Vec<PathBuf>,
+    /// the notes of `had` whose file is another one now: other bytes, or other size and
+    /// times (their rows in Bases are other ones)
+    pub edited: Vec<PathBuf>,
+    /// of those, whether the aliases, headings, links and tags of any is another one now
+    /// (`Note::reparse`)
+    pub reshaped: [bool; 4],
 }
 
 /// Read the folder `dir` of the vault at `root` into `found`. `had` holds the notes as they
@@ -329,7 +335,10 @@ pub fn scan(
             let stamp = meta.and_then(|m| Some((m.modified().ok()?, m.len())));
             match had.remove(&rel) {
                 Some(mut n) if n.stamp.is_some() && n.stamp == stamp => {
-                    n.facts = facts; // (its creation time may be another one)
+                    if n.facts != facts {
+                        found.edited.push(rel); // (its creation time may be another one)
+                    }
+                    n.facts = facts;
                     found.notes.push(n)
                 }
                 before => {
@@ -339,11 +348,28 @@ pub fn scan(
                     if !readable {
                         found.unreadable.push(rel.clone());
                     }
-                    let mut n = Note::with_eol(
-                        rel,
-                        text.unwrap_or_default(),
-                        before.map_or(Eol::Lf, |b| b.eol),
-                    );
+                    let file = text.unwrap_or_default();
+                    let mut n = match before {
+                        // The bytes are compared, not the text: the same text keeps the note's
+                        // `rev` and what is read from it, and takes the file's line ends.
+                        Some(mut b) => {
+                            let same = *b.file_text() == *file;
+                            let (rev, retext) = (b.rev, !same && *unify(&file, Eol::Lf) != *b.text);
+                            b.take_file(file);
+                            if retext {
+                                for (was, now) in found.reshaped.iter_mut().zip(b.reparse()) {
+                                    *was |= now;
+                                }
+                            } else {
+                                b.rev = rev;
+                            }
+                            if !same || b.facts != facts {
+                                found.edited.push(rel);
+                            }
+                            b
+                        }
+                        None => Note::with_eol(rel, file, Eol::Lf),
+                    };
                     // Remembered only for a file that had been at rest for a while: one
                     // written this very moment can be written again without its time
                     // changing, where the file system keeps time in whole seconds.

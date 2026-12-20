@@ -111,6 +111,14 @@ fn the_tags_follow_every_change() {
     app.rescan();
     assert!(app.core.vault.tags().contains_key("#outside"));
     check(&mut w, &mut app, "files made and changed outside");
+    let scans = notes_core::test_hooks::VAULT_SCANS.get();
+    app.rescan();
+    check(&mut w, &mut app, "a rescan that finds nothing");
+    assert_eq!(
+        notes_core::test_hooks::VAULT_SCANS.get(),
+        scans,
+        "counted anew"
+    );
     fs::write(vault.0.join("Made.md"), "#again").unwrap();
     app.core_call(|c, d| ((), c.reread(d)), None);
     assert!(app.core.vault.tags().contains_key("#again"));
@@ -229,6 +237,14 @@ fn the_lines_that_link_follow_every_change() {
     app.rescan();
     assert!(lines_shown(&mut w, &mut app).contains(&"[[Nick]] outside".to_string()));
     check(&mut w, &mut app, "files made and changed outside");
+    let lines = notes_core::test_hooks::LINK_LINES.get();
+    app.rescan();
+    check(&mut w, &mut app, "a rescan that finds nothing");
+    assert_eq!(
+        notes_core::test_hooks::LINK_LINES.get(),
+        lines,
+        "found anew"
+    );
     fs::write(vault.0.join("Made.md"), "[[Center]] again\n").unwrap();
     app.core_call(|c, d| ((), c.reread(d)), None);
     assert!(lines_shown(&mut w, &mut app).contains(&"[[Center]] again".to_string()));

@@ -28,7 +28,7 @@ this machine or another.
 | 3.1 One layout per paragraph | done (on macOS) | see `git log` |
 | 3.2 Heights without drawing | done (on macOS) | see `git log` |
 | 3.3 Only what is visible | done (on macOS) | see `git log` |
-| 4. Disk out of the tick | **next**; designed (step 4, Design), to build from 4.1a | |
+| 4. Disk out of the tick | 4.1a done (on macOS); 4.4 **next**, then 4.3; 4.1b not built (rescan measured 15.5 ms) | see `git log` |
 | 5. Agent sidebar, tick's other work | open | |
 | 6. Small ones | open | |
 
@@ -1781,6 +1781,35 @@ frames while links are written; paste, attach and audio; slow or synced disks; t
 itself (the `notes-ios` crate's tests run on the host); the Windows open.
 
 **Decisions for the user:** none left open; those taken are at the head of this section.
+
+#### Built (4.1a)
+
+The bench's vault is set an hour back (`reference::make`), and its rescan rows are split:
+nothing changed, one note changed. A rescan compares bytes: a note with the same bytes, or
+the same text with other line ends, keeps its `Note`, `rev` and parse, and takes `raw`,
+`eol`, `stamp`, `facts` and readability from the new read. If the five lists (notes, files,
+folders, unreadable, blind) are unchanged, only what changed is bumped: `edited` per note
+whose bytes or facts changed, `reshaped` by `reparse`'s comparison, `file_changed` per file
+whose facts changed. If a list changed, `changed_all` runs as before. A note kept this way
+still takes the stamp it may now be remembered by. `reset_in` bumps all, so another vault
+never shares the lists.
+
+Guards: `vault/tests/rescan.rs` (nothing changed: 0 reads, 0 bumps, the same index and tree;
+body, link, tag, heading and alias edits move exactly their counters; LF→CRLF keeps `rev`
+and saves CRLF; a touch patches the Bases row only; a young note, then at rest; a folder
+that cannot be listed, three times, then recovered (Unix only); made, removed and renamed
+notes, each against a fresh open). Also a rescan that finds nothing in
+`tags_and_link_lines.rs` and `search_panel.rs` (0 scans, 0 link lines). `eol.rs` now expects
+0 parses where it expected 1.
+
+Measured (macOS, release, 4,000 notes, one run): watcher rescan 99 ms / 8,069 file calls →
+15.5 ms / 4,064 with nothing changed, 15.2 ms with one note changed; first frame after a
+rescan 28–81 → 1.1 ms (nothing) / 9.2 ms (one note); full reread 99 → 63 ms.
+
+Left: the real rescan is under the 16 ms line on macOS, but only just and from one run, so
+4.1b is not built by the rule decided. The Windows open is still to be measured, and the
+change was not compiled on Windows. A Base row of a note that cannot be read (not UTF-8),
+written again outside with other such bytes, stays as it was after Force Reload.
 
 ### 5. The agent sidebar and the tick's other work (A5, D5)
 

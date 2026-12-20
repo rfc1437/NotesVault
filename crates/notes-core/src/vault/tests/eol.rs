@@ -460,8 +460,8 @@ fn an_edit_that_waits_keeps_its_line_ends_over_the_same_text_in_another_style() 
         assert_eq!(v.rescan(), None);
         assert_eq!(
             YAML_PARSES.get() - parses,
-            1,
-            "{name}: read once, from its file"
+            0,
+            "{name}: the same text, not read through again"
         );
         let n = v.note(c).unwrap();
         assert_eq!(

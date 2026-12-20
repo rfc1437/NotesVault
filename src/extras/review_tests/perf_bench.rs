@@ -477,8 +477,21 @@ fn perf_bench() {
     // ---- what comes from outside: a rescan, a reread ----
     b.app.open(reference.clone(), false);
     b.settle();
+    b.once(
+        "watcher rescan, nothing changed (Core::rescan)",
+        App::rescan,
+    );
+    b.frames(
+        "first frame after the rescan that found nothing",
+        1,
+        |_, _| vec![],
+    );
+    b.settle();
     fs::write(dir.join("Area 0/Note 1.md"), "changed elsewhere").unwrap();
-    b.once("watcher rescan (Core::rescan)", App::rescan);
+    b.once(
+        "watcher rescan, one note changed (Core::rescan)",
+        App::rescan,
+    );
     b.frames(
         "first frame after the rescan (base index)",
         1,
@@ -486,8 +499,7 @@ fn perf_bench() {
     );
     b.settle();
     b.frames("frames after the rescan, at rest", 20, |_, _| vec![]);
-    // (a rescan drops the index; it is not timed with it)
-    b.app.core.vault.rescan();
+    // (`index_job` drops the index: it is read whole)
     let mut jobs = vec![];
     let copies: Vec<f64> = (0..10)
         .map(|_| {
@@ -514,7 +526,6 @@ fn perf_bench() {
         &reads,
         None,
     );
-    b.app.core.vault.rescan();
     b.once("base index from scratch (Vault::base_index)", |app| {
         drop(app.core.vault.base_index());
     });

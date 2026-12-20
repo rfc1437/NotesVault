@@ -264,10 +264,26 @@ pub(crate) fn make(dir: &Path, notes: usize, sections: usize) -> Made {
     }
     fs::write(dir.join("Reference.md"), &full).unwrap();
     fs::write(dir.join("Plain.md"), plain).unwrap();
+    at_rest(dir);
     Made {
         notes,
         lines: full.split('\n').count(),
         bytes: full.len(),
         far_heading,
+    }
+}
+
+/// Every file below `dir` last changed an hour ago, as in a vault at rest: a note changed
+/// less than two seconds before a scan is read again by every scan.
+fn at_rest(dir: &Path) {
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            at_rest(&p);
+        } else {
+            let f = fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(hour_ago).unwrap();
+        }
     }
 }

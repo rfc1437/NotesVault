@@ -199,6 +199,14 @@ fn the_results_follow_every_change() {
         app.rescan();
         assert!(searched(&app, "apple").contains(&"Other note".to_string()));
         check(&mut w, &mut app, "files made and changed outside");
+        let scans = notes_core::test_hooks::VAULT_SCANS.get();
+        app.rescan();
+        check(&mut w, &mut app, "a rescan that finds nothing");
+        assert_eq!(
+            notes_core::test_hooks::VAULT_SCANS.get(),
+            scans,
+            "searched anew ({thread})"
+        );
         fs::write(vault.0.join("Note 8.md"), "neither").unwrap();
         app.core_call(|c, d| ((), c.reread(d)), None);
         check(&mut w, &mut app, "the vault read again");
@@ -373,7 +381,7 @@ fn an_edit_while_many_notes_wait_searches_that_note_alone() {
         .iter()
         .map(|(f, t)| (f.as_str(), t.as_slice()))
         .collect();
-    let (_vault, mut app) = Vault::open("search-many-wait", &files);
+    let (vault, mut app) = Vault::open("search-many-wait", &files);
     app.left = true;
     app.left_view = LeftView::Search;
     let mut w = Window::new();
@@ -381,6 +389,10 @@ fn an_edit_while_many_notes_wait_searches_that_note_alone() {
     app.search = "apple".into();
     settled(&mut w, &mut app);
     let gate = crate::loads::hold();
+    // (each changed outside: a note read again with the same bytes is the same note)
+    for (f, text) in &notes {
+        fs::write(vault.0.join(f), [text.as_slice(), b"\n"].concat()).unwrap();
+    }
     app.core_call(|c, d| ((), c.reread(d)), None);
     let searched_ = notes_core::test_hooks::NOTES_SEARCHED.get();
     let shown = panel(&mut w, &mut app, vec![]);

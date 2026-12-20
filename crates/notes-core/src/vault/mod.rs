@@ -425,6 +425,9 @@ impl Vault {
         self.facts.clear();
         self.restated.clear();
         self.folders.clear();
+        // (nothing made from the vault before is this one's, also where the lists are the same)
+        self.lists_gen += 1;
+        self.changed_all();
     }
 
     /// The path the open vault is kept under, or an empty path: what its bookmarks, its
@@ -482,8 +485,13 @@ impl Vault {
     /// also when its file is gone. A folder that cannot be listed keeps what was last seen of
     /// it and is read again at `blind_due`: the first such folder that was readable before
     /// is returned, for the user to be told.
+    ///
+    /// What is made from the notes and files is made anew as far as they changed: all of it
+    /// where a list is another one (`lists`), else for each note or file found changed, and
+    /// none where nothing is (PERFPLAN R2).
     pub fn rescan(&mut self) -> Option<PathBuf> {
         let v = self.dir()?;
+        let lists = self.lists();
         let keep: Vec<(PathBuf, String, crate::md::Eol, Option<String>)> = self
             .dirty
             .keys()
@@ -526,6 +534,14 @@ impl Vault {
                 })
                 .cloned(),
         );
+        // (their rows in Bases: those whose size or times are other ones)
+        let refacted: Vec<PathBuf> = found
+            .files
+            .iter()
+            .filter(|f| old_facts.get(*f) != self.facts.get(*f))
+            .cloned()
+            .collect();
+        let (edited, reshaped) = (found.edited, found.reshaped);
         (self.notes, self.files, self.folders) = (found.notes, found.files, found.folders);
         self.unreadable.extend(found.unreadable);
         // What could not be listed this time stays as it was last seen: its notes with their
@@ -552,8 +568,6 @@ impl Vault {
         }
         self.blind = blind;
         drop(had); // the notes whose files are gone
-        self.lists_gen += 1;
-        self.changed_all();
         self.notes
             .sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
         self.note_ix.get_mut().0 = usize::MAX; // other notes now, whatever their number
@@ -566,12 +580,15 @@ impl Vault {
                 // read through again only where the text is another one than the file's)
                 Some(n) => {
                     if n.keep_pending(text, eol, raw) {
-                        n.reparse();
+                        let shape = n.reparse();
+                        self.reshaped(shape);
+                        self.edited(&rel);
                     }
                 }
                 // the file is gone (its folder was removed, say) and the edit could not be
                 // written: the note stays, with its text, until that is saved or put into a draft
                 None => {
+                    self.edited(&rel); // (Bases know no file of it now)
                     let mut n = Note::new(rel, text);
                     (n.eol, n.raw) = (eol, raw);
                     self.notes.push(n);
@@ -585,7 +602,31 @@ impl Vault {
         }
         self.files.sort();
         self.folders.sort();
+        if self.lists() == lists {
+            edited.iter().for_each(|rel| self.edited(rel));
+            refacted.iter().for_each(|rel| self.file_changed(rel));
+            self.reshaped(reshaped);
+        } else {
+            self.lists_gen += 1;
+            self.changed_all();
+        }
         new_blind
+    }
+
+    /// The lists a scan reads: the notes, the other files, the folders, the files that cannot
+    /// be read, the folders that cannot be listed (`rescan`).
+    fn lists(&self) -> [Vec<PathBuf>; 5] {
+        let sorted = |mut l: Vec<PathBuf>| {
+            l.sort();
+            l
+        };
+        [
+            self.notes.iter().map(|n| n.rel.clone()).collect(),
+            self.files.clone(),
+            self.folders.clone(),
+            sorted(self.unreadable.clone()),
+            sorted(self.blind.clone()),
+        ]
     }
 
     /// The notes, sorted by their paths (lower case).
