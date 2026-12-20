@@ -29,7 +29,7 @@ this machine or another.
 | 3.2 Heights without drawing | done (on macOS) | see `git log` |
 | 3.3 Only what is visible | done (on macOS) | see `git log` |
 | 4. Disk out of the tick | 4.1a, 4.4, 4.3 done (on macOS); 4.1b not built (rescan measured 15.5 ms) | see `git log` |
-| 5. Agent sidebar, tick's other work | **next** | |
+| 5. Agent sidebar, tick's other work | done (on macOS); web view creation not measured | see `git log` |
 | 6. Small ones | open | |
 
 Each done step has its "Built" note under the step, with what is left of it.
@@ -1919,6 +1919,65 @@ Left:
   woken by the worker.
 - Web view creation: not measured by step 0 (it needs a window); to be looked at with the
   frame times shown, and changed only if it shows.
+
+#### Built (5)
+
+**A5, the transcript.** The agent's transcript runs on the engine of step 3
+(`src/agent/transcript.rs` on `sight`). `Ask.stick` makes the end the anchor: it sticks to
+the bottom with no offset corrected, scrolling up while an answer streams stays put, and
+coming back to the end sticks again. User, answer and note rows are measured by
+`Gauge::chat`; tool, thinking and button rows take the height they last had when drawn.
+The row being streamed and the focused row are always drawn at their real height. A row's
+room also hangs on the files it looks up and on which text each note it embeds holds
+(`measure::Dep`, `Note::rev` through `Texts::rev`), as the reading view's: an embedded note
+edited (an edit not saved yet too), or a file changed, measures that row again. Only rows
+that are there keep their dependencies, and a row that embeds loses its room with them, so
+an answer streamed drops its earlier versions at once and a session left is measured again
+where it embeds; at rest a frame does one comparison per embedded note of the rows there
+are. Tab and the arrow keys reach rows out of sight: the first and last rows that take the
+focus and those around the focused one are drawn (as `md::rows`).
+
+Guards (`agent_view.rs`, `frame_counts.rs`): in sight equals draw-all frame by frame
+through scrolling, streaming, scrolling up while streaming, a width dragged and a long
+transcript; nothing measured at rest and no frame measures the whole (`sight::ROWS`); a
+frame lays out only the visible messages; what is clicked works after scrolling out and
+back; an embedded note that grows, also while another session is shown; a streamed answer
+with an embed looks at no more embeds a frame as it grows; Tab goes through the transcript
+as where all are drawn.
+
+Measured (macOS, release, 400 messages, one run, median ms): first frame 45.7 → 27.8; at
+rest 1.97 → 0.83 (889 → 22 blocks); drag of the sidebar's edge 8.1 → 1.3 (max 15.5 → 2.2);
+an answer streamed 2.05 → 0.88.
+
+**D5, tools.** A frame answers at most 4 tool calls and within about 4 ms, in the app too
+(`test_hooks::TOOLS_PER_TICK` changes only the number); a tool answered from a thread
+counts among them, and the frame's budget starts before it is answered. Then the next
+frame is asked for. A search that is not kept copies the vault's texts once a turn
+(`Vault::texts`) and runs on a thread, answered a frame later with the same result, cut on
+the core's thread by the configured limit. Search in the frame: 7.7 → 1.2 ms at the first
+copy, 0.2 ms after an edit. Glob, read, plan_edit and the sidebar's calls are left as they
+were (1.5 ms or less). Guards (`notes-agent` `tests/frames.rs`): a search gives what it
+gave in the frame and is not made in the frame; six different calls keep their order and
+pairing across the limit; a search is cut where the settings say.
+
+**D5, scripts.** The pump takes only what has arrived (`try_recv`); the runner's thread
+wakes the frame (`Core::wake`); the 2 ms wait in the frame is gone. Guards: 200 calls,
+output in order, frames only from wakes; `Run::next` gives nothing at once when nothing has
+come.
+
+Differences to before: an open tool or thinking row out of sight keeps its last drawn
+height until drawn again; rooms are whole pixels; a selection across rows that scroll away
+is dropped, as in the reading view; a search not kept is answered a frame later.
+
+Left:
+- The first frame of a long transcript is over 16 ms (27.8).
+- Read and plan_edit of large files read the disk in the frame (a 5 MB CSV about 3.5 ms;
+  R1); converted files and the writing of edits are not measured.
+- Sending while scrolled up, or resuming a session, does not jump to the end (as before).
+- A broad search that is kept formats every matching line before it is cut (as before).
+- An embed that only resolves through an alias added without saving keeps its old height
+  until the save. Tab stops at an answer out of sight whose only embed is missing or a base.
+- Web view creation is not measured (it needs a window).
 
 ### 6. Small ones
 

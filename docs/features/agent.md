@@ -126,7 +126,7 @@ edited and sent again.
 
 | Tool | Does |
 | --- | --- |
-| `glob`, `search`, `read` | Lists files, finds lines in notes, reads a note or text file. A workbook (`xlsx`, `xls`, `ods`) is read as Markdown, a table per sheet, and a document (`docx`) or presentation (`pptx`) as Markdown too. Never asked for |
+| `glob`, `search`, `read` | Lists files, finds lines in notes, reads a note or text file. A workbook (`xlsx`, `xls`, `ods`) is read as Markdown, a table per sheet, and a document (`docx`) or presentation (`pptx`) as Markdown too. `search` looks through the vault beside the window, which goes on meanwhile, in the notes as they were when the model asked. Never asked for |
 | `edit` | Replaces a text in a note or text file, or makes a new file. Not in a workbook, a document or a presentation: those are read only |
 | `run_python` | Runs Python it writes in the [sandbox of the scripts](scripts.md), with the same `vault` module: properties, tags, tasks, bases, canvases, renaming, moving, trashing |
 | `web_search`, `web_fetch` | Searches the web, and reads a page as Markdown; `web_fetch` can also give a picture of the page, to a model that reads pictures. Only with **Web access** on: see [The web](#the-web) |

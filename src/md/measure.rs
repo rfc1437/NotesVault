@@ -347,6 +347,43 @@ impl<'a> Gauge<'a> {
         Room::of(h, places, self.ctx.pixels_per_point(), col.sure)
     }
 
+    /// The room of a row of the agent's transcript (`agent::transcript`), drawn in a scope of
+    /// its own in a column `width` wide: `above` (`Ui::add_space`), the `content` in `frame`
+    /// (none: in the column itself), `below`.
+    pub(crate) fn chat(
+        &self,
+        frame: Option<&egui::Frame>,
+        content: Chat,
+        rx: &Rx,
+        (above, below): (f32, f32),
+        width: f32,
+    ) -> Room {
+        self.places.set(0);
+        let mut col = self.col();
+        col.space(above);
+        let inner = frame.map_or(width, |f| width - f.total_margin().sum().x);
+        let mut c = self.col();
+        let fill = if frame.is_some() { &mut c } else { &mut col };
+        match content {
+            Chat::Markdown => {
+                self.render(fill, rx.lines, 0, rx, inner);
+            }
+            Chat::Labels(labels) => {
+                for text in labels {
+                    let column = Layout::top_down(Align::Min);
+                    fill.widget(self.label(text, column, inner).size().y);
+                }
+            }
+        }
+        if let Some(f) = frame {
+            col.framed(f, c);
+        }
+        col.space(below);
+        // (a scope takes the room of its `min_rect`)
+        let h = col.reach + self.gap();
+        Room::of(h, self.places.get(), self.ctx.pixels_per_point(), col.sure)
+    }
+
     fn col(&self) -> Col<'_> {
         Col {
             y: 0.0,
@@ -824,6 +861,13 @@ impl<'a> Gauge<'a> {
     }
 }
 
+/// What a row of the agent's transcript holds (`Gauge::chat`): the Markdown of `rx.lines`
+/// drawn by `md::render`, or labels one under another.
+pub(crate) enum Chat {
+    Markdown,
+    Labels(Vec<RichText>),
+}
+
 /// The layout of a label added in a row with `Ui::add_sized`: in the middle of its room, which
 /// it fills; as it is in a row, it does not wrap, and its room is as wide as it is at least.
 fn sized() -> Layout {
@@ -883,7 +927,7 @@ fn keep(rooms: &mut HashMap<Where, Kept>, at: Where, room: f32, ctx: &egui::Cont
 
 /// Whether the block drawn `h` high keeps to its `room`: as high as it was measured, more or
 /// less by no more than its bound (`Room::bound`).
-pub(super) fn keeps_to(room: Room, h: f32) -> bool {
+pub(crate) fn keeps_to(room: Room, h: f32) -> bool {
     (h - room.points).abs() <= room.bound()
 }
 

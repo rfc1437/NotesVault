@@ -8,6 +8,7 @@ use notes_core::test_hooks::DATA_DIR;
 use serde_json::json;
 use std::path::PathBuf;
 
+mod frames;
 mod guards;
 #[cfg(feature = "live-tests")]
 mod live;

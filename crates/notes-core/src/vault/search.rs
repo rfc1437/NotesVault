@@ -408,6 +408,17 @@ impl Texts {
         self.0.is_empty()
     }
 
+    /// What `Vault::search_lines` gives for `q` (lower case), of these notes: for another
+    /// thread. Counted as a search of the vault where it is begun (the caller's).
+    pub fn search_lines(&self, q: &str) -> super::SearchLines {
+        super::read::lines_of(q, self.0.iter().map(|t| (&*t.name, &*t.text)))
+    }
+
+    /// The path of the note at `i`, of those it holds in their order.
+    pub fn rel(&self, i: usize) -> Option<&Path> {
+        self.0.get(i).map(|t| t.rel.as_path())
+    }
+
     /// How many of its notes are the very copies `other` holds (not copied again).
     #[cfg(test)]
     pub(super) fn shared(&self, other: &Texts) -> usize {

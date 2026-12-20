@@ -87,6 +87,10 @@ thread_local! {
     // How many of the links a rename rewrote a frame writes (`Vault::save_relinks`), in place
     // of its time budget; none: the time budget, as in the app (the benchmark).
     pub static RELINKS_PER_TICK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(4)) };
+    // How many of the tools the agent's model called a frame answers at most (`notes_agent`'s
+    // `Agent::take_in`), in place of the app's number (its time budget applies as well); none:
+    // the app's number.
+    pub static TOOLS_PER_TICK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(4)) };
     // Called with the vault's folder just before a file or folder is renamed, and right after.
     pub static BEFORE_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub static AFTER_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };

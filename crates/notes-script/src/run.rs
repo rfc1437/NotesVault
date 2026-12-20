@@ -350,17 +350,13 @@ impl Run {
             .is_ok()
     }
 
-    /// The next thing the runner told, if any is there; within `wait` where it is given (an
-    /// answer was just sent: the next call of a script that makes many comes at once).
-    pub(crate) fn next(&mut self, wait: Option<Duration>) -> Option<Event> {
-        let rx = self.rx.as_ref()?;
-        match wait {
-            Some(d) => rx.recv_timeout(d).ok(),
-            None => match rx.try_recv() {
-                Ok(e) => Some(e),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Event::Eof),
-            },
+    /// The next thing the runner told, if any is there: never waited for (its reading thread
+    /// wakes the frontend with each).
+    pub(crate) fn next(&mut self) -> Option<Event> {
+        match self.rx.as_ref()?.try_recv() {
+            Ok(e) => Some(e),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Event::Eof),
         }
     }
 
@@ -625,4 +621,29 @@ pub fn worker_path() -> Option<PathBuf> {
     [dir.join(&name), dir.parent()?.join(&name)]
         .into_iter()
         .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frame never waits for the runner (PERFPLAN step 5, D5): with nothing told, `next`
+    /// gives nothing while the runner's side is still there (a wait for it would never end
+    /// here: nothing is ever sent before it gives); what was told comes in its order; the
+    /// runner gone is its end.
+    #[test]
+    fn next_takes_only_what_was_told() {
+        let mut run = Run::failed("s.py".into(), String::new());
+        let (tx, rx) = channel();
+        run.rx = Some(rx);
+        assert!(run.next().is_none());
+        for line in ["one", "two"] {
+            tx.send(Event::Stderr(line.into())).unwrap();
+        }
+        assert!(matches!(run.next(), Some(Event::Stderr(l)) if l == "one"));
+        assert!(matches!(run.next(), Some(Event::Stderr(l)) if l == "two"));
+        assert!(run.next().is_none());
+        drop(tx);
+        assert!(matches!(run.next(), Some(Event::Eof)));
+    }
 }

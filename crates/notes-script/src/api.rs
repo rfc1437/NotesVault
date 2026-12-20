@@ -270,9 +270,9 @@ impl Scripts {
     }
 
     /// Once a frame (`Core::tick`): what the runners told since the last one. What a script
-    /// printed is added to its output, each of its calls is answered (the next one waited
-    /// for a moment, so a script that makes many does not take a frame for each), a script
-    /// that is over is marked so, and what can be shown of the output is (`Run::commit`).
+    /// printed is added to its output, each of its calls is answered (what comes after is
+    /// not waited for: the runner's thread wakes the next frame), a script that is over is
+    /// marked so, and what can be shown of the output is (`Run::commit`).
     pub(crate) fn pump_into(
         &mut self,
         core: &mut Core,
@@ -283,9 +283,10 @@ impl Scripts {
         let until = Instant::now() + BUDGET;
         let seen = out.len();
         for run in self.runs.iter_mut() {
-            let mut wait = None;
+            // (only what the runner told already: its reading thread wakes the frame with each
+            // thing it tells, so nothing is waited for here)
             while run.state == State::Running {
-                let Some(event) = run.next(wait.take()) else {
+                let Some(event) = run.next() else {
                     break;
                 };
                 match event {
@@ -315,12 +316,7 @@ impl Scripts {
                         }
                         match asks(core, run, &call) {
                             Some((kind, what)) => run.ask(kind, what, call),
-                            None => {
-                                answer(core, run, call, docs, out);
-                                if Instant::now() < until {
-                                    wait = Some(Duration::from_millis(2));
-                                }
-                            }
+                            None => answer(core, run, call, docs, out),
                         }
                     }
                     Event::Spawned(child, stdin) => {
@@ -335,7 +331,7 @@ impl Scripts {
                 }
                 // a script that prints without end does not hold the frame: the rest is
                 // taken in by the next one, which is asked for at once
-                if wait.is_none() && Instant::now() >= until && run.state == State::Running {
+                if Instant::now() >= until && run.state == State::Running {
                     out.push(Effect::WakeAfter(Duration::ZERO));
                     break;
                 }

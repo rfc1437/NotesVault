@@ -16,7 +16,9 @@
 use super::*;
 use notes_core::test_hooks::Work;
 
+mod agent;
 mod reference;
+mod tools;
 
 /// The window of the benchmark: 1600 × 1000 points, the left sidebar open.
 const SCREEN: Vec2 = Vec2::new(1600.0, 1000.0);
@@ -565,6 +567,8 @@ fn perf_bench() {
         &[total],
         None,
     );
+    agent::rows(&mut b);
+    tools::rows(&mut b, &dir);
     assert!(b.rows.len() > 30);
 }
 

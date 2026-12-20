@@ -11,8 +11,9 @@ name = "notes_agent"
 
 [features]
 # For the tests of the frontends: an endpoint on this machine that answers what a test wrote
-# for it (`stub`). Never enabled in a release build.
-test-hooks = []
+# for it (`stub`), and the counters and limits of the core's (`notes_core::test_hooks`).
+# Never enabled in a release build.
+test-hooks = ["notes-core/test-hooks"]
 # The tests against a real model (`src/tests/live.rs`): the endpoint opencode is set up with on
 # this machine, read from its settings when they run. Never part of `cargo test`: run them by
 # name, `cargo test -p notes-agent --features live-tests live_ -- --test-threads=1 --nocapture`.

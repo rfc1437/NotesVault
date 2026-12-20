@@ -521,6 +521,8 @@ mod reading_view;
 // Live Preview draws the blocks in sight only too, and its editor wherever it is (PERFPLAN.md,
 // step 3.3)
 mod live_view;
+// the agent's transcript draws the rows in sight only, and sticks to its end (PERFPLAN.md, step 5)
+mod agent_view;
 // the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
 #[cfg(feature = "timing-tests")]
 mod perf_bench;

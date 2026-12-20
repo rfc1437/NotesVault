@@ -33,6 +33,10 @@
 //! zoom) ends egui's motion (`stop`) and brings the view onto the anchor within the new rows
 //! in the same frame.
 //!
+//! A view the user put at the end of the content follows the end. One that sticks to it
+//! (`Ask::stick`, the agent's transcript) is there from its first frame, also while the content
+//! fits, and stays there while the rooms or what is below the rows change.
+//!
 //! Rows are measured a few milliseconds a frame besides (`BUDGET`; a count of rows in a test,
 //! `ROWS`; at least one a frame), once all in sight is,
 //! nearest the view first, in frames asked of egui until all are (not while a button is
@@ -187,6 +191,8 @@ pub(crate) struct Sight {
     drawn: bool,
     /// the user put the view at the end of the content (it follows the end)
     end: bool,
+    /// the view sticks to the end (`Ask::stick`)
+    stick: bool,
     /// the frame (egui's count), the time spent measuring besides what is in sight in it, and
     /// the rows measured so
     spent: (u64, std::time::Duration, usize),
@@ -226,6 +232,10 @@ pub(crate) struct Ask {
     /// rows measured before the scroll area is entered and drawn wherever they are (so that
     /// Tab reaches what it reached)
     pub(crate) near: Vec<usize>,
+    /// the view sticks to the end of the content (the agent's transcript, as egui's
+    /// `stick_to_bottom`): it is at the end from the first frame and while the content fits
+    /// in it, and stays there while the rooms change (a width dragged)
+    pub(crate) stick: bool,
 }
 
 /// The passes egui may draw a frame in (set where the context is made): the rows placed
@@ -361,6 +371,7 @@ impl Sight {
         // (a button let go of in this frame still moves a dragged scroll bar by where it is)
         let held = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
         let len = rows.len();
+        self.stick = ask.stick;
         self.area = self.area.or(ask.area);
         let mut state = self.area.and_then(|id| motion(ui.ctx(), id));
         // (other rooms, from the rows, the width or the zoom: egui's motion ends, the view is
@@ -389,13 +400,21 @@ impl Sight {
         // by the user (`end`; not by a row asked for, nor an anchor that the end holds back): it
         // stays at the end, which the rows above or the thumb of the scroll bar held there do
         // not change)
-        let at_end = bound > 0.0 && o >= bound;
+        // (sticking to the end: also where the content fits in the view, and within a pixel,
+        // as the offset handed is a whole pixel and egui's bound need not be)
+        let at_end = match ask.stick {
+            true => o + 1.0 / ppp >= bound,
+            false => bound > 0.0 && o >= bound,
+        };
         if asked {
             self.end = false;
         } else if !kept {
             self.end = at_end;
         }
-        let bottom = self.end && at_end && !invalid && !moving;
+        // (sticking to the end, a view left at the end stays there, however the length egui
+        // kept for it changed since: what is below the rows, the rows above, the width)
+        let bottom =
+            self.end && (at_end || (ask.stick && kept)) && (!invalid || ask.stick) && !moving;
         let located = len > 0 && row.is_none() && !bottom && !kept;
         if len == 0 {
             self.anchor = None;
@@ -623,7 +642,7 @@ impl Sight {
         let moved = out.state.unclamped_offset().y;
         if moved != plan.used {
             let max = out.content_size.y - out.inner_rect.height();
-            self.end = max > 0.0 && moved >= max;
+            self.end = (max > 0.0 || self.stick) && moved >= max;
         }
         let above = self.anchor.as_ref().is_some_and(|a| a.within < 0);
         let anew = moved_head && (above || (first && plan.located));

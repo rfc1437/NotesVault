@@ -10,6 +10,9 @@ use notes_agent::message::{self, Slash};
 use notes_agent::{Change, Effort, Endpoint, Item, KeyState, Kind, Models, Reach, State, Tested};
 use notes_core::agent::Answer;
 
+pub(crate) mod transcript;
+use transcript::Row;
+
 /// How many names a completion of the input field lists.
 const COMPLETIONS: usize = 8;
 
@@ -74,6 +77,8 @@ pub(crate) struct AgentUi {
     /// page is opened and where a setting of the browser changed (`look_again`)
     #[cfg(target_os = "linux")]
     web_rows: Option<notes_web::ladybird::Rows>,
+    /// the view of the session's transcript, by window and scroll area (the sidebar, a tab)
+    transcripts: HashMap<(egui::ViewportId, Id), transcript::Transcript>,
 }
 
 /// A search engine as it is typed on the settings page: added to the list, or put in place
@@ -88,6 +93,25 @@ struct EngineForm {
 }
 
 impl AgentUi {
+    /// Whether the tool at `item` of the session is unfolded (a test's).
+    #[cfg(test)]
+    pub(crate) fn is_open(&self, item: usize) -> bool {
+        self.open.contains(&item)
+    }
+
+    /// The rows of the transcript drawn last, and how many there are (a test's).
+    #[cfg(test)]
+    pub(crate) fn transcript_drawn(&self) -> (Vec<usize>, usize) {
+        let t = self.transcripts.values().next().expect("drawn");
+        (t.rest.drawn(), t.rest.len())
+    }
+
+    /// The scroll area of the transcript drawn last (a test's).
+    #[cfg(test)]
+    pub(crate) fn transcript_area(&self) -> Option<Id> {
+        self.transcripts.values().find_map(|t| t.sight.area())
+    }
+
     /// The page of the agent in the settings was shown, and holds its fields still.
     pub(crate) fn settings_shown(&self) -> bool {
         self.form.is_some()
@@ -562,16 +586,40 @@ impl App {
             });
         });
 
-        // ---- the session ----
+        // ---- the session: the rows in sight (`transcript`) ----
         let mut clicks = vec![];
         let last_text = session
             .items
             .iter()
             .rposition(|i| matches!(i, Item::Text(_)));
+        let resolve = |t: &str| self.core.vault.resolve(t);
+        let edits = |i: usize| !running && agent.can_resend(i);
+        let how = transcript::How {
+            items: &session.items,
+            session: &session.id,
+            p,
+            size,
+            vault,
+            resolve: &resolve,
+            texts: &self.core.vault,
+            edits: &edits,
+            running,
+        };
+        let rows = transcript::rows(&session.items, last_text, running);
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt(("agent session", wide)).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
-                let width = if wide { 760.0f32.min(ui.available_width() - 32.0) } else { ui.available_width() - 6.0 };
-                let side = if wide { ((ui.available_width() - width) / 2.0).max(8.0) } else { 0.0 };
+            let ppp = ui.ctx().pixels_per_point();
+            let avail = sight::inner_width(ui, ppp);
+            let width = if wide { 760.0f32.min(avail - 32.0) } else { avail - 6.0 };
+            let side = if wide { ((avail - width) / 2.0).max(8.0) } else { 0.0 };
+            let mut column = (**ui.style()).clone();
+            column.spacing.item_spacing.y = 2.0;
+            let salt = ("agent session", wide);
+            let area = ui.make_persistent_id(egui::IdSalt::new(salt));
+            let mut kept = st.transcripts.remove(&(ui.ctx().viewport_id(), area)).unwrap_or_default();
+            let transcript::Transcript { sight, rest } = &mut kept;
+            let plan = rest.begin(sight, ui, &how, &rows, (width, &column), area);
+            let scroll = egui::ScrollArea::vertical().id_salt(salt).auto_shrink(false);
+            sight.show(ui, plan, scroll, |ui, plan| {
                 ui.horizontal_top(|ui| {
                     ui.add_space(side);
                     ui.vertical(|ui| {
@@ -581,45 +629,46 @@ impl App {
                             ui.add_space(12.0);
                             ui.label(RichText::new(tr("Ask the agent about your vault, or let it change notes for you. It asks before it changes anything.")).color(p.muted));
                         }
-                        let markdown = |ui: &mut egui::Ui, text: &str, clicks: &mut Vec<Click>| {
-                            let lines: Vec<&str> = text.split('\n').collect();
-                            let resolve = |t: &str| self.core.vault.resolve(t);
-                            let rx = Rx { lines: &lines, ..Rx::new(p, size, vault, &resolve, &self.core.vault) };
-                            md::render(ui, &lines, 0, &rx, clicks);
-                        };
-                        for (i, item) in session.items.iter().enumerate() {
-                            match item {
+                        rest.rows(ui, plan, &how, &rows, (width, &column), |ui, row| {
+                            let i = match row {
+                                Row::Done(i) => {
+                                    // what is done with an answer: of the last one, once it is whole
+                                    let Some(Item::Text(said)) = session.items.get(i) else { return };
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button(tr("Copy")).clicked() {
+                                            ui.ctx().copy_text(said.trim().to_string());
+                                        }
+                                        if ui.small_button(tr("Insert into note")).on_hover_text(tr("Into the note shown, after the line your cursor is in; at its end where it has none")).clicked() {
+                                            cmd(acts, Command::AgentInsert { at: cursor_at });
+                                        }
+                                        if ui.small_button(tr("Retry")).on_hover_text(tr("Ask again for this answer")).clicked() {
+                                            cmd(acts, Command::AgentRetry);
+                                        }
+                                    });
+                                    return;
+                                }
+                                Row::Item(i) => i,
+                            };
+                            let markdown = |ui: &mut egui::Ui, text: &str, clicks: &mut Vec<Click>| {
+                                how.markdown(text, |rx| md::render(ui, rx.lines, 0, rx, clicks));
+                            };
+                            match &session.items[i] {
                                 Item::User(said) => {
-                                    ui.add_space(8.0);
-                                    egui::Frame::new().fill(p.hover).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                    ui.add_space(transcript::USER_SPACE.0);
+                                    transcript::user_frame(p).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.label(RichText::new(said).size(size));
+                                        let (text, edit) = transcript::user_texts(said, size, p);
+                                        ui.label(text);
                                         // (changed and sent again: what came after it goes)
-                                        if !running && agent.can_resend(i) && ui.add(egui::Label::new(RichText::new(tr("Edit")).size(11.5).color(p.faint)).sense(Sense::click())).on_hover_text(tr("Change this message and send it again: what came after it is replaced")).clicked() {
+                                        if edits(i) && ui.add(egui::Label::new(edit).sense(Sense::click())).on_hover_text(tr("Change this message and send it again: what came after it is replaced")).clicked() {
                                             (st.editing, st.input, st.focus) = (Some(i), said.clone(), true);
                                         }
                                     });
-                                    ui.add_space(4.0);
+                                    ui.add_space(transcript::USER_SPACE.1);
                                 }
-                                Item::Text(said) => {
-                                    markdown(ui, said, &mut clicks);
-                                    // what is done with an answer: of the last one, once it is whole
-                                    if Some(i) == last_text && !running {
-                                        ui.horizontal(|ui| {
-                                            if ui.small_button(tr("Copy")).clicked() {
-                                                ui.ctx().copy_text(said.trim().to_string());
-                                            }
-                                            if ui.small_button(tr("Insert into note")).on_hover_text(tr("Into the note shown, after the line your cursor is in; at its end where it has none")).clicked() {
-                                                cmd(acts, Command::AgentInsert { at: cursor_at });
-                                            }
-                                            if ui.small_button(tr("Retry")).on_hover_text(tr("Ask again for this answer")).clicked() {
-                                                cmd(acts, Command::AgentRetry);
-                                            }
-                                        });
-                                    }
-                                }
+                                Item::Text(said) => markdown(ui, said, &mut clicks),
                                 Item::Note(said) => {
-                                    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                    transcript::note_frame(p).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         markdown(ui, said, &mut clicks);
                                     });
@@ -662,7 +711,7 @@ impl App {
                                     }
                                 }
                             }
-                        }
+                        });
                         // what the agent asks before it changes the vault
                         if let Some(asking) = &session.asking {
                             ui.add_space(8.0);
@@ -749,9 +798,11 @@ impl App {
                             _ => {}
                         }
                         ui.add_space(16.0);
+                        plan.tail(ui);
                     });
                 });
             });
+            st.transcripts.insert((ui.ctx().viewport_id(), area), kept);
         });
         for c in clicks {
             match c {

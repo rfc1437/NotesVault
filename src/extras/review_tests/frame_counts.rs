@@ -779,3 +779,37 @@ fn a_chart_is_laid_out_once() {
     assert!(app.left_w < left, "the sidebar was dragged");
     assert_eq!(before.since().chart_layouts, 0);
 }
+
+/// A frame lays out the messages of the agent's transcript that are visible, not all of them
+/// (PERFPLAN step 5, A5): of 400, those in the right sidebar's view, at rest; and measures
+/// none at rest.
+#[test]
+fn a_frame_lays_out_the_visible_messages_only() {
+    use crate::agent::transcript::{DRAWN, MEASURED};
+    let _still = Still::new();
+    let (_vault, mut app) = Vault::open("counts-transcript", &[("A.md", b"a")]);
+    let agent = notes_agent::agent_mut(&mut app.core).unwrap();
+    agent.session.items = (0..400)
+        .map(|i| match i % 2 {
+            0 => notes_agent::Item::User(format!("Question {i} about the orchard")),
+            _ => notes_agent::Item::Text(format!("Answer {i}: the **apple** and a [[link]].")),
+        })
+        .collect();
+    (app.right, app.right_view) = (true, RightView::Agent);
+    let ctx = egui::Context::default();
+    // (measured whole: the frames egui asks for)
+    at_rest(&mut app, &ctx, 100);
+    let (drawn, measured, before) = (DRAWN.get(), MEASURED.get(), Work::now());
+    for _ in 0..2 {
+        window_frame(&mut app, &ctx, vec![]);
+    }
+    let (drawn, measured, work) = (
+        DRAWN.get() - drawn,
+        MEASURED.get() - measured,
+        before.since(),
+    );
+    assert!(drawn <= 2 * 30, "{drawn} rows drawn in 2 frames at rest");
+    assert!(drawn >= 2 * 5, "{drawn}");
+    assert!(work.blocks <= 2 * 30, "{work:?}");
+    assert_eq!(measured, 0);
+}

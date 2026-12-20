@@ -385,6 +385,11 @@ pub type Pictures<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// a hover preview show. Nothing that draws reads a file.
 pub trait Texts {
     fn text(&self, rel: &Path) -> Option<&str>;
+    /// Which text the note at `rel` holds (`Note::rev`): another number with every text it
+    /// takes, an edit not saved yet too.
+    fn rev(&self, _: &Path) -> Option<u64> {
+        None
+    }
 }
 
 /// A note as the vault holds it now (with an edit that is not saved yet), an open canvas or
@@ -394,6 +399,10 @@ impl Texts for notes_core::vault::Vault {
         self.note(rel)
             .map(|n| n.text.as_str())
             .or_else(|| self.known().get(rel).map(String::as_str))
+    }
+
+    fn rev(&self, rel: &Path) -> Option<u64> {
+        self.note(rel).map(|n| n.rev)
     }
 }
 
@@ -481,7 +490,7 @@ pub fn set_find(q: &str) {
     });
 }
 
-fn find_q() -> String {
+pub(crate) fn find_q() -> String {
     FIND.with(|f| f.borrow().to_lowercase())
 }
 

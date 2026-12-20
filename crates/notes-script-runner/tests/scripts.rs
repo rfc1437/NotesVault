@@ -1196,3 +1196,62 @@ except TypeError as e:
     app.run(Command::StopScript(Some(rel.into())));
     assert_eq!(app.shown(rel), (String::new(), State::Stopped));
 }
+
+/// The frame takes only what the runner told already, never waits for more (PERFPLAN step 5,
+/// D5: `Run::next` cannot wait), and is woken by the runner's thread for everything it tells:
+/// a script of many calls, its frames driven by those wakes alone (and by the frames the pump
+/// asks for, `Effect::WakeAfter`), ends with its output in order, and its end wakes the frame.
+#[test]
+fn a_script_wakes_the_frame_and_is_never_waited_for() {
+    use std::sync::{Condvar, Mutex};
+    static WOKEN: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+    fn wake() {
+        *WOKEN.0.lock().unwrap() += 1;
+        WOKEN.1.notify_all();
+    }
+    let mut app = App::new("wakes", NOTES);
+    app.core.wake = wake;
+    let rel = "Scripts/many.py";
+    let p = app.root.join("V").join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(
+        p,
+        "import vault\nfor i in range(200):\n    print(i, vault.read(\"Ideas.md\")[:2])\nprint(\"end\")\n",
+    )
+    .unwrap();
+    app.core.rescan(&mut app.docs);
+    app.run(Command::RunScript(Some(rel.into())));
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut frames = 0;
+    loop {
+        let seen = *WOKEN.0.lock().unwrap();
+        let fx = app.core.tick(Instant::now(), &mut app.docs);
+        frames += 1;
+        if app.shown(rel).1 != State::Running {
+            break;
+        }
+        // (the next frame: when the runner wakes it, or when the pump asked for one)
+        let after = (fx.iter())
+            .filter_map(|e| match e {
+                Effect::WakeAfter(d) => Some(*d),
+                _ => None,
+            })
+            .min();
+        let patience = until.saturating_duration_since(Instant::now());
+        let woken = WOKEN.0.lock().unwrap();
+        let (_woken, waited) = WOKEN
+            .1
+            .wait_timeout_while(woken, after.unwrap_or(patience).min(patience), |n| {
+                *n == seen
+            })
+            .unwrap();
+        assert!(
+            after.is_some() || !waited.timed_out(),
+            "the frame was not woken: {:?}",
+            app.shown(rel)
+        );
+    }
+    let want: String = (0..200).map(|i| format!("{i} An\n")).collect::<String>() + "end\n";
+    assert_eq!(app.shown(rel), (want, State::Done));
+    assert!(frames > 1);
+}

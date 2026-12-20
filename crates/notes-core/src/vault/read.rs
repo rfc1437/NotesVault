@@ -7,6 +7,32 @@ use super::{ALIASES, LINKS, NAMES, TAGS, Vault};
 /// line of the note, and the line as it is shown (`Vault::search_lines`).
 pub type SearchLines = Vec<(usize, Vec<(usize, String)>)>;
 
+/// The notes of `notes` (name, text) that a search for `q` (lower case) finds, as
+/// `Vault::search_lines` gives them.
+pub(super) fn lines_of<'a>(
+    q: &str,
+    notes: impl Iterator<Item = (&'a str, &'a str)>,
+) -> SearchLines {
+    let needle = super::Needle::new(q);
+    let mut found = vec![];
+    for (i, (name, text)) in notes.enumerate() {
+        // (a line that has the query is in a text that has it)
+        let hits: Vec<(usize, String)> = if needle.in_text(text) {
+            text.split('\n')
+                .enumerate()
+                .filter(|(_, l)| needle.in_text(l))
+                .map(|(k, l)| (k, l.trim().chars().take(140).collect()))
+                .collect()
+        } else {
+            vec![]
+        };
+        if !hits.is_empty() || needle.in_text(name) {
+            found.push((i, hits));
+        }
+    }
+    found
+}
+
 /// What a link of a note means (`Vault::outgoing`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkTo {
@@ -418,37 +444,34 @@ impl Vault {
     /// As `search_hits`, each matching line with the line of the note it is (from 0): for a
     /// frontend that opens the note there. Every matching line, not only the first three.
     pub fn search_lines(&self, q: &str) -> Rc<SearchLines> {
-        let mut cache = self.lines_cache.borrow_mut();
-        if let Some((made, query, found)) = &*cache
-            && *made == self.made_from()
-            && query == q
-        {
-            return found.clone();
+        if let Some(found) = self.lines_kept(q) {
+            return found;
         }
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::LINE_SEARCHES.with(|n| n.set(n.get() + 1));
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::bump(&crate::test_hooks::VAULT_SCANS);
-        let needle = super::Needle::new(q);
-        let mut found = vec![];
-        for (i, n) in self.notes.iter().enumerate() {
-            // (a line that has the query is in a text that has it)
-            let hits: Vec<(usize, String)> = if needle.in_text(&n.text) {
-                n.text
-                    .split('\n')
-                    .enumerate()
-                    .filter(|(_, l)| needle.in_text(l))
-                    .map(|(k, l)| (k, l.trim().chars().take(140).collect()))
-                    .collect()
-            } else {
-                vec![]
-            };
-            if !hits.is_empty() || needle.in_text(&n.name) {
-                found.push((i, hits));
+        let found = lines_of(q, self.notes.iter().map(|n| (&*n.name, &*n.text)));
+        self.keep_lines(self.made_from(), q, found)
+    }
+    /// What `search_lines` gives for `q` where it is known for this state of the vault,
+    /// without searching.
+    pub fn lines_kept(&self, q: &str) -> Option<Rc<SearchLines>> {
+        match &*self.lines_cache.borrow() {
+            Some((made, query, found)) if *made == self.made_from() && query == q => {
+                Some(found.clone())
             }
+            _ => None,
         }
+    }
+    /// `found`, what a search for `q` found in the notes as they were in the state `made`
+    /// (`Texts::search_lines`, on another thread), is what `search_lines` gives from now on,
+    /// where the vault is still in that state.
+    pub fn keep_lines(&self, made: super::Made, q: &str, found: SearchLines) -> Rc<SearchLines> {
         let found = Rc::new(found);
-        *cache = Some((self.made_from(), q.to_string(), found.clone()));
+        if made == self.made_from() {
+            *self.lines_cache.borrow_mut() = Some((made, q.to_string(), found.clone()));
+        }
         found
     }
     /// Every tag of the notes (lower case), with how often they carry it.

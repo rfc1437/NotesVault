@@ -426,7 +426,30 @@ enum Pending {
     WebAsk(tools::WebCall),
     /// the page the web's host loads under this ticket (`notes_core::web::Host::ask`)
     Web { ticket: u64, call: tools::WebCall },
+    /// the lines of the query `q` (lower case), searched on a thread of its own in the notes
+    /// as they were in the state `made` (`Agent::search`): what it found, and the answer
+    Search {
+        made: notes_core::vault::Made,
+        q: String,
+        found: Receiver<(notes_core::vault::SearchLines, String)>,
+    },
 }
+
+/// Another of the tools the model called may be answered in this frame (`Agent::take_in`):
+/// `called` are, since `start`; a frame answers at most `TOOLS_PER_FRAME` (a test sets
+/// another number, `test_hooks::TOOLS_PER_TICK`) and spends about 4 ms on them.
+fn tools_within(called: usize, start: Instant) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    let most = notes_core::test_hooks::TOOLS_PER_TICK
+        .get()
+        .unwrap_or(TOOLS_PER_FRAME);
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let most = TOOLS_PER_FRAME;
+    called < most && start.elapsed() < Duration::from_millis(4)
+}
+
+/// How many of the tools the model called a frame answers at most (`tools_within`).
+const TOOLS_PER_FRAME: usize = 4;
 
 /// The agent of the open vault: what a core holds as its `notes_core::agent::Host`.
 ///
@@ -487,6 +510,9 @@ pub struct Agent {
     orphans: Vec<PathBuf>,
     /// what a turn that is over asked git to read: wanted no more, said with the next frame
     unread: Vec<u64>,
+    /// the notes as its last search of the turn read them (`Vault::texts`): the next copies
+    /// only those changed since
+    texts: Option<notes_core::vault::Texts>,
     /// the same of the pages it asked the web's host for
     unloaded: Vec<u64>,
     /// the page of the web loaded last in the session, under the address it was asked
@@ -987,7 +1013,7 @@ impl Agent {
     /// The turn that runs is over as `state` says: nothing of it goes on, and code it ran
     /// is ended with the next frame.
     fn end_turn(&mut self, state: State) {
-        (self.turn, self.compacting, self.unsaved) = (None, None, true);
+        (self.turn, self.compacting, self.unsaved, self.texts) = (None, None, true, None);
         match self.pending.take() {
             Some(Pending::Python { key, .. }) => self.orphans.push(key),
             Some(
@@ -1209,7 +1235,8 @@ impl Agent {
                 | Pending::GitPlan { .. }
                 | Pending::EditCheck { .. }
                 | Pending::Git { .. }
-                | Pending::Web { .. }),
+                | Pending::Web { .. }
+                | Pending::Search { .. }),
             ) => self.pending = Some(waiting),
             Some(Pending::Python { key, code }) => {
                 let verdict = match answer {
@@ -1470,12 +1497,61 @@ impl Agent {
                     self.run_python(code.to_string(), core)
                 }
             },
+            "search" => self.search(&args, core),
             name if tools::is_git(name) => self.git(name, &args, core, docs, out),
             name if tools::is_web(name) => self.web(name, &args, core),
             _ => {
                 let given = tools::run(core, docs, &name, &args);
                 self.answer_tool(given);
             }
+        }
+    }
+
+    /// The model searches the vault with `args`: answered at once where the vault's search
+    /// for the query is known for its state (`Vault::lines_kept`), else searched on a thread
+    /// of its own and answered in a later frame (`watch`) — a search of every note is no
+    /// work for a frame. It gives what `tools::run` gives, of the notes as they were at the
+    /// call.
+    fn search(&mut self, args: &Map<String, Value>, core: &Core) {
+        let asked = tools::search_args(args).and_then(|(query, within, limit)| {
+            Ok((tools::search_query(query)?, query, within, limit))
+        });
+        let (q, query, within, limit) = match asked {
+            Ok(asked) => asked,
+            Err(refused) => return self.answer_tool(Err(refused)),
+        };
+        if core.vault.lines_kept(&q).is_some() {
+            return self.answer_tool(tools::run(core, &(), "search", args));
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        notes_core::test_hooks::bump(&notes_core::test_hooks::VAULT_SCANS);
+        let texts = core.vault.texts(self.texts.take());
+        self.texts = Some(texts.clone());
+        let (tx, found) = channel();
+        let (wanted, query, within) = (q.clone(), query.to_string(), within.map(str::to_string));
+        let wake = core.wake;
+        let started = std::thread::Builder::new()
+            .name("notes-agent-search".into())
+            .spawn(move || {
+                let lines = texts.search_lines(&wanted);
+                let found = lines
+                    .iter()
+                    .filter_map(|(i, hits)| Some((texts.rel(*i)?, hits)));
+                // (bounded where it is answered, by the limits of the settings there: those
+                // in force are of the thread the core runs on)
+                let text = tools::search_text(found, &query, within.as_deref(), limit);
+                let _ = tx.send((lines, text));
+                wake();
+            });
+        match started {
+            Ok(_) => {
+                self.pending = Some(Pending::Search {
+                    made: core.vault.made_from(),
+                    q,
+                    found,
+                })
+            }
+            Err(e) => self.answer_tool(Err(format!("The search could not be started: {e}"))),
         }
     }
 
@@ -1942,6 +2018,21 @@ impl Agent {
     /// printed), or it waits for the user (the session asks them), or it runs on.
     fn watch(&mut self, core: &mut Core) {
         match &self.pending {
+            Some(Pending::Search { made, q, found }) => {
+                match found.try_recv() {
+                    Ok((lines, text)) => {
+                        // (kept, where the vault is still as it was searched)
+                        core.vault.keep_lines(*made, q, lines);
+                        // (bounded as `tools::run` bounds it)
+                        self.answer_tool(Ok(tools::bounded(text)));
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        self.answer_tool(Err("The search ended without a result.".into()))
+                    }
+                }
+                return;
+            }
             Some(Pending::GitRead { ticket }) => {
                 if let Some(read) = core.git_take_read(*ticket) {
                     self.answer_tool(read);
@@ -2160,14 +2251,29 @@ impl Agent {
         {
             self.summarised(summary, done.then, done.at, core);
         }
+        // (the frame's budget for tools begins before a tool that waited is answered: that may
+        // write, `checked`)
+        let (start, waited) = (Instant::now(), self.pending.is_some());
         self.planned(core, docs, out);
         self.checked(core, docs, out);
         self.watch(core);
-        // (one tool at a time: the next thing the turn tells waits for the answer to this one)
-        while self.pending.is_none()
-            && let Some(up) = self.turn.as_ref().and_then(turn::Turn::next)
-        {
+        // (one tool at a time: the next thing the turn tells waits for the answer to this one;
+        // as many as `tools_within` allows a frame, one that waited and is answered now among
+        // them, the next frame asked for at once after)
+        let mut called = usize::from(waited && self.pending.is_none());
+        while self.pending.is_none() {
+            if called > 0 && !tools_within(called, start) {
+                if self.turn.is_some() {
+                    out.push(Effect::WakeAfter(Duration::ZERO));
+                }
+                break;
+            }
+            let Some(up) = self.turn.as_ref().and_then(turn::Turn::next) else {
+                break;
+            };
+            let call = matches!(up, turn::Up::Call { .. });
             self.take(up, core, now, docs, out);
+            called += usize::from(call);
         }
         if self.running() {
             if self.session.asking.is_some() || self.session.input.is_some() {

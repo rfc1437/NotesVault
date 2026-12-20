@@ -445,7 +445,7 @@ fn carried(old: &[u64], uids: &[u64], new: &[u64], next: &mut u64) -> Vec<u64> {
 /// Whether the block `b` may hold something that takes the keyboard's focus (a link, a tag, a
 /// fold's arrow, a checkbox, what an embed shows): drawn next to the one that has it, so that
 /// Tab and Shift+Tab reach what they reached. (More rather than fewer.)
-fn takes_focus(b: &Block, rx: &Rx) -> bool {
+pub(crate) fn takes_focus(b: &Block, rx: &Rx) -> bool {
     let links = |s: &str| {
         (spans(strip_block_id(s)).iter())
             .any(|sp| matches!(sp, Span::Wiki(..) | Span::Url(..) | Span::Tag(_)))
@@ -629,6 +629,7 @@ impl Kept {
             area: Some(area),
             invalid,
             near,
+            stick: false,
         };
         sight.begin(ui, &mut rows, ask)
     }

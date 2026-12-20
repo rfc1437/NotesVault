@@ -721,12 +721,10 @@ pub fn run(
 ) -> Result<String, Refused> {
     let text = match name {
         "glob" => glob(core, text_arg(args, "pattern")?),
-        "search" => search(
-            core,
-            text_arg(args, "query")?,
-            opt_text(args, "path")?,
-            opt_count(args, "limit")?,
-        )?,
+        "search" => {
+            let (query, within, limit) = search_args(args)?;
+            search(core, query, within, limit)?
+        }
         "read" => read(
             core,
             docs,
@@ -866,9 +864,46 @@ fn search(
     within: Option<&str>,
     limit: Option<usize>,
 ) -> Result<String, Refused> {
+    let q = search_query(query)?;
+    let found = core.vault.search_lines(&q);
+    let notes = core.vault.notes();
+    Ok(search_text(
+        found
+            .iter()
+            .filter_map(|(i, hits)| Some((notes.get(*i)?.rel.as_path(), hits))),
+        query,
+        within,
+        limit,
+    ))
+}
+
+/// What `search` asks the vault for (lower case), where `args` ask for a search.
+pub fn search_query(query: &str) -> Result<String, Refused> {
     if query.trim().is_empty() {
         return Err("The query is empty.".into());
     }
+    Ok(query.to_lowercase())
+}
+
+/// The arguments of `search`: the query, where to stay, how many lines.
+pub fn search_args(
+    args: &Map<String, Value>,
+) -> Result<(&str, Option<&str>, Option<usize>), Refused> {
+    Ok((
+        text_arg(args, "query")?,
+        opt_text(args, "path")?,
+        opt_count(args, "limit")?,
+    ))
+}
+
+/// What `search` answers for `query`, of what the vault's search found (`Vault::search_lines`):
+/// each note found by its path.
+pub fn search_text<'a>(
+    found: impl Iterator<Item = (&'a Path, &'a Vec<(usize, String)>)>,
+    query: &str,
+    within: Option<&str>,
+    limit: Option<usize>,
+) -> String {
     let limit = limit.unwrap_or(SEARCH_LINES).clamp(1, MAX_SEARCH_LINES);
     // (a folder, or a pattern as `glob` takes it)
     let within = within
@@ -885,13 +920,12 @@ fn search(
                     .is_some_and(|rest| rest.starts_with('/'))
         }
     };
-    let found = core.vault.search_lines(&query.to_lowercase());
-    let notes = core.vault.notes();
     let (mut lines, mut more) = (vec![], 0usize);
-    for (i, hits) in found.iter() {
-        let Some(path) = notes.get(*i).map(|n| rel_str(&n.rel)).filter(|p| stays(p)) else {
+    for (rel, hits) in found {
+        let path = rel_str(rel);
+        if !stays(&path) {
             continue;
-        };
+        }
         // (found by its name alone: the note itself is the hit)
         let hits: Vec<String> = if hits.is_empty() {
             vec![path.clone()]
@@ -909,7 +943,7 @@ fn search(
         }
     }
     if lines.is_empty() {
-        return Ok(format!("Nothing contains “{query}”.\n"));
+        return format!("Nothing contains “{query}”.\n");
     }
     let mut text = lines.join("\n") + "\n";
     if more > 0 {
@@ -917,7 +951,7 @@ fn search(
             "[{more} more lines: raise `limit`, or stay in a folder with `path`.]\n"
         ));
     }
-    Ok(text)
+    text
 }
 
 /// How much of what `read` may give is left for what it says after the lines.
