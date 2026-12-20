@@ -22,3 +22,5 @@ Thumbs.db
 # The Apple developer team that signs the app (apple/release.bash reads it): one line,
 # DEVELOPMENT_TEAM=<team id>. Each builder's own, so not in the repository.
 /apple/team.local
+# The settings of a builder for packaging/release-macos.sh (SIGN_IDENTITY, NOTARY_PROFILE)
+/.env

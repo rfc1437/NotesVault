@@ -15,8 +15,22 @@
 #   NOTARY_PROFILE keychain profile for `xcrun notarytool` (see `notarytool store-credentials`);
 #                  when set, the DMG is notarized and stapled.
 #   UNIVERSAL=1    build arm64 + x86_64 and merge them (needs rustup with both targets).
+#   INSTALL_DIR    put the signed app into this folder (in place of an older one there) and
+#                  stop: no disk image, no notarization, nothing in dist/. This is what
+#                  packaging/install-macos.sh runs.
+# They may stand in a file `.env` in the project's folder as well (NAME=value, a line each;
+# not in the repository). What is given on the command line comes first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+if [[ -f .env ]]; then
+    given=$(export -p)
+    set -a
+    # shellcheck disable=SC1091
+    source .env
+    set +a
+    eval "$given"
+fi
 
 APP_NAME="NotesVault"
 APP_TITLE="Notes Vault"
@@ -178,6 +192,19 @@ done
 codesign --verify --strict "$APP/Contents/MacOS/$TUI_BIN"
 codesign --verify --strict "$APP/Contents/MacOS/$SCRIPT_BIN"
 codesign --verify --strict "$APP"
+
+if [[ -n "${INSTALL_DIR:-}" ]]; then
+    echo "==> Installing into $INSTALL_DIR"
+    mkdir -p "$INSTALL_DIR"
+    # the new app is whole in the folder before the old one goes (ditto keeps the signature)
+    rm -rf "$INSTALL_DIR/.$APP_NAME.app.new"
+    ditto "$APP" "$INSTALL_DIR/.$APP_NAME.app.new"
+    rm -rf "$INSTALL_DIR/$APP_NAME.app"
+    mv "$INSTALL_DIR/.$APP_NAME.app.new" "$INSTALL_DIR/$APP_NAME.app"
+    rm -rf "$WORK"
+    echo "==> Done: $INSTALL_DIR/$APP_NAME.app"
+    exit 0
+fi
 
 echo "==> Creating $DMG"
 STAGE="$WORK/dmg"

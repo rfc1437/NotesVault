@@ -350,6 +350,15 @@ cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 run `cargo build` (with the same profile) once, and again after changing
 `crates/notes-script-runner` or `crates/notes-script`.
 
+To install what you built on your own machine, as an app the system knows, each system has a
+script that builds the release and puts it in place (run it again to update):
+
+| System | Script | Installs into |
+| --- | --- | --- |
+| macOS | [`packaging/install-macos.sh`](#release-macos) | `~/Applications/NotesVault.app`, with an ad-hoc signature (no Apple developer account needed) |
+| Windows | [`packaging\install-windows.ps1`](#release-windows) | `%LOCALAPPDATA%\Programs\NotesVault`, with a Start menu shortcut |
+| Linux | [`packaging/install-linux.sh`](#release-linux) | `~/.local`, with an entry in the app launcher |
+
 ### iPhone and iPad
 
 A native app for iPhone and iPad over the same core. It is built, passes its tests in the
@@ -427,6 +436,17 @@ Options (environment variables):
 - `NOTARY_PROFILE=<profile>`: notarize and staple the DMG (run `xcrun notarytool store-credentials` first).
 - `UNIVERSAL=1`: build for Apple silicon and Intel and merge them (needs
   `rustup target add x86_64-apple-darwin aarch64-apple-darwin`).
+- These may stand in a file `.env` in the project's folder (`NAME=value`, a line each; not in
+  the repository), so they need not be typed. What the command line gives comes first:
+  `SIGN_IDENTITY=- packaging/release-macos.sh` makes an ad-hoc build all the same.
+
+To install or update the app on the Mac it is built on, without the disk image:
+
+```sh
+packaging/install-macos.sh
+```
+
+See [Install and run](docs/getting-started/install-and-run.md#install-from-the-project-folder-macos).
 
 ## Release (Windows)
 

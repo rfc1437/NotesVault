@@ -22,6 +22,19 @@ core, settings and vault list:
   project folder. The [README](../../README.md#build-and-run) lists what Linux needs to build
   and how the release packages are made.
 
+### Install from the project folder (macOS)
+
+```sh
+packaging/install-macos.sh
+```
+
+This builds the app as `release-macos.sh` does (after it nothing is compiled again) and puts
+`NotesVault.app` into `~/Applications`, in place of an older one there. No disk image is made.
+The app gets an ad-hoc signature, so nothing waits for Apple's notary service, and it runs on
+this Mac only. Run it again after changes to update. Option (environment variable):
+
+- `INSTALL_DIR=<folder>`: install into another folder than `~/Applications`.
+
 ### Install from the project folder (Windows)
 
 ```powershell
