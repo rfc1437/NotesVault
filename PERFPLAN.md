@@ -13,7 +13,7 @@ stand.
 
 ## Where it stands
 
-As of 2026-12-20, commit `1300b5a`. Read this first when the work is taken up again, on
+As of 2026-12-20, after step 6 (see `git log`). Read this first when the work is taken up again, on
 this machine or another.
 
 | Step | State | Commit |
