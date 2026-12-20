@@ -741,3 +741,85 @@ fn a_recent_entry_opens_its_file_in_its_own_vault() {
         (Some(v.0.clone()), Some("A.md".into()))
     );
 }
+
+/// File ▸ Open Recent is rebuilt without asking the disk anything (PERFPLAN.md, step 4.4): a
+/// file of the open vault is listed where the vault lists it, one of another vault as the
+/// start found it.
+#[test]
+fn rebuilding_the_recent_menu_asks_the_disk_nothing() {
+    let (other, _) = Vault::open("recent-menu-other", &[("O.md", b"o")]);
+    let (v, mut app) = Vault::open("recent-menu", &[("A.md", b"a"), ("B.md", b"b")]);
+    app.core.vaults = vec![v.0.clone(), other.0.clone()];
+    assert!(app.switch_vault(other.0.clone()));
+    app.open("O.md".into(), false);
+    assert!(app.switch_vault(v.0.clone()));
+    app.open("A.md".into(), false);
+    app.open("B.md".into(), false);
+    fs::remove_file(other.0.join("O.md")).unwrap();
+    fs::remove_file(v.0.join("A.md")).unwrap();
+    let names = |app: &App| {
+        let before = notes_core::test_hooks::Work::now();
+        app.update_recent_menu();
+        let items = app.recent_items();
+        let work = before.since();
+        assert_eq!(work.file_calls(), 0, "{work:?}");
+        items.into_iter().map(|(_, n)| n).collect::<Vec<_>>()
+    };
+    // removed meanwhile: still listed, as nothing was asked
+    assert_eq!(names(&app), ["B", "A", "O"]);
+    // the open vault read again no longer lists its file
+    app.rescan();
+    assert_eq!(names(&app), ["B", "O"]);
+}
+
+/// A recent file removed since the menu was made is found missing when it is picked: it is
+/// said, and nothing is opened, in the open vault, another one and one inside it. A file that
+/// is there opens as before.
+#[test]
+fn a_recent_file_removed_meanwhile_says_so_and_opens_nothing() {
+    let (other, _) = Vault::open("recent-gone-other", &[("O.md", b"o")]);
+    let (v, mut app) = Vault::open(
+        "recent-gone",
+        &[("A.md", b"a"), ("B.md", b"b"), ("C.md", b"c")],
+    );
+    let inner = v.0.join("sub");
+    fs::create_dir(&inner).unwrap();
+    fs::write(inner.join("N.md"), "n").unwrap();
+    app.core.vaults = vec![v.0.clone(), inner.clone(), other.0.clone()];
+    for (vault, rel) in [(&other.0, "O.md"), (&inner, "N.md"), (&v.0, "A.md")] {
+        assert!(app.switch_vault(vault.clone()));
+        app.open(rel.into(), false);
+    }
+    app.open("B.md".into(), false);
+    app.open("C.md".into(), false);
+    let entry = |path: PathBuf| format!("recent:{}", path_text(&path));
+    let items: Vec<String> = app.recent_items().into_iter().map(|(id, _)| id).collect();
+    let gone = [other.0.join("O.md"), inner.join("N.md"), v.0.join("A.md")];
+    for path in &gone {
+        assert!(items.contains(&entry(path.clone())), "{path:?}: {items:?}");
+        fs::remove_file(path).unwrap();
+    }
+    let shown = |app: &App| {
+        (
+            app.core.vault.root.clone(),
+            app.core.ws.tabs.len(),
+            app.current(),
+        )
+    };
+    let before = shown(&app);
+    for path in gone {
+        app.error = None;
+        follow(&mut app, &entry(path.clone()));
+        assert_eq!(
+            (shown(&app), app.error.as_ref().map(|e| e.0.as_str())),
+            (before.clone(), Some("File not found")),
+            "{path:?}"
+        );
+    }
+    app.error = None;
+    follow(&mut app, &entry(v.0.join("B.md")));
+    assert_eq!(
+        (app.current(), app.error.clone()),
+        (Some("B.md".into()), None)
+    );
+}

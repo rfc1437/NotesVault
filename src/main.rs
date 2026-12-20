@@ -903,10 +903,13 @@ impl App {
                 // the path as it is on disk, in the vault that holds it most closely: an inner
                 // vault before the one around it
                 let path = text_path(&r["recent:".len()..]).unwrap_or_default();
-                if let Some((folder, rel)) = self.core.recent_place(&path)
-                    && (self.core.is_open(&folder) || self.switch_vault(folder))
-                {
-                    acts.push(Act::Open(rel, false));
+                if let Some((folder, rel)) = self.core.recent_place(&path) {
+                    // (the menu asked the disk nothing: a file removed since is found now)
+                    if !folder.join(&rel).is_file() {
+                        self.error = Some((crate::i18n::tr("File not found").to_string(), None));
+                    } else if self.core.is_open(&folder) || self.switch_vault(folder) {
+                        acts.push(Act::Open(rel, false));
+                    }
                 }
             }
             "close_window" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -1296,16 +1299,18 @@ impl App {
         menu::set_recent(self.recent_items());
     }
     /// The entries of that menu: what `menu_command` is given for one (the path as it is on
-    /// disk, `path_text`), and the name it is shown with.
+    /// disk, `path_text`), and the name it is shown with. Nothing is asked of the disk: a file
+    /// of the open vault is shown where the vault lists it, one of another vault as the start
+    /// found it. One removed since stays; picking it says so (`menu_command`).
     fn recent_items(&self) -> Vec<(String, String)> {
+        let vault = &self.core.vault;
         self.core
             .ws
             .recent
             .iter()
-            .filter(|p| {
-                #[cfg(test)]
-                notes_core::test_hooks::bump(&notes_core::test_hooks::FILE_STATS);
-                p.exists()
+            .filter(|p| match self.core.recent_place(p) {
+                Some((v, rel)) if vault.root.as_ref() == Some(&v) => vault.holds(&rel),
+                _ => true,
             })
             .map(|p| {
                 (

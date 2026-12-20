@@ -28,7 +28,7 @@ this machine or another.
 | 3.1 One layout per paragraph | done (on macOS) | see `git log` |
 | 3.2 Heights without drawing | done (on macOS) | see `git log` |
 | 3.3 Only what is visible | done (on macOS) | see `git log` |
-| 4. Disk out of the tick | 4.1a done (on macOS); 4.4 **next**, then 4.3; 4.1b not built (rescan measured 15.5 ms) | see `git log` |
+| 4. Disk out of the tick | 4.1a, 4.4 done (on macOS); 4.3 **next**; 4.1b not built (rescan measured 15.5 ms) | see `git log` |
 | 5. Agent sidebar, tick's other work | open | |
 | 6. Small ones | open | |
 
@@ -1810,6 +1810,27 @@ Left: the real rescan is under the 16 ms line on macOS, but only just and from o
 4.1b is not built by the rule decided. The Windows open is still to be measured, and the
 change was not compiled on Windows. A Base row of a note that cannot be read (not UTF-8),
 written again outside with other such bytes, stays as it was after Force Reload.
+
+#### Built (4.4)
+
+The recent menu asks the disk nothing when it is rebuilt (`recent_items`): a file of the
+open vault is listed where the vault lists it (`Vault::holds`), one of another or a nested
+vault as the start found it (`restore_into`). One removed during the run stays listed;
+picking it looks then (`menu_command`, `recent:`), before any switch of vault, and says
+"File not found" without opening or switching anything — for the open vault, another one
+and a nested one. No message for a missing file existed on this path (opening one gave an
+empty tab, after switching to its vault), so the canvas card's "File not found" is reused;
+it does not name the file. The check is in the window's menu command, not in `open_into`,
+because it must come before the switch of vault, and other ways of opening a file that is
+not there keep their behaviour. The terminal and the iPhone app have no recent files.
+
+Guards: `open_boundaries.rs` — rebuilding counts 0 file calls (6 before for three entries);
+a recent file removed meanwhile, in the open, another and a nested vault, shows the message
+and opens nothing; an existing one opens as before.
+
+Left: on a volume that ignores case, a file imported into an attachment folder whose
+setting is spelled in another case than the folder is not listed (`holds` compares the
+spelling).
 
 ### 5. The agent sidebar and the tick's other work (A5, D5)
 
