@@ -1427,12 +1427,12 @@ fn another_vault_measures_its_own_files() {
         ("banner.png", &png(800, 40)),
     ];
     let mut win = Win::new("reading-vault-a", first, 1.0);
-    let after = |shown: &Shown| {
+    let place = |shown: &Shown| {
         (shown.texts.iter())
             .find(|(t, _)| t == "Paragraph after the banner.")
             .map(|t| t.1.top())
-            .expect("the paragraph")
     };
+    let after = |shown: &Shown| place(shown).expect("the paragraph");
     let low = after(&settle(&mut win));
     let other = super::Vault(
         notes_core::test_hooks::TestDir::new("nv-review-reading-vault-b").handed_over(),
@@ -1444,9 +1444,17 @@ fn another_vault_measures_its_own_files() {
     *win.app.core.vault.watch_mut() = None;
     win.app.open(PathBuf::from("Long.md"), false);
     win.app.core.ws.tabs[win.app.core.ws.active].mode = Mode::Reading;
-    // (from the first frame on: no room of the vault left is taken for a while)
+    // (the first frame asks the pool for the banner's header and does not wait for it: held
+    // there, as a busy pool holds it, the paragraph lies below egui's placeholder, never where
+    // the banner of the vault left put it)
+    let gate = crate::loads::hold();
+    let first = place(&win.frame(vec![]));
+    gate.release();
+    assert_ne!(first, Some(low), "the first frame");
+    // (from the header read on: in one place, no room of the vault left taken for a while)
     let mut at = None;
-    for frame in 0.. {
+    for frame in 1.. {
+        crate::loads::settle();
         let shown = win.frame(vec![]);
         let now = after(&shown);
         assert_eq!(*at.get_or_insert(now), now, "frame {frame}");
@@ -1546,15 +1554,41 @@ fn png(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// Frames, the pool's work done between them, until egui asks for none: the last.
+/// Frames, the pool's work done between them, until egui asks for none and nothing drawn
+/// waits for what it is to show: the last. What is waited for asks for no frame in the frame
+/// that draws it waiting: the thread that makes it must ask for one once it is there (as the
+/// window's loop would be woken), or this fails.
 pub(super) fn settle(win: &mut Win) -> Shown {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let asked = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = asked.clone();
+    win.ctx.set_request_repaint_callback(move |info| {
+        if info.delay.is_zero() {
+            flag.store(true, SeqCst);
+        }
+    });
     for _ in 0..300 {
         crate::loads::settle();
+        let waits = crate::loads::waits();
+        asked.store(false, SeqCst);
         let shown = win.frame(vec![]);
         if !shown.more {
-            return shown;
+            if crate::loads::waits() == waits {
+                return shown;
+            }
+            // (the pool's loads are waited for; egui's own loaders are given 2 s)
+            let woken = (0..1000).any(|_| {
+                crate::loads::settle();
+                let woken = asked.load(SeqCst);
+                if !woken {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                woken
+            });
+            assert!(woken, "something drawn waits, and no frame is asked for");
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     panic!("still asking for frames");
 }

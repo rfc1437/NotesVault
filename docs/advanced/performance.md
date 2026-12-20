@@ -44,7 +44,8 @@ Two kinds of checks, kept apart:
   `NV_BENCH_NOTES=8000` sets another number of notes, `NV_BENCH_SECTIONS` the length of the
   complex note (30 sections). It prints a table: for each scenario
   (typing, scrolling, dragging a sidebar, opening the note, a heading jump, the panels, a base,
-  opening the vault, a rescan, a reread, a save, a rename) the median, 95th percentile and
+  opening the vault, a rescan, a reread, a save, a rename, a canvas zoomed out, source mode,
+  the quick switcher) the median, 95th percentile and
   longest frame, and the work counted per frame. The vault is made in a temporary folder and
   removed afterwards. A run takes some 10 minutes; the numbers of one machine are in
   PERFPLAN.md, under "Measured".

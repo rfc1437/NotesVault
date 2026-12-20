@@ -381,6 +381,14 @@ fn commands() -> Vec<(&'static str, String, Act)> {
 type SnapRead = ((PathBuf, SystemTime, u64), Result<String, String>);
 /// `App::snap_shown`.
 type SnapShown = (String, Instant, Vec<(i64, PathBuf)>, Option<SnapRead>);
+/// `App::ranked`.
+type Ranked = (
+    PKind,
+    String,
+    notes_core::vault::Made,
+    String,
+    Vec<(String, PathBuf)>,
+);
 
 struct App {
     /// the app without its window: settings, the open vault, its tabs and history, the known
@@ -432,6 +440,9 @@ struct App {
     searched: search::Search,
     focus_search: bool,
     palette: Option<(PKind, String, usize)>,
+    /// what the palette's pickers of files ranked last (`palette_ui`), after what it was
+    /// ranked from: the kind, the query, the vault's names and the folder of templates
+    ranked: Option<Ranked>,
     canvas_pos: Vec2,
     confirm_delete: Option<PathBuf>,
     renaming: Option<(PathBuf, String)>,
@@ -612,6 +623,7 @@ impl App {
             searched: search::Search::default(),
             focus_search: false,
             palette: None,
+            ranked: None,
             canvas_pos: Vec2::ZERO,
             confirm_delete: None,
             renaming: None,

@@ -598,6 +598,8 @@ pub enum Pool {
 /// What a picker lists for the search `q`: the name shown and the file, the best match first,
 /// at most 60.
 pub fn candidates(vault: &Vault, pool: Pool, q: &str) -> Vec<(String, PathBuf)> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::bump(&crate::test_hooks::RANKINGS);
     let pool: Vec<(String, PathBuf)> = match pool {
         Pool::Templates => vault
             .templates()

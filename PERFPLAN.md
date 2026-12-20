@@ -30,7 +30,7 @@ this machine or another.
 | 3.3 Only what is visible | done (on macOS) | see `git log` |
 | 4. Disk out of the tick | 4.1a, 4.4, 4.3 done (on macOS); 4.1b not built (rescan measured 15.5 ms) | see `git log` |
 | 5. Agent sidebar, tick's other work | done (on macOS); web view creation not measured | see `git log` |
-| 6. Small ones | open | |
+| 6. Small ones | done (on macOS) | see `git log` |
 
 Each done step has its "Built" note under the step, with what is left of it.
 
@@ -1986,6 +1986,60 @@ Left:
 - Source mode (A7): keep the highlighted job by text revision, size and theme; jump to the
   line's real position in the laid-out text.
 - Quick switcher (E3): keep the ranked results by kind, query and vault state.
+
+#### Built (6)
+
+**E2, canvas.** The grid starts at 20 world units and doubles until the dots are 20 points
+apart or more on screen. They stay anchored to the world, and are the 2-point circles they
+were (`src/canvas.rs`); 1 × 1 rectangles were tried, measured slower at 100 % and 25 %
+(0.55 → 0.68, 0.34 → 0.46 ms) and looked fainter, so they were not kept. Guards
+(`canvas.rs` tests, circles counted): a frame draws at most as many dots as at 100 % at ten
+zooms down to 10 % (it drew 2,145 at 90 % and about 11,000 at 10 %). Every dot lies on the
+world's grid at six zooms and three pans, and at 100 % they are 20 points apart.
+
+**A7, source mode.** Each editor keeps its highlighted text, made again only when its text,
+size, theme or find query changes (`complete::edit`). It is kept for all windows of the app
+and let go of once no window drew it in its last two passes (`seen::Seen`,
+`complete::forget_hidden`, run every frame, on the screen of the vaults too). Width and
+zoom only lay it out, in egui's cache. A jump goes to the character it is for, in the
+middle of the view (`Ac::jump`): a line's first character, or the match of find (at the
+start of a wrapped row, that row). Guards (`source_mode.rs`, `test_hooks::HIGHLIGHTS`,
+`complete::tests`): none at rest, one per key, none for another width or zoom. Find opened,
+changed and closed marks what a fresh highlighting marks. An editor in the main window and
+one in a popped-out window highlight nothing at rest, and are let go of when no longer
+drawn. A jump puts the line in the middle of the view, within a point, below wrapped
+paragraphs, at two widths and two zooms (it landed some 2,500 points off); a match about
+150 rows down one wrapped line too.
+
+**E3, quick switcher.** The pickers of files keep their ranked list by kind, query,
+`made_of(ALIASES)` (which a change of the lists bumps too) and the folder of templates
+(`App::ranked`). Guards (`quick_switcher.rs`, `test_hooks::RANKINGS`): none at rest, one
+per key. The list painted equals a fresh ranking after each key and after a note is made,
+renamed, deleted or given an alias while it is open.
+
+Measured (macOS, release, one run each, median ms): canvas at rest at 100 % 0.55 → 0.47, at
+25 % 0.34 → 0.30 (the same dots: noise), at 10 % 0.88 → 0.19. Source at rest 1.03 → 0.68,
+typing 2.16 → 2.06, jump first frame 0.58 → 0.43. Switcher at rest with no query
+1.57 → 0.73, with "garden" 1.57 → 0.56, typing 1.95 → 1.64 (the note behind draws 3 blocks
+a frame instead of 11, as the jump before it now lands elsewhere).
+
+Differences to before: below 100 % the dots are further apart (40 world units from 50 % to
+100 %); at 100 % and above they are as before. A jump of find in source mode lands on the
+match, also inside a long line. The outline's jump still switches to Live Preview.
+
+A test that failed once under load was set right with this step
+(`reading_view::another_vault_measures_its_own_files` asserted on a frame that raced the
+worker reading a picture's header): it holds the pool for its first frame, and `settle`
+stops only when nothing drawn still waits, waiting for the worker's own request of a frame
+and failing if none comes.
+
+Left:
+- Source mode still copies the highlighted text into each layout and the note's text each
+  frame.
+- The switcher still works out its "Create" row in each frame.
+- Typing a query in find does not jump until Enter (as before).
+- The `settled` helpers of `disk_out_of_drawing.rs` and `bases_once.rs`, which run a fixed
+  number of frames, were not looked at for the same race.
 
 ### Deferred
 

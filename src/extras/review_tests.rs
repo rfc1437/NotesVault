@@ -523,6 +523,10 @@ mod reading_view;
 mod live_view;
 // the agent's transcript draws the rows in sight only, and sticks to its end (PERFPLAN.md, step 5)
 mod agent_view;
+// source mode highlighted once per change, a jump where the line is laid out (PERFPLAN.md, step 6)
+mod source_mode;
+// the quick switcher ranked once per query and change of the vault (PERFPLAN.md, step 6)
+mod quick_switcher;
 // the milliseconds of PERFPLAN.md, step 0: a benchmark, run on request (`perf_bench`)
 #[cfg(feature = "timing-tests")]
 mod perf_bench;

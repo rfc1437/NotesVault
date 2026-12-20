@@ -169,8 +169,11 @@ pub fn show(
     let to_w = |s: Pos2| Pos2::ZERO + (s - origin) / z;
     let srect = |n: &Node| Rect::from_min_max(to_s(rect_of(n).min), to_s(rect_of(n).max));
 
-    // dot grid
-    let step = 20.0 * z * if z < 0.5 { 4.0 } else { 1.0 };
+    // dot grid: every 20 world units, the spacing doubled until the dots are 20 points apart
+    let mut step = 20.0 * z;
+    while step < 20.0 {
+        step *= 2.0;
+    }
     let dot = p.border;
     let mut x = rect.left() + (origin.x - rect.left()).rem_euclid(step);
     while x < rect.right() {
@@ -760,5 +763,89 @@ mod tests {
             "arrows start and end at the first card of that id"
         );
         assert_eq!(twice.0.len(), 3, "every card is still drawn");
+    }
+
+    /// One frame of an empty board at `zoom` and `pan`, 1000 × 700: the board's rectangle and
+    /// the dots of its grid (circles of radius 1).
+    fn grid(zoom: f32, pan: Vec2) -> (Rect, Vec<Pos2>) {
+        let p = md::pal(true);
+        let vault = std::path::PathBuf::new();
+        let resolve = |_: &str| None;
+        let rx = Rx::new(&p, 16.0, &vault, &resolve, &md::NoTexts);
+        let mut view = View::new(Doc::default());
+        (view.fit, view.zoom, view.pan) = (false, zoom, pan);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            ..Default::default()
+        };
+        let mut out = egui::Context::default().run_ui(input, |ui| {
+            show(ui, &mut view, &rx, &|_| None);
+        });
+        out.textures_delta.clear();
+        let (mut board, mut dots) = (None, vec![]);
+        for s in &out.shapes {
+            match &s.shape {
+                Shape::Rect(r) if r.fill == p.bg && board.is_none() => board = Some(r.rect),
+                Shape::Circle(c) if c.fill == p.border && c.radius == 1.0 => dots.push(c.center),
+                _ => {}
+            }
+        }
+        (board.expect("the board is drawn"), dots)
+    }
+
+    /// The world's spacing of the grid at `zoom`: 20, doubled until it is 20 points or more on
+    /// the screen.
+    fn spacing(zoom: f32) -> f32 {
+        let mut s = 20.0;
+        while s * zoom < 20.0 {
+            s *= 2.0;
+        }
+        s
+    }
+
+    /// PERFPLAN step 6 (E2): the dots of the grid are at least 20 points apart at every zoom, so
+    /// a frame draws no more of them zoomed out than at 100 % (it drew 11,000 at 10 %).
+    #[test]
+    fn zoomed_out_the_grid_draws_no_more_dots() {
+        let most = (1000.0 / 20.0 + 1.0) * (700.0 / 20.0 + 1.0);
+        let at_one = grid(1.0, Vec2::ZERO).1.len();
+        assert!(at_one > 1000, "{at_one} dots at 100 %");
+        for zoom in [1.0, 0.9, 0.75, 0.5, 0.45, 0.3, 0.25, 0.2, 0.15, 0.1] {
+            let dots = grid(zoom, Vec2::ZERO).1.len();
+            assert!(dots as f32 <= most, "{dots} dots at zoom {zoom}");
+        }
+    }
+
+    /// The grid is the board's: every dot is at a multiple of the spacing in the world's
+    /// coordinates, before and after a pan, at every zoom (it does not swim); at 100 % the dots
+    /// are 20 points apart, as before.
+    #[test]
+    fn the_dots_stay_at_their_places_in_the_world() {
+        for zoom in [4.0, 1.0, 0.9, 0.5, 0.3, 0.1] {
+            let s = spacing(zoom);
+            for pan in [
+                Vec2::ZERO,
+                Vec2::new(13.7, -41.3),
+                Vec2::new(-517.25, 233.9),
+            ] {
+                let (board, dots) = grid(zoom, pan);
+                assert!(!dots.is_empty(), "zoom {zoom}, pan {pan:?}");
+                let origin = board.center() + pan * zoom;
+                for d in &dots {
+                    let w = (*d - origin) / zoom / s;
+                    let off = (w - w.round()) * s * zoom;
+                    assert!(
+                        off.x.abs() < 0.01 && off.y.abs() < 0.01,
+                        "zoom {zoom}, pan {pan:?}: a dot {off:?} off the grid"
+                    );
+                }
+            }
+        }
+        let (board, dots) = grid(1.0, Vec2::ZERO);
+        let mut xs: Vec<f32> = dots.iter().map(|d| d.x).collect();
+        xs.sort_by(f32::total_cmp);
+        xs.dedup();
+        assert!(xs.windows(2).all(|w| (w[1] - w[0] - 20.0).abs() < 0.01));
+        assert!(xs[0] - board.left() < 20.0 && board.right() - xs[xs.len() - 1] <= 20.0);
     }
 }

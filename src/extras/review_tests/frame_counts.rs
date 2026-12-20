@@ -38,7 +38,11 @@ fn painted(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<
 }
 
 /// `window_frame`: all it gave.
-fn frame_out(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+pub(super) fn frame_out(
+    app: &mut App,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     let time = CLOCK.with(|c| c.replace(c.get() + 1.0 / 60.0));
     let mut input = egui::RawInput {
         time: Some(time),

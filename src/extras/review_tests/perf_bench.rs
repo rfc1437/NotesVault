@@ -567,9 +567,86 @@ fn perf_bench() {
         &[total],
         None,
     );
+    small_ones(&mut b, &dir, made.far_heading);
     agent::rows(&mut b);
     tools::rows(&mut b, &dir);
     assert!(b.rows.len() > 30);
+}
+
+/// PERFPLAN step 6: the canvas's grid zoomed out, the reference note in source mode, the quick
+/// switcher with a query.
+fn small_ones(b: &mut Bench, dir: &Path, far_heading: usize) {
+    // (no autosave in these frames)
+    AUTOSAVE_NOW.set(Some(Instant::now()));
+    let centre = Pos2::new(1000.0, 500.0);
+    // ---- a canvas of 40 cards, framed at 100 % ----
+    let nodes: Vec<String> = (0..40)
+        .map(|i| {
+            format!(
+                r#"{{"id":"n{i}","type":"text","text":"Card {i}","x":{},"y":{},"width":120,"height":60}}"#,
+                (i % 8) * 140,
+                (i / 8) * 90
+            )
+        })
+        .collect();
+    let board = format!(r#"{{"nodes":[{}],"edges":[]}}"#, nodes.join(","));
+    fs::write(dir.join("Board.canvas"), board).unwrap();
+    b.app.rescan();
+    b.app.open(PathBuf::from("Board.canvas"), false);
+    b.settle();
+    b.frame(vec![egui::Event::PointerMoved(centre)]);
+    b.frames("canvas at 100 %, at rest", 30, |_, _| vec![]);
+    for (zoom, by) in [("25", 0.25), ("10", 0.4)] {
+        b.frame(vec![egui::Event::Zoom(by)]);
+        b.frame(vec![]);
+        b.frames(&format!("canvas at {zoom} %, at rest"), 30, |_, _| vec![]);
+    }
+    // ---- the reference note in source mode ----
+    let reference = PathBuf::from("Reference.md");
+    b.app.open(reference.clone(), false);
+    b.mode(Mode::Source);
+    b.settle();
+    b.frames("Source, at rest (a repaint)", 30, |_, _| vec![]);
+    let button = |pressed: bool| egui::Event::PointerButton {
+        pos: Pos2::new(1000.0, 400.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    b.frame(vec![
+        egui::Event::PointerMoved(Pos2::new(1000.0, 400.0)),
+        button(true),
+    ]);
+    b.frame(vec![button(false)]);
+    b.frame(vec![]);
+    b.frames("Source, typing", 30, |_, _| {
+        vec![egui::Event::Text("a".into())]
+    });
+    let typed = &b.app.core.vault.note(&reference).unwrap().text;
+    assert!(
+        typed.contains(&"a".repeat(30)),
+        "typed into the source editor"
+    );
+    // (as find does: the outline's `Act::ScrollTo` goes to Live Preview)
+    b.app.scroll_to = Some(far_heading);
+    let jump = b.frames("Source, jump to a heading (7/8 down)", 20, |_, _| vec![]);
+    b.row("Source, jump to a heading: first frame", &jump[..1], None);
+    b.mode(Mode::Live);
+    b.settle();
+    // ---- the quick switcher over the vault's notes ----
+    b.app.palette = Some((PKind::Switcher, String::new(), 0));
+    b.frames("switcher open, no query, at rest", 20, |_, _| vec![]);
+    let query = "garden";
+    b.frames(
+        "switcher, typing the query “garden”",
+        query.len(),
+        |i, _| vec![egui::Event::Text(query[i..=i].into())],
+    );
+    b.frames("switcher, query “garden”, at rest", 20, |_, _| vec![]);
+    assert_eq!(b.app.palette.as_ref().unwrap().1, query);
+    b.app.palette = None;
+    b.frame(vec![]);
+    AUTOSAVE_NOW.set(None);
 }
 
 /// Milliseconds to measure every block of the note `text` of `app` at 700 points (what the

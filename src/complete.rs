@@ -7,11 +7,43 @@ use eframe::egui::{
 // what the keys and commands do to the text is the core's
 pub use notes_core::edit::{EditOp, LineOp, on_enter};
 // (the slash commands are offered by `offer`; the tests look them up by name)
+use crate::seen::Seen;
 #[cfg(test)]
 pub use notes_core::edit::slash_commands;
 use notes_core::edit::{
     apply, indent_line, line_span, list_line, offer, remove_lines, smart_fix, take,
 };
+use std::sync::{Arc, Mutex};
+
+/// The highlighted text an editor showed (`edit`), what it was made from, and the windows it
+/// was drawn in.
+struct Lit {
+    id: Id,
+    seen: Seen,
+    size: f32,
+    p: Pal,
+    /// what find marks in it (`md::find_q`)
+    find: String,
+    job: Arc<egui::text::LayoutJob>,
+}
+
+/// The highlighted texts of the editors drawn (`Lit`), for all windows of the app.
+type Lits = Arc<Mutex<Vec<Lit>>>;
+
+fn lits(ctx: &egui::Context) -> Lits {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Lits>(Id::NULL.with("highlighted"))
+            .clone()
+    })
+}
+
+/// Let go of the highlighted texts of the editors no window drew in its last two passes (a
+/// note closed or shown in another mode): once a frame, whether an editor is drawn or not.
+pub fn forget_hidden(ctx: &egui::Context) {
+    let lits = lits(ctx);
+    let mut lits = lits.lock().unwrap_or_else(|e| e.into_inner());
+    lits.retain_mut(|l| l.seen.shown(ctx));
+}
 
 /// Completion popup state, kept between frames.
 #[derive(Default)]
@@ -28,6 +60,9 @@ pub struct Ac {
     pub(crate) page_to: Option<Pos2>,
     /// Delete line / cut line removed all of the editor's text: its lines are to go too
     pub(crate) gone: bool,
+    /// the character (from 0) the next editor drawn brings to the middle of the view, where
+    /// its laid-out text has it (a jump in source mode: to a line, or to a match of find)
+    pub(crate) jump: Option<usize>,
     /// the focused editor and its selection, kept alive while a menu is in use
     keep: Option<(Id, CCursorRange)>,
 }
@@ -292,9 +327,36 @@ fn edit(
             }
         }
     }
-    // ponytail: re-highlights every frame; cache by text hash if huge notes get slow.
+    // The highlighted text of each editor shown (`md::highlight`) is kept, and made anew only
+    // when its text, its size, the theme or what find marks changes: the width and the zoom
+    // lay the same one out (egui's cache of laid-out text).
+    let lits = lits(ui.ctx());
+    let mut lit = {
+        let mut lits = lits.lock().unwrap_or_else(|e| e.into_inner());
+        (lits.iter().position(|l| l.id == id)).map(|i| lits.swap_remove(i))
+    };
+    let find = md::find_q();
     let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
-        let mut job = md::highlight(b.as_str(), size, p);
+        let same =
+            |l: &Lit| l.size == size && l.p == *p && l.find == find && l.job.text == b.as_str();
+        let job = match lit.as_ref().filter(|l| same(l)) {
+            Some(l) => l.job.clone(),
+            None => {
+                let job = Arc::new(md::highlight(b.as_str(), size, p));
+                let (p, find) = (p.clone(), find.clone());
+                let seen = Seen::default();
+                lit = Some(Lit {
+                    id,
+                    seen,
+                    size,
+                    p,
+                    find,
+                    job: job.clone(),
+                });
+                job
+            }
+        };
+        let mut job = (*job).clone();
         job.wrap.max_width = wrap;
         ui.fonts_mut(|f| f.layout_job(job))
     };
@@ -307,6 +369,21 @@ fn edit(
         .lock_focus(true)
         .layouter(&mut lay)
         .show(ui);
+    if let Some(mut lit) = lit {
+        lit.seen.mark(ui.ctx());
+        lits.lock().unwrap_or_else(|e| e.into_inner()).push(lit);
+    }
+    if let Some(at) = ac.jump.take() {
+        // (a match at the start of a wrapped row belongs to that row, not the one before)
+        let row = out.galley.pos_from_cursor(CCursor {
+            prefer_next_row: true,
+            ..CCursor::new(at)
+        });
+        ui.scroll_to_rect(
+            row.translate(out.galley_pos.to_vec2()),
+            Some(egui::Align::Center),
+        );
+    }
     let resp = out.response.response.clone();
     if let Some(cr) = out.cursor_range {
         let row = out.galley.layout_from_cursor(cr.primary).row;
@@ -899,5 +976,66 @@ mod tests {
             type_and_enter("see [[Plan#bud", &names),
             "see [[Plan#Budget]]"
         );
+    }
+
+    /// PERFPLAN step 6 (A7): an editor in the main window and one in the window of a
+    /// popped-out tab keep their highlighted texts, however each window counts its passes
+    /// (none highlighted again at rest); once neither is drawn, both are let go of, also in
+    /// frames that draw no editor at all.
+    #[test]
+    fn editors_in_two_windows_keep_their_highlighted_texts() {
+        use notes_core::test_hooks::HIGHLIGHTS;
+        let ctx = egui::Context::default();
+        let window = egui::ViewportId::from_hash_of("window");
+        let p = md::pal(false);
+        let edit = |ui: &mut egui::Ui, id: &str, text: &mut String| {
+            let (mut ac, mut op) = (Ac::default(), None);
+            let id = Id::unique(id);
+            editor(
+                ui,
+                id,
+                text,
+                5,
+                14.0,
+                &p,
+                &[],
+                &mut ac,
+                false,
+                None,
+                &mut op,
+            );
+        };
+        let (mut one, mut two) = ("# One\n\ntext".to_string(), "# Two\n\ntext".to_string());
+        let mut frame = |draw: bool| {
+            crate::seen::frame(
+                &ctx,
+                &mut |ui| {
+                    forget_hidden(ui.ctx());
+                    if draw {
+                        edit(ui, "one", &mut one);
+                    }
+                },
+                &mut [(window, &mut |ui| {
+                    if draw {
+                        edit(ui, "two", &mut two);
+                    }
+                })],
+            )
+            .textures_delta
+            .clear();
+        };
+        for _ in 0..3 {
+            frame(true);
+        }
+        let before = HIGHLIGHTS.get();
+        for _ in 0..10 {
+            frame(true);
+        }
+        assert_eq!(HIGHLIGHTS.get() - before, 0, "highlighted at rest");
+        assert_eq!(lits(&ctx).lock().unwrap().len(), 2);
+        for _ in 0..3 {
+            frame(false);
+        }
+        assert_eq!(lits(&ctx).lock().unwrap().len(), 0, "kept while not drawn");
     }
 }

@@ -56,6 +56,10 @@ thread_local! {
     pub static BLOCKS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Mermaid charts parsed and laid out by the window (`mermaid::draw`).
     pub static CHART_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Notes highlighted for the source editor by the window (`md::highlight`), and lists of
+    // the quick switcher and its kin ranked (`command::candidates`).
+    pub static HIGHLIGHTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static RANKINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // SVG pictures rasterised on this thread (`svg::raster`: on a thread of the pool, so the
     // window's thread counts none), and the rasters begun from this thread for a thread of
     // the pool (`svg::Svgs`, counted where they are begun).

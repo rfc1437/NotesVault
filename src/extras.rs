@@ -197,6 +197,8 @@ impl App {
                 let id = self.editor_id(ui.ctx(), "src", rel);
                 let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
                 let (ca, cb) = (text[..a].chars().count(), text[..b].chars().count());
+                // (the view goes to the match, not to its line's first row)
+                self.ac.jump = Some(ca);
                 st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
                     egui::text::CCursor::new(ca),
                     egui::text::CCursor::new(cb),

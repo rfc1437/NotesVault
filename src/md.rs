@@ -11,6 +11,7 @@ use std::sync::Arc;
 pub(crate) mod measure;
 pub(crate) mod rows;
 
+#[derive(Clone, PartialEq)]
 pub struct Pal {
     pub bg: Color32,
     pub side: Color32,
@@ -177,6 +178,8 @@ pub use notes_core::md::{embeds, wikilinks};
 // ---------- source editor highlighting ----------
 
 pub fn highlight(text: &str, size: f32, p: &Pal) -> LayoutJob {
+    #[cfg(test)]
+    notes_core::test_hooks::bump(&notes_core::test_hooks::HIGHLIGHTS);
     let mut job = LayoutJob::default();
     let base = |color: Color32, s: f32, mono: bool| TextFormat {
         font_id: if mono {
@@ -494,7 +497,7 @@ pub(crate) fn find_q() -> String {
     FIND.with(|f| f.borrow().to_lowercase())
 }
 
-const FIND_BG: Color32 = Color32::from_rgba_premultiplied(120, 100, 0, 120);
+pub(crate) const FIND_BG: Color32 = Color32::from_rgba_premultiplied(120, 100, 0, 120);
 
 /// Give find matches a background in a laid-out text.
 fn mark_find(job: &mut LayoutJob) {

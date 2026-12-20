@@ -137,6 +137,7 @@ impl eframe::App for App {
             self.conflict_ui(&ctx, &p);
             self.error_ui(&ctx, &p);
             self.quit_ui(&ctx, &p);
+            complete::forget_hidden(&ctx); // no editor is drawn here: their kept texts go
             self.sync_webviews(frame, &ctx); // no page was drawn: none is left standing over this screen
             return;
         }
@@ -148,6 +149,7 @@ impl eframe::App for App {
         }
 
         md::set_find(self.find.as_ref().map_or("", |f| f.q.as_str()));
+        complete::forget_hidden(&ctx);
         md::set_web_links(self.web_links);
         menu::sync(&self.menu_states());
         complete::set_substitutions(self.smart_quotes, self.smart_dashes, self.text_replace);
@@ -1099,23 +1101,18 @@ impl App {
                                 .map(|n| n.text.clone())
                                 .unwrap_or_default();
                             let mut ac = std::mem::take(&mut self.ac);
+                            // (find put the match there already)
+                            if let Some(line) = scroll_to {
+                                let at = text.split('\n').take(line);
+                                ac.jump
+                                    .get_or_insert(at.map(|l| l.chars().count() + 1).sum());
+                            }
                             let mut op = self.edit_op.take();
                             let id = self.editor_id(ui.ctx(), "src", &rel);
-                            let (r, ch) = complete::editor(
+                            let (_, ch) = complete::editor(
                                 ui, id, &mut text, 30, size, p, &names, &mut ac, false, None,
                                 &mut op,
                             );
-                            if let Some(l) = scroll_to {
-                                // ponytail: ignores wrapped lines; good enough to bring a match into view
-                                let y = r.rect.top() + l as f32 * size * 1.5;
-                                ui.scroll_to_rect(
-                                    Rect::from_min_size(
-                                        Pos2::new(r.rect.left(), y),
-                                        Vec2::new(1.0, size * 1.5),
-                                    ),
-                                    Some(Align::Center),
-                                );
-                            }
                             self.edit_op = op;
                             self.ac = ac;
                             if ch {
@@ -1330,8 +1327,20 @@ impl App {
                     PKind::Switcher => Pool::Switcher,
                     _ => Pool::Files,
                 };
-                let mut items: Vec<_> = notes_core::command::candidates(&self.core.vault, pool, &q)
-                    .into_iter()
+                // (ranked once per query and change of the names, aliases or files: a frame
+                // with the list open only reads it)
+                let vault = &self.core.vault;
+                let (made, folder) = (
+                    vault.made_of(notes_core::vault::ALIASES),
+                    &vault.config.template_folder,
+                );
+                if !matches!(&self.ranked, Some((k, rq, m, f, _)) if (*k, rq, *m, f) == (kind, &q, made, folder))
+                {
+                    let ranked = notes_core::command::candidates(vault, pool, &q);
+                    self.ranked = Some((kind, q.clone(), made, folder.clone(), ranked));
+                }
+                let ranked = self.ranked.as_ref().map_or(&[][..], |r| &r.4);
+                let mut items: Vec<_> = (ranked.iter().cloned())
                     .map(|(n, r)| {
                         let folder = r.parent().map(rel_str).unwrap_or_default();
                         let act = match kind {
