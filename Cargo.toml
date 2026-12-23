@@ -169,8 +169,8 @@ jiff = "0.2"
 notify = "9"
 # the settings eframe kept in its app.ron before (`notes_core::settings`); the version eframe uses
 ron = "0.12"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 yaml-rust2 = "0.13.2"
 
 # edtui with word-boundary soft wrap and more of vim (counts, operators, text objects…): a
